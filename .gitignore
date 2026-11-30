@@ -1,0 +1,17 @@
+.DS_Store
+/tmp/
+/bin/
+/dist/
+/coverage.out
+/config.yaml
+/.idea/
+/.omo/
+/data/
+http-client.private.env.json
+/.playwright-cli/
+/output/
+/web/node_modules/
+/web/dist/
+/web/.uploads/
+/internal/webui/dist/*
+!/internal/webui/dist/.gitkeep

@@ -1,0 +1,56 @@
+auth:
+  session_ttl: "12h"
+  max_sessions: 10
+
+cluster:
+  # 32 字节 Base64 / 64 字符 Hex 密钥（可通过 APP_CLUSTER_ENCRYPTION_KEY 注入；release 模式必填）
+  encryption_key: ""
+  sync_interval: "30s"
+  request_timeout: "10s"
+
+server:
+  addr: ":8090"
+  mode: "debug"
+  read_header_timeout: "5s"
+  shutdown_timeout: "10s"
+  # trusted_proxies: 可信反向代理 CIDR 或 IP 列表（例如 ["127.0.0.1", "10.0.0.0/8"]）
+  # 为空时默认禁用对 X-Forwarded-For 等代理头的信任，防止 IP 伪造绕过限流
+  trusted_proxies: []
+
+database:
+  dsn: "postgres://postgres:postgres@localhost:55432/aero_kube?sslmode=disable"
+  migrations_dir: "db/migrations"
+  max_open_conns: 20
+  min_open_conns: 2
+  background_max_open_conns: 10
+  background_min_open_conns: 2
+  max_conn_lifetime: "1h"
+  max_conn_idle_time: "30m"
+
+cache:
+  # pg: 使用 PostgreSQL app_runtime.cache_entries
+  # redis: 使用 Redis String + TTL
+  provider: "pg"
+  cleanup_interval: "1m"
+  redis:
+    addr: "localhost:56379"
+    username: ""
+    password: ""
+    db: 0
+    key_prefix: "aero-kube:"
+
+queue:
+  # pg: 使用 PGMQ，默认推荐
+  # rabbitmq: 使用 RabbitMQ queue/topic exchange
+  provider: "pg"
+  default_queue: "default"
+  visibility_timeout: "30s"
+  rabbitmq:
+    url: "amqp://guest:guest@localhost:55672/"
+    exchange: "app.events"
+
+lock:
+  default_ttl: "30s"
+
+log:
+  level: "info"

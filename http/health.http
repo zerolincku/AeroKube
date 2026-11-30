@@ -1,0 +1,6 @@
+### health
+GET {{baseUrl}}/healthz
+
+### ready
+GET {{baseUrl}}/readyz
+

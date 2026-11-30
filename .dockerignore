@@ -1,0 +1,10 @@
+.git
+.idea
+frontend
+bin
+dist
+coverage.out
+data
+tmp
+config.yaml
+*.log

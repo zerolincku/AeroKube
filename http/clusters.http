@@ -1,0 +1,93 @@
+### AeroKube Cluster & Native Namespace API Examples
+### Set {{baseUrl}} (e.g. http://127.0.0.1:8090) and {{token}} in your local HTTP client environment.
+
+### 1. Test KubeConfig connection before import
+POST {{baseUrl}}/api/v1/clusters/test-connection
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "kubeconfig": "{{kubeconfigContent}}",
+  "insecure_skip_tls_verify": false
+}
+
+### 2. Import direct cluster
+POST {{baseUrl}}/api/v1/clusters
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "code": "orbstack-dev",
+  "name": "OrbStack 本地开发集群",
+  "environment": "dev",
+  "region": "local",
+  "description": "本地直连 Kubernetes 集群",
+  "insecure_skip_tls_verify": false,
+  "kubeconfig": "{{kubeconfigContent}}"
+}
+
+> {% client.global.set("clusterId", response.body.id); client.global.set("clusterVersion", response.body.version); %}
+
+### 3. List clusters & summary metrics
+GET {{baseUrl}}/api/v1/clusters?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 4. Get cluster detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}
+Authorization: Bearer {{token}}
+
+### 5. Trigger immediate cluster sync
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/sync
+Authorization: Bearer {{token}}
+
+### 6. List cluster nodes
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes
+Authorization: Bearer {{token}}
+
+### 7. List cluster native namespaces
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces?page=1&page_size=20&hide_system=false
+Authorization: Bearer {{token}}
+
+### 8. Create native namespace with managed ResourceQuota
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "demo-app",
+  "display_name": "示例业务空间",
+  "description": "用于演示原生命名空间与配额管理",
+  "labels": {
+    "team": "platform"
+  },
+  "quota": {
+    "enabled": true,
+    "cpu_request": "1",
+    "cpu_limit": "2",
+    "memory_request": "2Gi",
+    "memory_limit": "4Gi",
+    "pod_limit": 20
+  }
+}
+
+### 9. Get native namespace detail & clean YAML
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/demo-app
+Authorization: Bearer {{token}}
+
+### 10. Update namespace quota
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/demo-app/quota
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "enabled": true,
+  "cpu_request": "2",
+  "cpu_limit": "4",
+  "memory_request": "4Gi",
+  "memory_limit": "8Gi",
+  "pod_limit": 50
+}
+
+### 11. Delete native namespace
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/demo-app
+Authorization: Bearer {{token}}

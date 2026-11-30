@@ -1,0 +1,99 @@
+version: 3
+workdir: .
+
+allow:
+  depOnAnyVendor: true
+  deepScan: false
+
+excludeFiles:
+  - "^.*_test\\.go$"
+  - "^.*web/.*"
+
+components:
+  app: { in: internal/app }
+  cache: { in: pkg/cache }
+  config: { in: internal/config }
+  crypto: { in: pkg/crypto }
+  database: { in: internal/database }
+  handler: { in: internal/handler }
+  kubeclient: { in: pkg/kubeclient }
+  lock: { in: pkg/lock }
+  logger: { in: internal/logger }
+  metrics: { in: internal/metrics }
+  middleware: { in: internal/middleware }
+  model: { in: internal/model }
+  outbox: { in: pkg/outbox }
+  queue: { in: pkg/queue }
+  repository: { in: internal/repository }
+  response: { in: internal/response }
+  service: { in: internal/service }
+  sqlcgen: { in: internal/sqlcgen }
+  webui: { in: internal/webui }
+  server: { in: cmd/server }
+
+deps:
+  app:
+    anyProjectDeps: true
+  cache:
+    mayDependOn:
+      - config
+  config:
+    anyVendorDeps: true
+  crypto:
+    anyVendorDeps: true
+  database:
+    mayDependOn:
+      - config
+      - sqlcgen
+  handler:
+    mayDependOn:
+      - model
+      - response
+  kubeclient:
+    anyVendorDeps: true
+
+  logger:
+    mayDependOn:
+      - model
+  metrics:
+    anyVendorDeps: true
+  middleware:
+    mayDependOn:
+      - cache
+      - metrics
+      - model
+      - response
+  model:
+    anyVendorDeps: true
+  outbox:
+    mayDependOn:
+      - queue
+  queue:
+    mayDependOn:
+      - config
+  repository:
+    mayDependOn:
+      - model
+      - sqlcgen
+  response:
+    anyVendorDeps: true
+  service:
+    mayDependOn:
+      - cache
+      - crypto
+      - database
+      - kubeclient
+      - lock
+      - model
+      - queue
+      - repository
+      - response
+      - sqlcgen
+  sqlcgen:
+    anyVendorDeps: true
+  webui:
+    mayDependOn:
+      - response
+  server:
+    anyProjectDeps: true
+    anyVendorDeps: true

@@ -1,0 +1,240 @@
+package model
+
+import "time"
+
+// Cluster 表示集群公开视图（绝不包含 kubeconfig 明文或密文）。
+type Cluster struct {
+	ID                     string            `json:"id"`
+	Code                   string            `json:"code"`
+	Name                   string            `json:"name"`
+	Description            string            `json:"description"`
+	Environment            string            `json:"environment"`
+	Region                 string            `json:"region"`
+	Labels                 map[string]string `json:"labels"`
+	ConnectionMode         string            `json:"connection_mode"`
+	APIServerURL           string            `json:"api_server_url"`
+	ProxyURL               string            `json:"proxy_url"`
+	InsecureSkipTLSVerify  bool              `json:"insecure_skip_tls_verify"`
+	ClusterUID             string            `json:"cluster_uid"`
+	Enabled                bool              `json:"enabled"`
+	Status                 string            `json:"status"`
+	StatusMessage          string            `json:"status_message"`
+	KubernetesVersion      string            `json:"kubernetes_version"`
+	NodeCount              int32             `json:"node_count"`
+	NodeReadyCount         int32             `json:"node_ready_count"`
+	NamespaceCount         int32             `json:"namespace_count"`
+	PodCount               int32             `json:"pod_count"`
+	CPUCapacityMilli       int64             `json:"cpu_capacity_milli"`
+	CPUAllocatableMilli    int64             `json:"cpu_allocatable_milli"`
+	CPURequestedMilli      int64             `json:"cpu_requested_milli"`
+	MemoryCapacityBytes    int64             `json:"memory_capacity_bytes"`
+	MemoryAllocatableBytes int64             `json:"memory_allocatable_bytes"`
+	MemoryRequestedBytes   int64             `json:"memory_requested_bytes"`
+	APILatencyMs           int32             `json:"api_latency_ms"`
+	LastSyncedAt           *time.Time        `json:"last_synced_at"`
+	CreatedBy              *string           `json:"created_by,omitempty"`
+	Version                int64             `json:"version"`
+	CreatedAt              time.Time         `json:"created_at"`
+	UpdatedAt              time.Time         `json:"updated_at"`
+
+	// KubeconfigEncrypted 仅供仓储与业务层内部解密使用，禁止参与 JSON 序列化。
+	KubeconfigEncrypted []byte `json:"-"`
+}
+
+// ClusterOverviewSummary 汇总平台全部活跃集群的资源与健康统计。
+type ClusterOverviewSummary struct {
+	TotalClusters        int64 `json:"total_clusters"`
+	ReadyClusters        int64 `json:"ready_clusters"`
+	AbnormalClusters     int64 `json:"abnormal_clusters"`
+	DisabledClusters     int64 `json:"disabled_clusters"`
+	TotalNodes           int64 `json:"total_nodes"`
+	ReadyNodes           int64 `json:"ready_nodes"`
+	TotalPods            int64 `json:"total_pods"`
+	CPUCapacityMilli     int64 `json:"cpu_capacity_milli"`
+	CPUAllocatableMilli  int64 `json:"cpu_allocatable_milli"`
+	CPURequestedMilli    int64 `json:"cpu_requested_milli"`
+	MemoryCapacityBytes  int64 `json:"memory_capacity_bytes"`
+	MemoryAllocBytes     int64 `json:"memory_allocatable_bytes"`
+	MemoryRequestedBytes int64 `json:"memory_requested_bytes"`
+}
+
+// ClusterQuery 定义集群分页与过滤参数。
+type ClusterQuery struct {
+	Page        int    `form:"page"`
+	PageSize    int    `form:"page_size"`
+	Search      string `form:"search"`
+	Environment string `form:"environment"`
+	Status      string `form:"status"`
+}
+
+// ClusterListResult 返回分页集群列表及全局统计概览。
+type ClusterListResult struct {
+	Items    []Cluster              `json:"items"`
+	Total    int64                  `json:"total"`
+	Page     int                    `json:"page"`
+	PageSize int                    `json:"page_size"`
+	Summary  ClusterOverviewSummary `json:"summary"`
+}
+
+// ClusterTestConnectionInput 定义导入前或更新凭证前的连通性预检参数。
+type ClusterTestConnectionInput struct {
+	Kubeconfig            string `json:"kubeconfig"`
+	ProxyURL              string `json:"proxy_url,omitempty"`
+	InsecureSkipTLSVerify bool   `json:"insecure_skip_tls_verify,omitempty"`
+	ExcludeClusterID      string `json:"exclude_cluster_id,omitempty"`
+}
+
+// ClusterTestConnectionResult 返回连通性预检结果。
+type ClusterTestConnectionResult struct {
+	Reachable            bool   `json:"reachable"`
+	APIServerURL         string `json:"api_server_url"`
+	KubernetesVersion    string `json:"kubernetes_version"`
+	ClusterUID           string `json:"cluster_uid"`
+	NodeCount            int32  `json:"node_count"`
+	NodeReadyCount       int32  `json:"node_ready_count"`
+	NamespaceCount       int32  `json:"namespace_count"`
+	PodCount             int32  `json:"pod_count"`
+	APILatencyMs         int32  `json:"api_latency_ms"`
+	Status               string `json:"status"`
+	Message              string `json:"message"`
+	DuplicateClusterCode string `json:"duplicate_cluster_code,omitempty"`
+	DuplicateClusterName string `json:"duplicate_cluster_name,omitempty"`
+}
+
+// ClusterCreateInput 定义导入直连集群参数。
+type ClusterCreateInput struct {
+	Code                  string            `json:"code"`
+	Name                  string            `json:"name"`
+	Description           string            `json:"description,omitempty"`
+	Environment           string            `json:"environment"`
+	Region                string            `json:"region,omitempty"`
+	Labels                map[string]string `json:"labels,omitempty"`
+	Kubeconfig            string            `json:"kubeconfig"`
+	ProxyURL              string            `json:"proxy_url,omitempty"`
+	InsecureSkipTLSVerify bool              `json:"insecure_skip_tls_verify,omitempty"`
+}
+
+// ClusterPatchInput 定义更新集群元数据与启停状态参数。
+type ClusterPatchInput struct {
+	Name                  *string            `json:"name,omitempty"`
+	Description           *string            `json:"description,omitempty"`
+	Environment           *string            `json:"environment,omitempty"`
+	Region                *string            `json:"region,omitempty"`
+	Labels                *map[string]string `json:"labels,omitempty"`
+	ProxyURL              *string            `json:"proxy_url,omitempty"`
+	InsecureSkipTLSVerify *bool              `json:"insecure_skip_tls_verify,omitempty"`
+	Enabled               *bool              `json:"enabled,omitempty"`
+	Version               int64              `json:"version"`
+}
+
+// ClusterCredentialInput 定义轮换集群直连 KubeConfig 凭证参数。
+type ClusterCredentialInput struct {
+	Kubeconfig            string  `json:"kubeconfig"`
+	ProxyURL              *string `json:"proxy_url,omitempty"`
+	InsecureSkipTLSVerify *bool   `json:"insecure_skip_tls_verify,omitempty"`
+	Version               int64   `json:"version"`
+}
+
+// ClusterDeleteInput 定义乐观锁保护的集群移除参数。
+type ClusterDeleteInput struct {
+	Version int64 `json:"version"`
+}
+
+// ClusterNode 表示集群节点实时运行信息。
+type ClusterNode struct {
+	Name                   string            `json:"name"`
+	Roles                  []string          `json:"roles"`
+	Status                 string            `json:"status"`
+	Unschedulable          bool              `json:"unschedulable"`
+	InternalIP             string            `json:"internal_ip"`
+	KubeletVersion         string            `json:"kubelet_version"`
+	ContainerRuntime       string            `json:"container_runtime"`
+	OSImage                string            `json:"os_image"`
+	KernelVersion          string            `json:"kernel_version"`
+	Architecture           string            `json:"architecture"`
+	PodCount               int32             `json:"pod_count"`
+	PodCapacity            int64             `json:"pod_capacity"`
+	CPUCapacityMilli       int64             `json:"cpu_capacity_milli"`
+	CPUAllocatableMilli    int64             `json:"cpu_allocatable_milli"`
+	CPURequestedMilli      int64             `json:"cpu_requested_milli"`
+	MemoryCapacityBytes    int64             `json:"memory_capacity_bytes"`
+	MemoryAllocatableBytes int64             `json:"memory_allocatable_bytes"`
+	MemoryRequestedBytes   int64             `json:"memory_requested_bytes"`
+	Labels                 map[string]string `json:"labels"`
+	CreatedAt              time.Time         `json:"created_at"`
+}
+
+// NamespaceQuotaConfig 表示命名空间受管配额与默认限制配置。
+type NamespaceQuotaConfig struct {
+	Enabled           bool   `json:"enabled"`
+	CPURequest        string `json:"cpu_request,omitempty"`
+	CPULimit          string `json:"cpu_limit,omitempty"`
+	MemoryRequest     string `json:"memory_request,omitempty"`
+	MemoryLimit       string `json:"memory_limit,omitempty"`
+	PodLimit          int64  `json:"pod_limit,omitempty"`
+	DefaultCPURequest string `json:"default_cpu_request,omitempty"`
+	DefaultCPULimit   string `json:"default_cpu_limit,omitempty"`
+	DefaultMemRequest string `json:"default_memory_request,omitempty"`
+	DefaultMemLimit   string `json:"default_memory_limit,omitempty"`
+}
+
+// NamespaceQuotaUsage 汇总命名空间实时配额使用情况。
+type NamespaceQuotaUsage struct {
+	Configured          bool  `json:"configured"`
+	CPURequestHardMilli int64 `json:"cpu_request_hard_milli"`
+	CPURequestUsedMilli int64 `json:"cpu_request_used_milli"`
+	CPULimitHardMilli   int64 `json:"cpu_limit_hard_milli"`
+	CPULimitUsedMilli   int64 `json:"cpu_limit_used_milli"`
+	MemRequestHardBytes int64 `json:"memory_request_hard_bytes"`
+	MemRequestUsedBytes int64 `json:"memory_request_used_bytes"`
+	MemLimitHardBytes   int64 `json:"memory_limit_hard_bytes"`
+	MemLimitUsedBytes   int64 `json:"memory_limit_used_bytes"`
+	PodsHard            int64 `json:"pods_hard"`
+	PodsUsed            int64 `json:"pods_used"`
+}
+
+// ClusterNamespace 表示集群原生命名空间列表项。
+type ClusterNamespace struct {
+	Name        string              `json:"name"`
+	DisplayName string              `json:"display_name"`
+	Description string              `json:"description"`
+	Creator     string              `json:"creator"`
+	Status      string              `json:"status"`
+	IsSystem    bool                `json:"is_system"`
+	Labels      map[string]string   `json:"labels"`
+	QuotaUsage  NamespaceQuotaUsage `json:"quota_usage"`
+	CreatedAt   time.Time           `json:"created_at"`
+}
+
+// ClusterNamespaceDetail 表示原生命名空间详情与 YAML。
+type ClusterNamespaceDetail struct {
+	ClusterNamespace
+	Annotations  map[string]string    `json:"annotations"`
+	ManagedQuota NamespaceQuotaConfig `json:"managed_quota"`
+	YAML         string               `json:"yaml"`
+}
+
+// NamespaceQuery 定义命名空间列表查询与过滤条件。
+type NamespaceQuery struct {
+	Page        int    `form:"page"`
+	PageSize    int    `form:"page_size"`
+	Search      string `form:"search"`
+	Status      string `form:"status"`
+	HideSystem  bool   `form:"hide_system"`
+}
+
+// NamespaceCreateInput 定义创建集群原生命名空间参数。
+type NamespaceCreateInput struct {
+	Name        string                `json:"name"`
+	DisplayName string                `json:"display_name,omitempty"`
+	Description string                `json:"description,omitempty"`
+	Labels      map[string]string     `json:"labels,omitempty"`
+	Quota       *NamespaceQuotaConfig `json:"quota,omitempty"`
+}
+
+// NamespacePatchInput 定义更新原生命名空间元数据参数。
+type NamespacePatchInput struct {
+	DisplayName *string            `json:"display_name,omitempty"`
+	Description *string            `json:"description,omitempty"`
+	Labels      *map[string]string `json:"labels,omitempty"`
+}

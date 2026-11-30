@@ -1,0 +1,92 @@
+# ==============================================================================
+# Stage 1: Build & stage latest PGMQ pure-SQL extension (v1.13.2)
+# ==============================================================================
+FROM pgvector/pgvector:pg18 AS pgmq-builder
+
+ARG PGMQ_VERSION=v1.13.2
+
+RUN set -eux; \
+    sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources; \
+    sed -i 's|http://deb.postgresql.org/pub/repos/apt|http://mirrors.aliyun.com/postgresql/repos/apt|g' /etc/apt/sources.list.d/pgdg.list || true; \
+    sed -i 's|http://apt.postgresql.org/pub/repos/apt|http://mirrors.aliyun.com/postgresql/repos/apt|g' /etc/apt/sources.list.d/pgdg.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        ca-certificates \
+        curl \
+        make \
+        postgresql-server-dev-18; \
+    mkdir -p /tmp/pgmq-src /out/extension; \
+    curl -fsSL "https://github.com/pgmq/pgmq/archive/refs/tags/${PGMQ_VERSION}.tar.gz" \
+      | tar -xz -C /tmp/pgmq-src --strip-components=1; \
+    make -C /tmp/pgmq-src/pgmq-extension; \
+    make -C /tmp/pgmq-src/pgmq-extension install; \
+    cp -a /usr/share/postgresql/18/extension/pgmq* /out/extension/
+
+# ==============================================================================
+# Stage 2: Full-Extension PostgreSQL 18 Runtime Image
+# Extensions included:
+# - Queue & Cron: pgmq (v1.13.2), pg_cron, pg_background, pgq
+# - AI, Search & Graph: pgvector, pg_textsearch, rum, pg_similarity, Apache AGE
+# - Partitioning, Time-Series & Analytics: pg_partman, timescaledb, roaringbitmap,
+#   hll, tdigest, first_last_agg, extra_window_functions
+# - Cloud-Native Types & HTTP: pg_uuidv7, semver, ip4r, http, pg_rrule, unit
+# - Geospatial: postgis-3, pgrouting, h3
+# - Audit, Tuning, Repack & CDC: pgaudit, pg_repack, pg_squeeze, hypopg,
+#   pg_hint_plan, pg_qualstats, pg_stat_kcache, pg_wait_sampling, powa,
+#   wal2json, pglogical, plpgsql_check, pg_dirtyread, pgtap + all 45+ contrib
+# ==============================================================================
+FROM pgvector/pgvector:pg18
+
+LABEL maintainer="AeroKube" \
+      description="PostgreSQL 18 (Bookworm) All-in-One Full Extensions Image"
+
+RUN set -eux; \
+    sed -i 's|http://deb.debian.org/debian|http://mirrors.aliyun.com/debian|g' /etc/apt/sources.list.d/debian.sources; \
+    sed -i 's|http://apt.postgresql.org/pub/repos/apt|http://mirrors.aliyun.com/postgresql/repos/apt|g' /etc/apt/sources.list.d/pgdg.list; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends \
+        postgresql-18 \
+        postgresql-18-cron \
+        postgresql-18-pg-background \
+        postgresql-18-pgq3 \
+        postgresql-18-pgvector \
+        postgresql-18-pg-textsearch \
+        postgresql-18-rum \
+        postgresql-18-similarity \
+        postgresql-18-age \
+        postgresql-18-partman \
+        postgresql-18-timescaledb \
+        postgresql-18-roaringbitmap \
+        postgresql-18-hll \
+        postgresql-18-tdigest \
+        postgresql-18-first-last-agg \
+        postgresql-18-extra-window-functions \
+        postgresql-18-pg-uuidv7 \
+        postgresql-18-semver \
+        postgresql-18-ip4r \
+        postgresql-18-http \
+        postgresql-18-pg-rrule \
+        postgresql-18-unit \
+        postgresql-18-postgis-3 \
+        postgresql-18-postgis-3-scripts \
+        postgresql-18-pgrouting \
+        postgresql-18-pgrouting-scripts \
+        postgresql-18-h3 \
+        postgresql-18-pgaudit \
+        postgresql-18-repack \
+        postgresql-18-squeeze \
+        postgresql-18-hypopg \
+        postgresql-18-pg-hint-plan \
+        postgresql-18-pg-qualstats \
+        postgresql-18-pg-stat-kcache \
+        postgresql-18-pg-wait-sampling \
+        postgresql-18-powa \
+        postgresql-18-wal2json \
+        postgresql-18-pglogical \
+        postgresql-18-plpgsql-check \
+        postgresql-18-dirtyread \
+        postgresql-18-pgtap; \
+    apt-get clean; \
+    rm -rf /var/lib/apt/lists/*
+
+COPY --from=pgmq-builder /out/extension/ /usr/share/postgresql/18/extension/

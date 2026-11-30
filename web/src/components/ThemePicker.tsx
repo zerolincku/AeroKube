@@ -1,0 +1,99 @@
+import { useTranslation } from 'react-i18next';
+import { Palette, Sun, Moon, Monitor, Check } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
+import { cn } from '../lib/utils';
+import { Button } from './ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
+import { useStore } from '../store/useStore';
+import { THEME_COLORS, THEME_SWATCH_COLOR } from '@/theme/palette';
+import { SidebarMenu, SidebarMenuItem, SidebarMenuButton } from './ui/sidebar';
+
+interface ThemePickerProps {
+    isCollapsed: boolean;
+}
+
+export function ThemePicker({ isCollapsed }: ThemePickerProps) {
+    const { t } = useTranslation();
+
+    const { theme, setTheme, themeColor, setThemeColor } = useStore(
+        useShallow((store) => ({
+            theme: store.theme,
+            setTheme: store.setTheme,
+            themeColor: store.themeColor,
+            setThemeColor: store.setThemeColor,
+        })),
+    );
+
+    return (
+        <Popover>
+            <SidebarMenu>
+                <SidebarMenuItem>
+                    <PopoverTrigger asChild>
+                        <SidebarMenuButton
+                            tooltip={t('sidebar.appearance')}
+                            className="h-10 rounded-lg px-2.5 justify-start gap-3 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:px-0"
+                        >
+                            <div className="flex h-7 w-7 shrink-0 items-center justify-center group-data-[collapsible=icon]:h-[18px] group-data-[collapsible=icon]:w-[18px]">
+                                <Palette className="h-[18px] w-[18px] shrink-0" />
+                            </div>
+                            <span className="truncate group-data-[collapsible=icon]:hidden">{t('sidebar.appearance')}</span>
+                        </SidebarMenuButton>
+                    </PopoverTrigger>
+                </SidebarMenuItem>
+            </SidebarMenu>
+
+            <PopoverContent
+                side={isCollapsed ? 'right' : 'top'}
+                align={isCollapsed ? 'end' : 'start'}
+                sideOffset={8}
+                className="w-64 rounded-xl p-4 shadow-xl"
+            >
+                <div className="space-y-4">
+                    <div className="space-y-1.5">
+                        <p className="text-[10px] font-bold text-muted-foreground uppercase">{t('sidebar.themeMode')}</p>
+                        <div className="flex gap-1 bg-muted/40 p-1 rounded-lg">
+                            {(['light', 'dark', 'system'] as const).map((mode) => (
+                                <Button
+                                    key={mode}
+                                    variant={theme === mode ? 'secondary' : 'ghost'}
+                                    size="icon"
+                                    className="h-8 w-full"
+                                    onClick={() => setTheme(mode)}
+                                    title={t(`common.theme.${mode}`)}
+                                    aria-label={t(`common.theme.${mode}`)}
+                                    aria-pressed={theme === mode}
+                                >
+                                    {mode === 'light' && <Sun className="h-4 w-4" />}
+                                    {mode === 'dark' && <Moon className="h-4 w-4" />}
+                                    {mode === 'system' && <Monitor className="h-4 w-4" />}
+                                </Button>
+                            ))}
+                        </div>
+                    </div>
+                    <div className="space-y-1.5">
+                        <p className="text-[10px] font-bold text-muted-foreground uppercase">{t('sidebar.accentColor')}</p>
+                        <div className="grid grid-cols-5 gap-2">
+                            {THEME_COLORS.map((color) => (
+                                <button
+                                    key={color}
+                                    type="button"
+                                    onClick={() => setThemeColor(color)}
+                                    className={cn(
+                                        'h-6 w-6 rounded-full border shadow-sm transition-transform hover:scale-110 flex items-center justify-center',
+                                        themeColor === color && 'ring-2 ring-primary ring-offset-2',
+                                    )}
+                                    style={{ backgroundColor: THEME_SWATCH_COLOR[color] }}
+                                    aria-label={`${t('sidebar.accentColor')} ${color}`}
+                                    aria-pressed={themeColor === color}
+                                    title={color}
+                                >
+                                    {themeColor === color && <Check className="h-3 w-3 text-white" />}
+                                </button>
+                            ))}
+                        </div>
+                    </div>
+                </div>
+            </PopoverContent>
+        </Popover>
+    );
+}

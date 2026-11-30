@@ -1,0 +1,184 @@
+import { apiClient } from '@/api/client';
+
+export type ClusterEnvironment = 'dev' | 'test' | 'staging' | 'prod';
+export type ClusterStatus = 'ready' | 'degraded' | 'unreachable' | 'disabled' | 'unknown';
+
+export interface Cluster {
+  id: string;
+  code: string;
+  name: string;
+  description: string;
+  environment: ClusterEnvironment;
+  region: string;
+  labels: Record<string, string>;
+  connection_mode: 'direct' | 'agent';
+  api_server_url: string;
+  proxy_url: string;
+  insecure_skip_tls_verify: boolean;
+  cluster_uid: string;
+  enabled: boolean;
+  status: ClusterStatus;
+  status_message: string;
+  kubernetes_version: string;
+  node_count: number;
+  node_ready_count: number;
+  namespace_count: number;
+  pod_count: number;
+  cpu_capacity_milli: number;
+  cpu_allocatable_milli: number;
+  cpu_requested_milli: number;
+  memory_capacity_bytes: number;
+  memory_allocatable_bytes: number;
+  memory_requested_bytes: number;
+  api_latency_ms: number;
+  last_synced_at: string | null;
+  created_by?: string;
+  version: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ClusterOverviewSummary {
+  total_clusters: number;
+  ready_clusters: number;
+  abnormal_clusters: number;
+  disabled_clusters: number;
+  total_nodes: number;
+  ready_nodes: number;
+  total_pods: number;
+  cpu_capacity_milli: number;
+  cpu_allocatable_milli: number;
+  cpu_requested_milli: number;
+  memory_capacity_bytes: number;
+  memory_allocatable_bytes: number;
+  memory_requested_bytes: number;
+}
+
+export interface ClusterListResult {
+  items: Cluster[];
+  total: number;
+  page: number;
+  page_size: number;
+  summary: ClusterOverviewSummary;
+}
+
+export interface ClusterQuery {
+  page?: number;
+  page_size?: number;
+  search?: string;
+  environment?: string;
+  status?: string;
+}
+
+export interface ClusterTestConnectionInput {
+  kubeconfig: string;
+  proxy_url?: string;
+  insecure_skip_tls_verify?: boolean;
+  exclude_cluster_id?: string;
+}
+
+export interface ClusterTestConnectionResult {
+  reachable: boolean;
+  api_server_url: string;
+  kubernetes_version: string;
+  cluster_uid: string;
+  node_count: number;
+  node_ready_count: number;
+  namespace_count: number;
+  pod_count: number;
+  api_latency_ms: number;
+  status: string;
+  message: string;
+  duplicate_cluster_code?: string;
+  duplicate_cluster_name?: string;
+}
+
+export interface ClusterCreateInput {
+  code: string;
+  name: string;
+  description?: string;
+  environment: ClusterEnvironment;
+  region?: string;
+  labels?: Record<string, string>;
+  kubeconfig: string;
+  proxy_url?: string;
+  insecure_skip_tls_verify?: boolean;
+}
+
+export interface ClusterPatchInput {
+  name?: string;
+  description?: string;
+  environment?: ClusterEnvironment;
+  region?: string;
+  labels?: Record<string, string>;
+  proxy_url?: string;
+  insecure_skip_tls_verify?: boolean;
+  enabled?: boolean;
+  version: number;
+}
+
+export interface ClusterCredentialInput {
+  kubeconfig: string;
+  proxy_url?: string;
+  insecure_skip_tls_verify?: boolean;
+  version: number;
+}
+
+export interface ClusterNode {
+  name: string;
+  roles: string[];
+  status: string;
+  unschedulable: boolean;
+  internal_ip: string;
+  kubelet_version: string;
+  container_runtime: string;
+  os_image: string;
+  kernel_version: string;
+  architecture: string;
+  pod_count: number;
+  pod_capacity: number;
+  cpu_capacity_milli: number;
+  cpu_allocatable_milli: number;
+  cpu_requested_milli: number;
+  memory_capacity_bytes: number;
+  memory_allocatable_bytes: number;
+  memory_requested_bytes: number;
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export const clustersApi = {
+  testConnection: (data: ClusterTestConnectionInput) =>
+    apiClient.post<ClusterTestConnectionResult>('/clusters/test-connection', data, { skipGlobalError: true }),
+
+  list: (params?: ClusterQuery) =>
+    apiClient.get<ClusterListResult>('/clusters', { params, skipGlobalError: true }),
+
+  get: (clusterId: string) =>
+    apiClient.get<Cluster>(`/clusters/${encodeURIComponent(clusterId)}`, { skipGlobalError: true }),
+
+  create: (data: ClusterCreateInput) =>
+    apiClient.post<Cluster>('/clusters', data, { skipGlobalError: true }),
+
+  patch: (clusterId: string, data: ClusterPatchInput) =>
+    apiClient.patch<Cluster>(`/clusters/${encodeURIComponent(clusterId)}`, data, { skipGlobalError: true }),
+
+  updateCredential: (clusterId: string, data: ClusterCredentialInput) =>
+    apiClient.put<Cluster>(`/clusters/${encodeURIComponent(clusterId)}/credential`, data, { skipGlobalError: true }),
+
+  sync: (clusterId: string) =>
+    apiClient.post<Cluster>(`/clusters/${encodeURIComponent(clusterId)}/sync`, {}, { skipGlobalError: true }),
+
+  remove: (clusterId: string, version: number) =>
+    apiClient.delete<{ deleted: boolean }>(`/clusters/${encodeURIComponent(clusterId)}`, {
+      data: { version },
+      skipGlobalError: true,
+    }),
+
+  listNodes: async (clusterId: string): Promise<ClusterNode[]> => {
+    const res = await apiClient.get<{ items: ClusterNode[] }>(`/clusters/${encodeURIComponent(clusterId)}/nodes`, {
+      skipGlobalError: true,
+    });
+    return res.items ?? [];
+  },
+};

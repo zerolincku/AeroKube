@@ -1,0 +1,108 @@
+### Set username/password/token in your local HTTP client environment, never commit real credentials.
+POST {{baseUrl}}/api/v1/auth/login
+Content-Type: application/json
+
+{"username":"{{username}}","password":"{{password}}"}
+
+> {% client.global.set("token", response.body.access_token); %}
+
+### Current identity and effective permissions
+GET {{baseUrl}}/api/v1/auth/me
+Authorization: Bearer {{token}}
+
+> {% client.global.set("selfVersion", response.body.user.version); %}
+
+### Users
+GET {{baseUrl}}/api/v1/rbac/users?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### Create user (use a local variable for the initial password)
+POST {{baseUrl}}/api/v1/rbac/users
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"username":"reader","display_name":"Reader","password":"{{newPassword}}"}
+
+> {% client.global.set("userId", response.body.id); client.global.set("userVersion", response.body.version); %}
+
+### Permission catalog: copy desired permission IDs to the binding request
+GET {{baseUrl}}/api/v1/rbac/permissions?page_size=100
+Authorization: Bearer {{token}}
+
+### Create role
+POST {{baseUrl}}/api/v1/rbac/roles
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"code":"permission_reader","name":"权限目录只读"}
+
+> {% client.global.set("roleId", response.body.id); client.global.set("roleVersion", response.body.version); %}
+
+### Replace role permissions; permissionId should be rbac.permissions.read
+PUT {{baseUrl}}/api/v1/rbac/roles/{{roleId}}/permissions
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"ids":["{{permissionId}}"],"version":{{roleVersion}}}
+
+> {% client.global.set("roleVersion", response.body.version); %}
+
+### Replace user roles
+PUT {{baseUrl}}/api/v1/rbac/users/{{userId}}/roles
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"ids":["{{roleId}}"],"version":{{userVersion}}}
+
+> {% client.global.set("userVersion", response.body.version); %}
+
+### Effective user permissions
+GET {{baseUrl}}/api/v1/rbac/users/{{userId}}/permissions
+Authorization: Bearer {{token}}
+
+### Role members
+GET {{baseUrl}}/api/v1/rbac/roles/{{roleId}}/users?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### Account login state
+GET {{baseUrl}}/api/v1/rbac/users/{{userId}}/login-state
+Authorization: Bearer {{token}}
+
+### Unlock account (does not enable a disabled user)
+POST {{baseUrl}}/api/v1/rbac/users/{{userId}}/unlock
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"version":{{userVersion}}}
+
+### Partial user update, retaining other fields
+PATCH {{baseUrl}}/api/v1/rbac/users/{{userId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"display_name":"Reader Updated","version":{{userVersion}}}
+
+> {% client.global.set("userVersion", response.body.version); %}
+
+### Current user's effective sessions (never returns tokens or token hashes)
+GET {{baseUrl}}/api/v1/auth/sessions
+Authorization: Bearer {{token}}
+
+### Revoke all sessions of user
+DELETE {{baseUrl}}/api/v1/rbac/users/{{userId}}/sessions
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{"version":{{userVersion}}}
+
+### Audit log
+GET {{baseUrl}}/api/v1/rbac/audit-logs?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### Filter assignment audit for one user
+GET {{baseUrl}}/api/v1/rbac/audit-logs?action=users.bindings.replace&target_id={{userId}}
+Authorization: Bearer {{token}}
+
+### Logout current session
+POST {{baseUrl}}/api/v1/auth/logout
+Authorization: Bearer {{token}}
