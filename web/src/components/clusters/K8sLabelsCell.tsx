@@ -1,5 +1,6 @@
 import { useTranslation } from 'react-i18next';
 import { Badge } from '@/components/ui/badge';
+import { TruncatedBadge } from '@/components/ui/truncated-tooltip';
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 
 interface K8sLabelsCellProps {
@@ -25,14 +26,11 @@ export function K8sLabelsCell({ labels, maxVisible = 2 }: K8sLabelsCellProps) {
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-1.5">
       {visibleEntries.map(([k, v]) => (
-        <Badge
+        <TruncatedBadge
           key={k}
-          variant="outline"
-          title={`${k}=${v}`}
-          className="max-w-full truncate font-mono text-[10px] font-normal"
-        >
-          {k}={v}
-        </Badge>
+          text={`${k}=${v}`}
+          className="font-mono text-[10px] font-normal"
+        />
       ))}
       {hiddenCount > 0 && (
         <HoverCard openDelay={80} closeDelay={120}>

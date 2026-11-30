@@ -66,6 +66,10 @@ function LoginRoute() {
     <Login />
   );
 }
+function LegacyRouteRedirect({ to }: { to: string }) {
+  const location = useLocation();
+  return <Navigate to={`${to}${location.search}`} replace />;
+}
 export default function App() {
   const [router] = useState(() => {
     const createRouter = ROUTER_CONFIG.mode === 'hash' ? createHashRouter : createBrowserRouter;
@@ -82,6 +86,7 @@ export default function App() {
               element: <Gate permission={route.permission}><Component /></Gate>,
             };
           }),
+          { path: '/workloads', element: <LegacyRouteRedirect to="/deployments" /> },
           { path: '*', element: <NotFound /> },
         ],
       },

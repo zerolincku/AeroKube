@@ -4,6 +4,15 @@ import {
   LayoutDashboard,
   Server,
   FolderGit2,
+  Layers,
+  Database,
+  Cpu,
+  CheckSquare,
+  Clock,
+  Box,
+  Network,
+  FileCode2,
+  LockKeyhole,
   Users,
   ShieldCheck,
   KeyRound,
@@ -14,7 +23,7 @@ import {
 import { can, type Identity } from '@/api/modules/rbac';
 import { matchPath } from 'react-router-dom';
 
-export type RouteGroup = 'workspace' | 'infra' | 'governance';
+export type RouteGroup = 'workspace' | 'infra' | 'workloads' | 'resources' | 'governance';
 
 export type RouteConfig = {
   path: string;
@@ -89,6 +98,119 @@ export const navRoutes: RouteConfig[] = [
     icon: FolderGit2,
     permission: 'namespaces.read',
     component: lazy(() => import('@/pages/namespaces/NamespaceListPage')),
+  },
+  {
+    path: '/deployments',
+    label: 'Deployments',
+    labelKey: 'workloads.pages.deployments.nav',
+    group: 'workloads',
+    icon: Layers,
+    permission: 'workloads.read',
+    component: lazy(() =>
+      import('@/pages/workloads/WorkloadListPage').then((module) => ({
+        default: module.DeploymentListPage,
+      }))
+    ),
+  },
+  {
+    path: '/statefulsets',
+    label: 'StatefulSets',
+    labelKey: 'workloads.pages.statefulsets.nav',
+    group: 'workloads',
+    icon: Database,
+    permission: 'workloads.read',
+    component: lazy(() =>
+      import('@/pages/workloads/WorkloadListPage').then((module) => ({
+        default: module.StatefulSetListPage,
+      }))
+    ),
+  },
+  {
+    path: '/daemonsets',
+    label: 'DaemonSets',
+    labelKey: 'workloads.pages.daemonsets.nav',
+    group: 'workloads',
+    icon: Cpu,
+    permission: 'workloads.read',
+    component: lazy(() =>
+      import('@/pages/workloads/WorkloadListPage').then((module) => ({
+        default: module.DaemonSetListPage,
+      }))
+    ),
+  },
+  {
+    path: '/jobs',
+    label: 'Jobs',
+    labelKey: 'workloads.pages.jobs.nav',
+    group: 'workloads',
+    icon: CheckSquare,
+    permission: 'workloads.read',
+    component: lazy(() =>
+      import('@/pages/workloads/WorkloadListPage').then((module) => ({
+        default: module.JobListPage,
+      }))
+    ),
+  },
+  {
+    path: '/cronjobs',
+    label: 'CronJobs',
+    labelKey: 'workloads.pages.cronjobs.nav',
+    group: 'workloads',
+    icon: Clock,
+    permission: 'workloads.read',
+    component: lazy(() =>
+      import('@/pages/workloads/WorkloadListPage').then((module) => ({
+        default: module.CronJobListPage,
+      }))
+    ),
+  },
+  {
+    path: '/pods',
+    label: 'Pods',
+    labelKey: 'pods.nav',
+    group: 'workloads',
+    icon: Box,
+    permission: 'workloads.read',
+    component: lazy(() => import('@/pages/workloads/PodListPage')),
+  },
+  {
+    path: '/services',
+    label: 'Services',
+    labelKey: 'k8sResources.pages.services.nav',
+    group: 'resources',
+    icon: Network,
+    permission: 'resources.read',
+    component: lazy(() =>
+      import('@/pages/resources/NetworkConfigPage').then((module) => ({
+        default: module.ServiceListPage,
+      }))
+    ),
+  },
+  {
+    path: '/configmaps',
+    label: 'ConfigMaps',
+    labelKey: 'k8sResources.pages.configmaps.nav',
+    group: 'resources',
+    icon: FileCode2,
+    permission: 'resources.read',
+    component: lazy(() =>
+      import('@/pages/resources/NetworkConfigPage').then((module) => ({
+        default: module.ConfigMapListPage,
+      }))
+    ),
+  },
+  {
+    path: '/secrets',
+    label: 'Secrets',
+    labelKey: 'k8sResources.pages.secrets.nav',
+    group: 'resources',
+    icon: LockKeyhole,
+    permission: 'resources.read',
+    component: lazy(() =>
+      import('@/pages/resources/NetworkConfigPage').then((module) => ({
+        default: module.SecretListPage,
+      }))
+    ),
   },
   {
     path: '/rbac/users',

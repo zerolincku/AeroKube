@@ -2,8 +2,11 @@ import { useCallback, useMemo, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  Box,
   FolderGit2,
+  Layers,
   MoreHorizontal,
+  Network,
   Plus,
   RefreshCw,
   Search,
@@ -24,6 +27,7 @@ import { PageHeader } from '@/components/rbac/shared';
 import { ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
 import { LabelWithTooltip } from '@/components/ui/info-tooltip';
+import { TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
@@ -70,6 +74,8 @@ export default function NamespaceListPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const identity = useStore((state) => state.identity);
   const canWrite = can(identity, 'namespaces.write');
+  const canReadWorkloads = can(identity, 'workloads.read');
+  const canReadResources = can(identity, 'resources.read');
 
   const [manualClusterId, setManualClusterId] = useState<string>('');
   const [page, setPage] = useState(1);
@@ -309,9 +315,10 @@ export default function NamespaceListPage() {
                               {ns.name}
                             </button>
                             {(ns.display_name || ns.description) && (
-                              <div className="mt-0.5 max-w-[280px] truncate text-xs text-muted-foreground">
-                                {[ns.display_name, ns.description].filter(Boolean).join(' · ')}
-                              </div>
+                              <TruncatedText
+                                text={[ns.display_name, ns.description].filter(Boolean).join(' · ')}
+                                className="mt-0.5 max-w-[280px] text-xs text-muted-foreground"
+                              />
                             )}
                           </TableCell>
                           <TableCell>
@@ -398,6 +405,42 @@ export default function NamespaceListPage() {
                                   <Eye className="mr-2 h-4 w-4" />
                                   {t('namespaces.actions.viewDetail')}
                                 </DropdownMenuItem>
+                                {canReadWorkloads && (
+                                  <>
+                                    <DropdownMenuItem
+                                      onClick={() =>
+                                        navigate(
+                                          `${ROUTE_PATHS.WORKLOADS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
+                                        )
+                                      }
+                                    >
+                                      <Layers className="mr-2 h-4 w-4" />
+                                      {t('namespaces.actions.viewWorkloads')}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      onClick={() =>
+                                        navigate(
+                                          `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
+                                        )
+                                      }
+                                    >
+                                      <Box className="mr-2 h-4 w-4" />
+                                      {t('namespaces.actions.viewPods')}
+                                    </DropdownMenuItem>
+                                  </>
+                                )}
+                                {canReadResources && (
+                                  <DropdownMenuItem
+                                    onClick={() =>
+                                      navigate(
+                                        `${ROUTE_PATHS.RESOURCES}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
+                                      )
+                                    }
+                                  >
+                                    <Network className="mr-2 h-4 w-4" />
+                                    {t('namespaces.actions.viewResources')}
+                                  </DropdownMenuItem>
+                                )}
                                 {canWrite && (
                                   <>
                                     <DropdownMenuItem

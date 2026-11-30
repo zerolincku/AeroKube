@@ -1,0 +1,268 @@
+package model
+
+import "time"
+
+// ResourceListQuery 定义命名空间内工作负载、服务与配置列表的通用查询参数。
+type ResourceListQuery struct {
+	Page     int    `form:"page"`
+	PageSize int    `form:"page_size"`
+	Search   string `form:"search"`
+	Status   string `form:"status"`
+}
+
+// WorkloadContainerSpec 描述工作负载容器规格摘要。
+type WorkloadContainerSpec struct {
+	Name          string   `json:"name"`
+	Image         string   `json:"image"`
+	Ports         []string `json:"ports"`
+	Init          bool     `json:"init,omitempty"`
+	CPURequest    string   `json:"cpu_request,omitempty"`
+	CPULimit      string   `json:"cpu_limit,omitempty"`
+	MemoryRequest string   `json:"memory_request,omitempty"`
+	MemoryLimit   string   `json:"memory_limit,omitempty"`
+}
+
+// K8sCondition 描述 Kubernetes 控制器或 Pod 的状态条件。
+type K8sCondition struct {
+	Type    string `json:"type"`
+	Status  string `json:"status"`
+	Reason  string `json:"reason,omitempty"`
+	Message string `json:"message,omitempty"`
+}
+
+// WorkloadItem 表示 Deployment / StatefulSet / DaemonSet 列表项。
+type WorkloadItem struct {
+	Kind              string            `json:"kind"`
+	Name              string            `json:"name"`
+	Namespace         string            `json:"namespace"`
+	Status            string            `json:"status"`
+	DesiredReplicas   int32             `json:"desired_replicas"`
+	ReadyReplicas     int32             `json:"ready_replicas"`
+	UpdatedReplicas   int32             `json:"updated_replicas"`
+	AvailableReplicas int32             `json:"available_replicas"`
+	Images            []string          `json:"images"`
+	Labels            map[string]string `json:"labels"`
+	Selector          string            `json:"selector"`
+	Strategy          string            `json:"strategy"`
+	ServiceName        string            `json:"service_name,omitempty"`
+	Paused             bool              `json:"paused,omitempty"`
+	RestartedAt        string            `json:"restarted_at,omitempty"`
+	Schedule           string            `json:"schedule,omitempty"`
+	ConcurrencyPolicy  string            `json:"concurrency_policy,omitempty"`
+	ActiveJobs         int32             `json:"active_jobs,omitempty"`
+	Succeeded          int32             `json:"succeeded,omitempty"`
+	Failed             int32             `json:"failed,omitempty"`
+	StartTime          *time.Time        `json:"start_time,omitempty"`
+	CompletionTime     *time.Time        `json:"completion_time,omitempty"`
+	LastScheduleTime   *time.Time        `json:"last_schedule_time,omitempty"`
+	LastSuccessfulTime *time.Time        `json:"last_successful_time,omitempty"`
+	CreatedAt          time.Time         `json:"created_at"`
+}
+
+// WorkloadDetail 表示单个工作负载的详情与干净 YAML。
+type WorkloadDetail struct {
+	WorkloadItem
+	Annotations map[string]string       `json:"annotations"`
+	Containers  []WorkloadContainerSpec `json:"containers"`
+	Conditions  []K8sCondition          `json:"conditions"`
+	YAML        string                  `json:"yaml"`
+}
+
+// WorkloadScaleInput 定义工作负载扩缩容参数。
+type WorkloadScaleInput struct {
+	Replicas int32 `json:"replicas"`
+}
+
+// WorkloadSuspendInput 定义工作负载暂停/恢复调度参数。
+type WorkloadSuspendInput struct {
+	Suspended bool `json:"suspended"`
+}
+
+// PodQuery 定义 Pod 列表过滤条件。
+type PodQuery struct {
+	Page          int    `form:"page"`
+	PageSize      int    `form:"page_size"`
+	Search        string `form:"search"`
+	Status        string `form:"status"`
+	NodeName      string `form:"node"`
+	LabelSelector string `form:"label_selector"`
+}
+
+// PodContainerStatus 描述 Pod 内单个容器的实时状态。
+type PodContainerStatus struct {
+	Name         string `json:"name"`
+	Image        string `json:"image"`
+	Ready        bool   `json:"ready"`
+	RestartCount int32  `json:"restart_count"`
+	State        string `json:"state"`
+	Reason       string `json:"reason,omitempty"`
+	Message      string `json:"message,omitempty"`
+	Init         bool   `json:"init,omitempty"`
+}
+
+// PodItem 表示 Pod 列表项。
+type PodItem struct {
+	Name            string               `json:"name"`
+	Namespace       string               `json:"namespace"`
+	Status          string               `json:"status"`
+	Phase           string               `json:"phase"`
+	ReadyContainers int                  `json:"ready_containers"`
+	TotalContainers int                  `json:"total_containers"`
+	Restarts        int32                `json:"restarts"`
+	PodIP           string               `json:"pod_ip"`
+	HostIP          string               `json:"host_ip"`
+	NodeName        string               `json:"node_name"`
+	QoSClass        string               `json:"qos_class"`
+	OwnerKind       string               `json:"owner_kind,omitempty"`
+	OwnerName       string               `json:"owner_name,omitempty"`
+	Containers      []PodContainerStatus `json:"containers"`
+	Labels          map[string]string    `json:"labels"`
+	CreatedAt       time.Time            `json:"created_at"`
+}
+
+// PodDetail 表示单个 Pod 详情、调度条件与干净 YAML。
+type PodDetail struct {
+	PodItem
+	Annotations map[string]string `json:"annotations"`
+	Conditions  []K8sCondition    `json:"conditions"`
+	Reason      string            `json:"reason,omitempty"`
+	Message     string            `json:"message,omitempty"`
+	YAML        string            `json:"yaml"`
+}
+
+// PodLogsQuery 定义容器日志查询参数。
+type PodLogsQuery struct {
+	Container    string `form:"container"`
+	TailLines    int64  `form:"tail_lines"`
+	Timestamps   bool   `form:"timestamps"`
+	Previous     bool   `form:"previous"`
+	SinceSeconds *int64 `form:"since_seconds"`
+}
+
+// PodLogsResult 表示容器日志输出。
+type PodLogsResult struct {
+	PodName   string `json:"pod_name"`
+	Namespace string `json:"namespace"`
+	Container string `json:"container"`
+	TailLines int64  `json:"tail_lines"`
+	Truncated bool   `json:"truncated"`
+	Content   string `json:"content"`
+}
+
+// EventQuery 定义事件流过滤参数。
+type EventQuery struct {
+	Page         int    `form:"page"`
+	PageSize     int    `form:"page_size"`
+	Type         string `form:"type"`
+	InvolvedKind string `form:"involved_kind"`
+	InvolvedName string `form:"involved_name"`
+	Search       string `form:"search"`
+}
+
+// K8sEventItem 表示 Kubernetes Event 诊断记录。
+type K8sEventItem struct {
+	Name         string    `json:"name"`
+	Namespace    string    `json:"namespace"`
+	Type         string    `json:"type"`
+	Reason       string    `json:"reason"`
+	Message      string    `json:"message"`
+	Count        int32     `json:"count"`
+	Source       string    `json:"source"`
+	InvolvedKind string    `json:"involved_kind"`
+	InvolvedName string    `json:"involved_name"`
+	FirstSeen    time.Time `json:"first_seen"`
+	LastSeen     time.Time `json:"last_seen"`
+}
+
+// ServicePortItem 描述 Service 端口映射。
+type ServicePortItem struct {
+	Name       string `json:"name,omitempty"`
+	Protocol   string `json:"protocol"`
+	Port       int32  `json:"port"`
+	TargetPort string `json:"target_port"`
+	NodePort   int32  `json:"node_port,omitempty"`
+}
+
+// ServiceEndpointAddress 描述 Service 后端关联端点。
+type ServiceEndpointAddress struct {
+	IP       string `json:"ip"`
+	NodeName string `json:"node_name,omitempty"`
+	PodName  string `json:"pod_name,omitempty"`
+	Ready    bool   `json:"ready"`
+}
+
+// ServiceItem 表示 Service 列表项。
+type ServiceItem struct {
+	Name        string            `json:"name"`
+	Namespace   string            `json:"namespace"`
+	Type        string            `json:"type"`
+	ClusterIP   string            `json:"cluster_ip"`
+	ExternalIPs []string          `json:"external_ips"`
+	Ports       []ServicePortItem `json:"ports"`
+	Selector    map[string]string `json:"selector"`
+	Labels      map[string]string `json:"labels"`
+	CreatedAt   time.Time         `json:"created_at"`
+}
+
+// ServiceDetail 表示 Service 完整详情（含 Endpoints）。
+type ServiceDetail struct {
+	ServiceItem
+	SessionAffinity string                   `json:"session_affinity"`
+	Annotations     map[string]string        `json:"annotations"`
+	Endpoints       []ServiceEndpointAddress `json:"endpoints"`
+	YAML            string                   `json:"yaml"`
+}
+
+// ConfigMapItem 表示 ConfigMap 列表项。
+type ConfigMapItem struct {
+	Name       string            `json:"name"`
+	Namespace  string            `json:"namespace"`
+	Keys       []string          `json:"keys"`
+	BinaryKeys []string          `json:"binary_keys"`
+	DataCount  int               `json:"data_count"`
+	Immutable  bool              `json:"immutable"`
+	Labels     map[string]string `json:"labels"`
+	CreatedAt  time.Time         `json:"created_at"`
+}
+
+// ConfigMapDetail 表示 ConfigMap 完整配置键值与 YAML。
+type ConfigMapDetail struct {
+	ConfigMapItem
+	Annotations map[string]string `json:"annotations"`
+	Data        map[string]string `json:"data"`
+	YAML        string            `json:"yaml"`
+}
+
+// SecretItem 表示默认脱敏的 Secret 列表项。
+type SecretItem struct {
+	Name      string            `json:"name"`
+	Namespace string            `json:"namespace"`
+	Type      string            `json:"type"`
+	Keys      []string          `json:"keys"`
+	DataCount int               `json:"data_count"`
+	Immutable bool              `json:"immutable"`
+	Labels    map[string]string `json:"labels"`
+	CreatedAt time.Time         `json:"created_at"`
+}
+
+// SecretDetail 表示默认脱敏的 Secret 详情。
+type SecretDetail struct {
+	SecretItem
+	Annotations map[string]string `json:"annotations"`
+	YAML        string            `json:"yaml"`
+}
+
+// SecretRevealEntry 表示按需揭示的单条 Secret 明文。
+type SecretRevealEntry struct {
+	Key    string `json:"key"`
+	Value  string `json:"value"`
+	Binary bool   `json:"binary"`
+}
+
+// SecretRevealResult 表示按需查看的 Secret 键值列表。
+type SecretRevealResult struct {
+	Name      string              `json:"name"`
+	Namespace string              `json:"namespace"`
+	Type      string              `json:"type"`
+	Entries   []SecretRevealEntry `json:"entries"`
+}

@@ -22,6 +22,7 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { LabelWithTooltip } from '@/components/ui/info-tooltip';
+import { TruncatedText } from '@/components/ui/truncated-tooltip';
 import {
   Tooltip,
   TooltipContent,
@@ -336,9 +337,10 @@ export default function ClusterListPage() {
                                 </TooltipProvider>
                               )}
                               {cluster.status_message && effectiveStatus !== 'ready' && (
-                                <span className="max-w-full truncate text-[11px] text-muted-foreground" title={cluster.status_message}>
-                                  {cluster.status_message}
-                                </span>
+                                <TruncatedText
+                                  text={cluster.status_message}
+                                  className="text-[11px] text-muted-foreground"
+                                />
                               )}
                             </div>
                           </TableCell>

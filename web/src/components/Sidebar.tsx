@@ -142,7 +142,7 @@ export default function Sidebar() {
                 </SidebarHeader>
 
                 <SidebarContent className="px-2.5 pb-2 group-data-[collapsible=icon]:px-2">
-                    {(['workspace', 'infra', 'governance'] as const).map((groupKey) => {
+                    {(['workspace', 'infra', 'workloads', 'resources', 'governance'] as const).map((groupKey) => {
                         const groupRoutes = navRoutes.filter((r) => (r.group ?? 'governance') === groupKey);
                         if (groupRoutes.length === 0) return null;
                         return (

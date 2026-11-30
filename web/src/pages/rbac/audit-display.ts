@@ -10,6 +10,7 @@ export const auditActions = [
   'permissions.delete',
   'clusters.create', 'clusters.update', 'clusters.credential.update', 'clusters.delete',
   'namespaces.create', 'namespaces.update', 'namespaces.quota.update', 'namespaces.delete',
+  'workloads.scale', 'workloads.restart', 'workloads.trigger', 'workloads.suspend', 'resources.secret.reveal',
 ] as const;
 
 export function record(value: unknown): Record<string, unknown> {

@@ -15,21 +15,59 @@ const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {
   running: 'success',
   healthy: 'success',
   ready: 'success',
+  succeeded: 'success',
+  completed: 'success',
+  normal: 'success',
   maintenance: 'warning',
   paused: 'warning',
   inactive: 'warning',
   degraded: 'warning',
   terminating: 'warning',
+  updating: 'warning',
+  progressing: 'warning',
+  pending: 'warning',
+  containercreating: 'warning',
+  podinitializing: 'warning',
+  warning: 'warning',
   offline: 'danger',
   error: 'danger',
   down: 'danger',
   unreachable: 'danger',
   notready: 'danger',
+  failed: 'danger',
+  oomkilled: 'danger',
+  evicted: 'danger',
+  crashloopbackoff: 'danger',
+  imagepullbackoff: 'danger',
+  errimagepull: 'danger',
+  createcontainerconfigerror: 'danger',
   disabled: 'neutral',
+  stopped: 'neutral',
+  unknown: 'neutral',
 };
 
 function getStatusVariant(status: string): StatusVariant {
-  return STATUS_VARIANT_MAP[status.toLowerCase()] ?? 'neutral';
+  const key = status.toLowerCase();
+  if (STATUS_VARIANT_MAP[key]) {
+    return STATUS_VARIANT_MAP[key];
+  }
+  if (key.startsWith('exitcode:')) {
+    return 'danger';
+  }
+  if (key.startsWith('init:')) {
+    if (
+      key.includes('err') ||
+      key.includes('crash') ||
+      key.includes('fail') ||
+      key.includes('imagepull') ||
+      key.includes('exitcode:') ||
+      key.includes('oom')
+    ) {
+      return 'danger';
+    }
+    return 'warning';
+  }
+  return 'neutral';
 }
 
 export interface StatusBadgeProps {
