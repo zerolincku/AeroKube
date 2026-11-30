@@ -36,8 +36,11 @@ func (a *App) wire() dependencies {
 
 	rbacService := service.NewRBACService(repository.NewRBACRepository(a.pool), policy)
 	clusterService, _ := service.NewClusterService(repository.NewClusterRepository(a.pool), clusterOpts)
-	if a.appCtx != nil && a.pool != nil && clusterService != nil {
-		clusterService.StartReconciler(a.appCtx)
+	if clusterService != nil {
+		a.registerCloser(clusterService.Close)
+		if a.appCtx != nil && a.pool != nil {
+			clusterService.StartReconciler(a.appCtx)
+		}
 	}
 
 	return dependencies{

@@ -7,14 +7,19 @@ import {
   Eye,
   MoreHorizontal,
   Search,
+  SquareTerminal,
   Terminal,
+  Trash2,
   X,
 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   k8sResourcesApi,
   type K8sEventItem,
   type PodItem,
 } from '@/api/modules/k8sResources';
+import { can } from '@/api/modules/rbac';
+import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import {
@@ -46,8 +51,17 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import {
   Table,
   TableBody,
@@ -59,8 +73,11 @@ import {
 
 export default function PodListPage() {
   const { t } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const canWrite = can(identity, 'workloads.write');
   const [searchParams, setSearchParams] = useSearchParams();
   const labelSelector = searchParams.get('label_selector') ?? '';
+  const nodeFilter = searchParams.get('node') ?? '';
   const initialView = searchParams.get('view') === 'events' ? 'events' : 'pods';
 
   const {
@@ -86,6 +103,11 @@ export default function PodListPage() {
     namespace: string;
     tab: PodDetailTab;
   } | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<{
+    name: string;
+    namespace: string;
+  } | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchPodOrEvents = useCallback(async () => {
     if (!selectedClusterId || !selectedNamespace) {
@@ -97,6 +119,7 @@ export default function PodListPage() {
         page_size: pageSize,
         search: search.trim() || undefined,
         status: statusFilter === 'all' ? undefined : statusFilter,
+        node: nodeFilter || undefined,
         label_selector: labelSelector || undefined,
       });
       return { pods: res.items, events: [] as K8sEventItem[], total: res.total };
@@ -117,6 +140,7 @@ export default function PodListPage() {
     search,
     statusFilter,
     eventTypeFilter,
+    nodeFilter,
     labelSelector,
   ]);
 
@@ -126,7 +150,7 @@ export default function PodListPage() {
     error,
     refetch: loadData,
   } = useFetchData(fetchPodOrEvents, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${search}:${statusFilter}:${eventTypeFilter}:${labelSelector}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${search}:${statusFilter}:${eventTypeFilter}:${nodeFilter}:${labelSelector}`,
   });
 
   const pods = pageData?.pods ?? [];
@@ -179,6 +203,25 @@ export default function PodListPage() {
                   <TabsTrigger value="events">{t('pods.viewEvents')}</TabsTrigger>
                 </TabsList>
               </Tabs>
+
+              {nodeFilter && view === 'pods' && (
+                <Badge variant="secondary" className="gap-1.5 font-mono text-xs">
+                  <span>Node: {nodeFilter}</span>
+                  <button
+                    type="button"
+                    aria-label={t('pods.clearFilter')}
+                    onClick={() => {
+                      const next = new URLSearchParams(searchParams);
+                      next.delete('node');
+                      setSearchParams(next);
+                      setPage(1);
+                    }}
+                    className="rounded-full p-0.5 hover:bg-muted"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </Badge>
+              )}
 
               {labelSelector && view === 'pods' && (
                 <Badge variant="secondary" className="gap-1.5 font-mono text-xs">
@@ -379,6 +422,20 @@ export default function PodListPage() {
                                     <Terminal className="mr-2 h-4 w-4" />
                                     {t('pods.actions.logs')}
                                   </DropdownMenuItem>
+                                  {canWrite && (
+                                    <DropdownMenuItem
+                                      onClick={() =>
+                                        setInspectPod({
+                                          name: pod.name,
+                                          namespace: pod.namespace,
+                                          tab: 'terminal',
+                                        })
+                                      }
+                                    >
+                                      <SquareTerminal className="mr-2 h-4 w-4" />
+                                      {t('pods.actions.terminal')}
+                                    </DropdownMenuItem>
+                                  )}
                                   <DropdownMenuItem
                                     onClick={() =>
                                       setInspectPod({
@@ -403,6 +460,23 @@ export default function PodListPage() {
                                     <Eye className="mr-2 h-4 w-4" />
                                     {t('pods.actions.detail')}
                                   </DropdownMenuItem>
+                                  {canWrite && (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem
+                                        className="text-destructive focus:text-destructive"
+                                        onClick={() =>
+                                          setDeleteTarget({
+                                            name: pod.name,
+                                            namespace: pod.namespace,
+                                          })
+                                        }
+                                      >
+                                        <Trash2 className="mr-2 h-4 w-4" />
+                                        {t('pods.actions.delete')}
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
                                 </DropdownMenuContent>
                               </DropdownMenu>
                             </TableCell>
@@ -518,6 +592,58 @@ export default function PodListPage() {
           if (!open) setInspectPod(null);
         }}
       />
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('pods.deleteDialog.title')}</DialogTitle>
+            <DialogDescription>
+              {t('pods.deleteDialog.description', {
+                name: deleteTarget?.name ?? '',
+                namespace: deleteTarget?.namespace ?? '',
+              })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={deleting}
+              onClick={() => setDeleteTarget(null)}
+            >
+              {t('common.actions.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget || !selectedClusterId) return;
+                setDeleting(true);
+                try {
+                  await k8sResourcesApi.deletePod(
+                    selectedClusterId,
+                    deleteTarget.namespace,
+                    deleteTarget.name,
+                  );
+                  toast.success(t('pods.toast.deleted', { name: deleteTarget.name }));
+                  setDeleteTarget(null);
+                  void loadData();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+            >
+              {t('pods.actions.delete')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

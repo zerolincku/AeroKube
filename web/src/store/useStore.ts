@@ -26,6 +26,8 @@ export const useStore = create<AppState>()(
     partialize: (state) => ({
       theme: state.theme,
       themeColor: state.themeColor,
+      activeClusterId: state.activeClusterId,
+      activeNamespace: state.activeNamespace,
     }),
   }),
 );

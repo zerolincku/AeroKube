@@ -15,8 +15,11 @@ export interface UiSlice {
   addToast: (data: Toast) => void;
   theme: Theme;
   themeColor: ThemeColor;
+  activeClusterId: string;
+  activeNamespace: string;
   setTheme: (theme: Theme) => void;
   setThemeColor: (color: ThemeColor) => void;
+  setActiveClusterContext: (clusterId: string, namespace?: string) => void;
 }
 
 export const createUiSlice: StateCreator<UiSlice, [], [], UiSlice> = (set) => ({
@@ -33,6 +36,13 @@ export const createUiSlice: StateCreator<UiSlice, [], [], UiSlice> = (set) => ({
 
   theme: 'system',
   themeColor: APP_CONFIG.defaultThemeColor,
+  activeClusterId: '',
+  activeNamespace: '_all',
   setTheme: (theme) => set({ theme }),
   setThemeColor: (themeColor) => set({ themeColor }),
+  setActiveClusterContext: (activeClusterId, activeNamespace) =>
+    set((state) => ({
+      activeClusterId,
+      activeNamespace: activeNamespace ?? state.activeNamespace,
+    })),
 });

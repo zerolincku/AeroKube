@@ -1,0 +1,620 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useNavigate } from 'react-router-dom';
+import {
+  Check,
+  Copy,
+  Eye,
+  Globe,
+  HardDriveDownload,
+  Layers3,
+  Lock,
+  RefreshCw,
+  Search,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import {
+  k8sResourcesApi,
+  type IngressDetail,
+  type IngressItem,
+  type PVCDetail,
+  type PVCItem,
+  type StorageClassDetail,
+  type StorageClassItem,
+} from '@/api/modules/k8sResources';
+import { ROUTE_PATHS } from '@/config/paths';
+import { formatDateTime } from '@/lib/format';
+import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
+import {
+  ClusterNamespaceSelector,
+  NoActiveClusterCard,
+} from '@/components/clusters/ClusterNamespaceSelector';
+import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
+import { useFetchData } from '@/hooks/use-fetch-data';
+import { Badge } from '@/components/ui/badge';
+import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { StatusBadge } from '@/components/ui/status-badge';
+import { EmptyState } from '@/components/ui/empty-state';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from '@/components/ui/sheet';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
+
+type ExtendedKind = 'ingresses' | 'pvcs' | 'storageclasses';
+
+interface InspectTarget {
+  kind: ExtendedKind;
+  name: string;
+  namespace?: string;
+}
+
+function ExtendedResourceDetailSheet({
+  open,
+  clusterId,
+  target,
+  onOpenChange,
+}: {
+  open: boolean;
+  clusterId: string;
+  target: InspectTarget | null;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const [yamlText, setYamlText] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  useEffect(() => {
+    if (!open || !clusterId || !target) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setLoading(true);
+      const req: Promise<IngressDetail | PVCDetail | StorageClassDetail> =
+        target.kind === 'ingresses'
+          ? k8sResourcesApi.getIngress(clusterId, target.namespace ?? '', target.name)
+          : target.kind === 'pvcs'
+          ? k8sResourcesApi.getPVC(clusterId, target.namespace ?? '', target.name)
+          : k8sResourcesApi.getStorageClass(clusterId, target.name);
+      req
+        .then((res) => {
+          if (active) setYamlText(res.yaml);
+        })
+        .catch(() => {
+          if (active) setYamlText('');
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    });
+    return () => {
+      active = false;
+    };
+  }, [open, clusterId, target]);
+
+  return (
+    <Sheet open={open} onOpenChange={onOpenChange}>
+      <SheetContent className="w-full overflow-y-auto sm:max-w-3xl">
+        <SheetHeader>
+          <SheetTitle className="font-mono">
+            {target ? `${target.name}` : ''}
+          </SheetTitle>
+          <SheetDescription className="sr-only">YAML</SheetDescription>
+        </SheetHeader>
+        {loading ? (
+          <div className="py-12 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>
+        ) : (
+          <div className="mt-4 space-y-3">
+            <div className="flex justify-end">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(yamlText);
+                  setCopied(true);
+                  toast.success(t('namespaces.detail.copied'));
+                  window.setTimeout(() => setCopied(false), 1500);
+                }}
+              >
+                {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
+                {t('namespaces.detail.copyYaml')}
+              </Button>
+            </div>
+            <pre className="max-h-[70vh] overflow-auto rounded-lg border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
+              {yamlText}
+            </pre>
+          </div>
+        )}
+      </SheetContent>
+    </Sheet>
+  );
+}
+
+function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const {
+    clusters,
+    clustersLoaded,
+    namespaces,
+    namespacesLoading,
+    selectedClusterId,
+    selectedNamespace,
+    setClusterId,
+    setNamespace,
+  } = useClusterNamespaceContext();
+
+  const [search, setSearch] = useState('');
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const pageSize = 20;
+  const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
+
+  const isClusterScoped = resourceType === 'storageclasses';
+
+  const fetcher = useCallback(async () => {
+    if (!selectedClusterId || (!isClusterScoped && !selectedNamespace)) {
+      return {
+        ingresses: [] as IngressItem[],
+        pvcs: [] as PVCItem[],
+        storageClasses: [] as StorageClassItem[],
+        total: 0,
+      };
+    }
+    const q = { page, page_size: pageSize, search: search.trim() || undefined };
+    if (resourceType === 'ingresses') {
+      const res = await k8sResourcesApi.listIngresses(selectedClusterId, selectedNamespace, q);
+      return { ingresses: res.items, pvcs: [] as PVCItem[], storageClasses: [] as StorageClassItem[], total: res.total };
+    }
+    if (resourceType === 'pvcs') {
+      const res = await k8sResourcesApi.listPVCs(selectedClusterId, selectedNamespace, {
+        ...q,
+        status: statusFilter === 'all' ? undefined : statusFilter,
+      });
+      return { ingresses: [] as IngressItem[], pvcs: res.items, storageClasses: [] as StorageClassItem[], total: res.total };
+    }
+    const res = await k8sResourcesApi.listStorageClasses(selectedClusterId, q);
+    return { ingresses: [] as IngressItem[], pvcs: [] as PVCItem[], storageClasses: res.items, total: res.total };
+  }, [selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, search, statusFilter]);
+
+  const { data, loading, error, refetch } = useFetchData(fetcher, {
+    requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${page}:${search}:${statusFilter}`,
+  });
+
+  const ingresses = data?.ingresses ?? [];
+  const pvcs = data?.pvcs ?? [];
+  const storageClasses = data?.storageClasses ?? [];
+  const total = data?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const activeCount =
+    resourceType === 'ingresses'
+      ? ingresses.length
+      : resourceType === 'pvcs'
+      ? pvcs.length
+      : storageClasses.length;
+
+  return (
+    <div className="ui-page-stack">
+      <PageHeader
+        title={t(`k8sResources.pages.${resourceType}.title`)}
+        description={t(`k8sResources.pages.${resourceType}.subtitle`)}
+      >
+        {clusters.length > 0 &&
+          (isClusterScoped ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="w-52">
+                <Select value={selectedClusterId} onValueChange={(id) => { setClusterId(id); setPage(1); }}>
+                  <SelectTrigger aria-label={t('namespaces.selectCluster')}>
+                    <SelectValue placeholder={t('namespaces.selectCluster')} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {clusters.map((c) => (
+                      <SelectItem key={c.id} value={c.id}>
+                        {c.name} ({c.code})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={loading}>
+                <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                {t('common.refresh')}
+              </Button>
+            </div>
+          ) : (
+            <ClusterNamespaceSelector
+              clusters={clusters}
+              namespaces={namespaces}
+              selectedClusterId={selectedClusterId}
+              selectedNamespace={selectedNamespace}
+              namespacesLoading={namespacesLoading}
+              onClusterChange={(id) => {
+                setClusterId(id);
+                setPage(1);
+              }}
+              onNamespaceChange={(ns) => {
+                setNamespace(ns);
+                setPage(1);
+              }}
+              onRefresh={() => void refetch()}
+              refreshing={loading}
+            />
+          ))}
+      </PageHeader>
+
+      <ErrorNotice error={error} retry={() => void refetch()} />
+
+      {clustersLoaded && clusters.length === 0 ? (
+        <NoActiveClusterCard />
+      ) : (
+        <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+            <div className="relative w-full sm:w-80">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(1);
+                }}
+                placeholder={t(`k8sResources.pages.${resourceType}.searchPlaceholder`)}
+                className="pl-9"
+              />
+            </div>
+            {resourceType === 'pvcs' && (
+              <div className="w-40">
+                <Select value={statusFilter} onValueChange={(val) => { setStatusFilter(val); setPage(1); }}>
+                  <SelectTrigger aria-label={t('workloads.columns.status')}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{t('workloads.allStatuses')}</SelectItem>
+                    <SelectItem value="Bound">Bound</SelectItem>
+                    <SelectItem value="Pending">Pending</SelectItem>
+                    <SelectItem value="Lost">Lost</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
+          </div>
+
+          {!loading && activeCount === 0 ? (
+            <CardContent className="py-12">
+              <EmptyState
+                icon={
+                  resourceType === 'ingresses' ? (
+                    <Globe className="h-6 w-6 text-muted-foreground" />
+                  ) : resourceType === 'pvcs' ? (
+                    <HardDriveDownload className="h-6 w-6 text-muted-foreground" />
+                  ) : (
+                    <Layers3 className="h-6 w-6 text-muted-foreground" />
+                  )
+                }
+                title={t('k8sResources.emptyTitle')}
+                description={t('k8sResources.emptyDescription')}
+              />
+            </CardContent>
+          ) : resourceType === 'ingresses' ? (
+            <div className="overflow-x-auto">
+              <Table className="min-w-[1120px] table-fixed">
+                <TableHeader>
+                  <TableRow className="bg-muted/25">
+                    <TableHead className="w-[17%]">{t('k8sResources.ingressColumns.name')}</TableHead>
+                    <TableHead className="w-[12%]">{t('workloads.columns.namespace')}</TableHead>
+                    <TableHead className="w-[11%]">{t('k8sResources.ingressColumns.class')}</TableHead>
+                    <TableHead className="w-[19%]">{t('k8sResources.ingressColumns.hosts')}</TableHead>
+                    <TableHead className="w-[22%]">{t('k8sResources.ingressColumns.rules')}</TableHead>
+                    <TableHead className="w-[13%]">{t('workloads.columns.createdAt')}</TableHead>
+                    <TableHead className="w-[6%] pr-4 text-right">{t('workloads.columns.actions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <TableRow>
+                      <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                        {t('rbac.loading')}
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    ingresses.map((ing) => (
+                      <TableRow key={`${ing.namespace}/${ing.name}`}>
+                        <TableCell>
+                          <div className="flex items-center gap-1.5">
+                            <TruncatedText
+                              text={ing.name}
+                              mono
+                              onClick={() => setInspectTarget({ kind: 'ingresses', name: ing.name, namespace: ing.namespace })}
+                              className="font-medium hover:text-primary hover:underline"
+                            />
+                            {ing.tls && (
+                              <Badge variant="secondary" className="shrink-0 gap-0.5 px-1.5 text-[10px]">
+                                <Lock className="h-2.5 w-2.5" />
+                                TLS
+                              </Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <TruncatedBadge variant="secondary" text={ing.namespace} className="font-mono text-[11px] font-normal" />
+                        </TableCell>
+                        <TableCell className="truncate font-mono text-xs text-muted-foreground">
+                          {ing.ingress_class || '—'}
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex min-w-0 flex-wrap gap-1">
+                            {ing.hosts.length > 0 ? (
+                              ing.hosts.slice(0, 2).map((h) => (
+                                <TruncatedBadge key={h} text={h} className="font-mono text-[10px] font-normal" />
+                              ))
+                            ) : (
+                              <span className="text-xs text-muted-foreground">*</span>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <div className="flex min-w-0 flex-wrap gap-1">
+                            {ing.rules.slice(0, 2).map((r, idx) => (
+                              <button
+                                key={`${r.service_name}-${idx}`}
+                                type="button"
+                                className="max-w-full truncate rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] hover:border-primary hover:text-primary"
+                                onClick={() =>
+                                  navigate(
+                                    `${ROUTE_PATHS.SERVICES}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ing.namespace)}`,
+                                  )
+                                }
+                              >
+                                {r.path || '/'} → {r.service_name}:{r.service_port}
+                              </button>
+                            ))}
+                            {ing.rules.length > 2 && (
+                              <Badge variant="secondary" className="text-[10px]">+{ing.rules.length - 2}</Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                          {formatDateTime(ing.created_at)}
+                        </TableCell>
+                        <TableCell className="pr-4 text-right">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            aria-label={ing.name}
+                            onClick={() => setInspectTarget({ kind: 'ingresses', name: ing.name, namespace: ing.namespace })}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          ) : resourceType === 'pvcs' ? (
+            <div className="overflow-x-auto">
+              <Table className="min-w-[1140px] table-fixed">
+                <TableHeader>
+                  <TableRow className="bg-muted/25">
+                    <TableHead className="w-[17%]">{t('workloads.columns.name')}</TableHead>
+                    <TableHead className="w-[12%]">{t('workloads.columns.namespace')}</TableHead>
+                    <TableHead className="w-[10%]">{t('workloads.columns.status')}</TableHead>
+                    <TableHead className="w-[9%]">{t('k8sResources.pvcColumns.capacity')}</TableHead>
+                    <TableHead className="w-[10%]">{t('k8sResources.pvcColumns.accessModes')}</TableHead>
+                    <TableHead className="w-[13%]">{t('k8sResources.pvcColumns.storageClass')}</TableHead>
+                    <TableHead className="w-[12%]">{t('k8sResources.pvcColumns.mountedBy')}</TableHead>
+                    <TableHead className="w-[11%]">{t('workloads.columns.createdAt')}</TableHead>
+                    <TableHead className="w-[6%] pr-4 text-right">{t('workloads.columns.actions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <TableRow>
+                      <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
+                        {t('rbac.loading')}
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    pvcs.map((pvc) => (
+                      <TableRow key={`${pvc.namespace}/${pvc.name}`}>
+                        <TableCell>
+                          <TruncatedText
+                            text={pvc.name}
+                            mono
+                            onClick={() => setInspectTarget({ kind: 'pvcs', name: pvc.name, namespace: pvc.namespace })}
+                            className="font-medium hover:text-primary hover:underline"
+                          />
+                        </TableCell>
+                        <TableCell>
+                          <TruncatedBadge variant="secondary" text={pvc.namespace} className="font-mono text-[11px] font-normal" />
+                        </TableCell>
+                        <TableCell>
+                          <StatusBadge
+                            status={pvc.status === 'Bound' ? 'ready' : pvc.status === 'Lost' ? 'failed' : 'pending'}
+                            dot
+                            label={pvc.status}
+                          />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs font-medium">{pvc.capacity || '—'}</TableCell>
+                        <TableCell>
+                          <div className="flex flex-wrap gap-1">
+                            {pvc.access_modes.map((m) => (
+                              <Badge key={m} variant="outline" className="font-mono text-[10px]">
+                                {m}
+                              </Badge>
+                            ))}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          <TruncatedText text={pvc.storage_class || '—'} mono />
+                        </TableCell>
+                        <TableCell>
+                          {pvc.mounted_by.length === 0 ? (
+                            <span className="text-xs text-muted-foreground">—</span>
+                          ) : (
+                            <div className="flex min-w-0 flex-wrap gap-1">
+                              {pvc.mounted_by.slice(0, 1).map((podName) => (
+                                <TruncatedBadge key={podName} text={podName} className="font-mono text-[10px] font-normal" />
+                              ))}
+                              {pvc.mounted_by.length > 1 && (
+                                <Badge variant="secondary" className="text-[10px]">+{pvc.mounted_by.length - 1}</Badge>
+                              )}
+                            </div>
+                          )}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                          {formatDateTime(pvc.created_at)}
+                        </TableCell>
+                        <TableCell className="pr-4 text-right">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            aria-label={pvc.name}
+                            onClick={() => setInspectTarget({ kind: 'pvcs', name: pvc.name, namespace: pvc.namespace })}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <Table className="min-w-[1000px] table-fixed">
+                <TableHeader>
+                  <TableRow className="bg-muted/25">
+                    <TableHead className="w-[22%]">{t('workloads.columns.name')}</TableHead>
+                    <TableHead className="w-[26%]">{t('k8sResources.scColumns.provisioner')}</TableHead>
+                    <TableHead className="w-[12%]">{t('k8sResources.scColumns.reclaimPolicy')}</TableHead>
+                    <TableHead className="w-[16%]">{t('k8sResources.scColumns.bindingMode')}</TableHead>
+                    <TableHead className="w-[8%]">{t('k8sResources.scColumns.expansion')}</TableHead>
+                    <TableHead className="w-[10%]">{t('workloads.columns.createdAt')}</TableHead>
+                    <TableHead className="w-[6%] pr-4 text-right">{t('workloads.columns.actions')}</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {loading ? (
+                    <TableRow>
+                      <TableCell colSpan={7} className="h-24 text-center text-muted-foreground">
+                        {t('rbac.loading')}
+                      </TableCell>
+                    </TableRow>
+                  ) : (
+                    storageClasses.map((sc) => (
+                      <TableRow key={sc.name}>
+                        <TableCell>
+                          <div className="flex items-center gap-1.5">
+                            <TruncatedText
+                              text={sc.name}
+                              mono
+                              onClick={() => setInspectTarget({ kind: 'storageclasses', name: sc.name })}
+                              className="font-medium hover:text-primary hover:underline"
+                            />
+                            {sc.is_default && (
+                              <Badge variant="secondary" className="shrink-0 text-[10px]">
+                                Default
+                              </Badge>
+                            )}
+                          </div>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          <TruncatedText text={sc.provisioner} mono />
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">{sc.reclaim_policy}</TableCell>
+                        <TableCell className="truncate font-mono text-xs text-muted-foreground">
+                          {sc.volume_binding_mode}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <Badge variant={sc.allow_volume_expansion ? 'secondary' : 'outline'} className="text-[10px]">
+                            {sc.allow_volume_expansion ? 'Yes' : 'No'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap text-xs text-muted-foreground">
+                          {formatDateTime(sc.created_at)}
+                        </TableCell>
+                        <TableCell className="pr-4 text-right">
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            className="h-8 w-8"
+                            aria-label={sc.name}
+                            onClick={() => setInspectTarget({ kind: 'storageclasses', name: sc.name })}
+                          >
+                            <Eye className="h-4 w-4" />
+                          </Button>
+                        </TableCell>
+                      </TableRow>
+                    ))
+                  )}
+                </TableBody>
+              </Table>
+            </div>
+          )}
+
+          {total > 0 && (
+            <div className="flex flex-col gap-3 border-t bg-background px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <span className="text-xs text-muted-foreground">
+                {t('rbac.pagination', { total, page, pages: totalPages })}
+              </span>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                  {t('common.pagination.previous')}
+                </Button>
+                <Button variant="outline" size="sm" disabled={page >= totalPages || loading} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
+                  {t('common.pagination.next')}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Card>
+      )}
+
+      <ExtendedResourceDetailSheet
+        open={Boolean(inspectTarget)}
+        clusterId={selectedClusterId}
+        target={inspectTarget}
+        onOpenChange={(open) => {
+          if (!open) setInspectTarget(null);
+        }}
+      />
+    </div>
+  );
+}
+
+export function IngressListPage() {
+  return <StorageIngressView resourceType="ingresses" />;
+}
+
+export function PVCListPage() {
+  return <StorageIngressView resourceType="pvcs" />;
+}
+
+export function StorageClassListPage() {
+  return <StorageIngressView resourceType="storageclasses" />;
+}

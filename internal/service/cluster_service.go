@@ -518,24 +518,32 @@ func (s *ClusterService) Delete(ctx context.Context, id string, version int64) e
 	return nil
 }
 
-// ListNodes 查询指定集群的实时节点列表。
+// ListNodes 优先从 Per-Cluster Informer 缓存聚合节点列表，缓存同步超时或回收时自动回退直连查询。
 func (s *ClusterService) ListNodes(ctx context.Context, clusterID string) ([]model.ClusterNode, error) {
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return nil, err
 	}
-	nodes, err := kubeclient.ListNodes(ctx, client)
+	nodes, err := handle.Cache().ListNodes(ctx)
+	if err != nil && shouldFallbackFromCache(ctx, err) {
+		nodes, err = kubeclient.ListNodes(ctx, handle.Client())
+	}
 	if err != nil {
 		return nil, mapK8sAPIErr(err)
 	}
 	items := make([]model.ClusterNode, 0, len(nodes))
 	for i := range nodes {
 		n := nodes[i]
+		taints := make([]model.NodeTaint, 0, len(n.Taints))
+		for _, t := range n.Taints {
+			taints = append(taints, model.NodeTaint{Key: t.Key, Value: t.Value, Effect: t.Effect})
+		}
 		items = append(items, model.ClusterNode{
 			Name:                   n.Name,
 			Roles:                  n.Roles,
 			Status:                 n.Status,
 			Unschedulable:          n.Unschedulable,
+			Taints:                 taints,
 			InternalIP:             n.InternalIP,
 			KubeletVersion:         n.KubeletVersion,
 			ContainerRuntime:       n.ContainerRuntime,
@@ -557,15 +565,62 @@ func (s *ClusterService) ListNodes(ctx context.Context, clusterID string) ([]mod
 	return items, nil
 }
 
-// ListNamespaces 查询并过滤指定集群的原生命名空间列表。
+// SetNodeUnschedulable 对节点执行 Cordon（禁止调度）或 Uncordon（恢复调度）并写入操作审计。
+func (s *ClusterService) SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.ClusterNode{}, err
+	}
+	updated, err := kubeclient.SetNodeUnschedulable(ctx, client, nodeName, input.Unschedulable)
+	if err != nil {
+		return model.ClusterNode{}, mapK8sAPIErr(err)
+	}
+	taints := make([]model.NodeTaint, 0, len(updated.Taints))
+	for _, t := range updated.Taints {
+		taints = append(taints, model.NodeTaint{Key: t.Key, Value: t.Value, Effect: t.Effect})
+	}
+	_ = s.store.RecordAudit(ctx, "clusters.node.cordon", fmt.Sprintf("%s/%s", cluster.Code, updated.Name), map[string]any{
+		"target_snapshot": map[string]any{
+			"cluster":       cluster.Code,
+			"node":          updated.Name,
+			"unschedulable": input.Unschedulable,
+		},
+	})
+	return model.ClusterNode{
+		Name:                   updated.Name,
+		Roles:                  updated.Roles,
+		Status:                 updated.Status,
+		Unschedulable:          updated.Unschedulable,
+		Taints:                 taints,
+		InternalIP:             updated.InternalIP,
+		KubeletVersion:         updated.KubeletVersion,
+		ContainerRuntime:       updated.ContainerRuntime,
+		OSImage:                updated.OSImage,
+		KernelVersion:          updated.KernelVersion,
+		Architecture:           updated.Architecture,
+		PodCount:               updated.PodCount,
+		PodCapacity:            updated.PodCapacity,
+		CPUCapacityMilli:       updated.CPUCapacityMilli,
+		CPUAllocatableMilli:    updated.CPUAllocatableMilli,
+		CPURequestedMilli:      updated.CPURequestedMilli,
+		MemoryCapacityBytes:    updated.MemoryCapacityBytes,
+		MemoryAllocatableBytes: updated.MemoryAllocatableBytes,
+		MemoryRequestedBytes:   updated.MemoryRequestedBytes,
+		Labels:                 updated.Labels,
+		CreatedAt:              updated.CreatedAt,
+	}, nil
+}
 func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, query model.NamespaceQuery) (model.RBACPage[model.ClusterNamespace], error) {
 	var page model.RBACPage[model.ClusterNamespace]
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
 	}
 
-	rawItems, err := kubeclient.ListNamespaces(ctx, client)
+	rawItems, err := handle.Cache().ListNamespaces(ctx)
+	if err != nil && shouldFallbackFromCache(ctx, err) {
+		rawItems, err = kubeclient.ListNamespaces(ctx, handle.Client())
+	}
 	if err != nil {
 		return page, mapK8sAPIErr(err)
 	}
@@ -766,7 +821,14 @@ func (s *ClusterService) DeleteNamespace(ctx context.Context, clusterID string, 
 	return nil
 }
 
-func (s *ClusterService) activeClusterClient(ctx context.Context, clusterID string) (model.Cluster, kubernetes.Interface, error) {
+// Close 释放所有集群的客户端与 Per-Cluster Informer 缓存资源。
+func (s *ClusterService) Close() {
+	if s != nil && s.clients != nil {
+		s.clients.Close()
+	}
+}
+
+func (s *ClusterService) activeClusterHandle(ctx context.Context, clusterID string) (model.Cluster, *kubeclient.ClusterHandle, error) {
 	cluster, err := s.store.GetByID(ctx, clusterID)
 	if err != nil {
 		return model.Cluster{}, nil, mapStoreErr(err)
@@ -778,11 +840,26 @@ func (s *ClusterService) activeClusterClient(ctx context.Context, clusterID stri
 	if err != nil {
 		return model.Cluster{}, nil, response.Internal("解密集群凭证失败，请检查服务端主密钥或重新配置集群凭证", err)
 	}
-	client, _, err := s.clients.GetClient(cluster.ID, cluster.Version, rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify)
+	handle, err := s.clients.GetHandle(cluster.ID, cluster.Version, rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify)
 	if err != nil {
 		return model.Cluster{}, nil, mapKubeconfigErr(err)
 	}
-	return cluster, client, nil
+	return cluster, handle, nil
+}
+
+func (s *ClusterService) activeClusterClient(ctx context.Context, clusterID string) (model.Cluster, kubernetes.Interface, error) {
+	cluster, handle, err := s.activeClusterHandle(ctx, clusterID)
+	if err != nil {
+		return model.Cluster{}, nil, err
+	}
+	return cluster, handle.Client(), nil
+}
+
+func shouldFallbackFromCache(ctx context.Context, err error) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+	return errors.Is(err, kubeclient.ErrCacheClosed) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func (s *ClusterService) syncClusterRecord(ctx context.Context, cluster model.Cluster) (model.Cluster, error) {

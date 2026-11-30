@@ -18,11 +18,14 @@ func (s *ClusterService) ListWorkloads(ctx context.Context, clusterID, namespace
 	if err != nil {
 		return page, mapResourceErr(err)
 	}
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
 	}
-	raw, err := kubeclient.ListWorkloads(ctx, client, kind, namespace)
+	raw, err := handle.Cache().ListWorkloads(ctx, kind, namespace)
+	if err != nil && shouldFallbackFromCache(ctx, err) {
+		raw, err = kubeclient.ListWorkloads(ctx, handle.Client(), kind, namespace)
+	}
 	if err != nil {
 		return page, mapResourceErr(err)
 	}
@@ -199,13 +202,17 @@ func (s *ClusterService) SetWorkloadSuspended(ctx context.Context, clusterID, na
 	})
 	return toModelWorkloadItem(updated), nil
 }
+// ListPods 优先从 Per-Cluster Informer 缓存查询命名空间下符合条件的 Pod 分页列表。
 func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error) {
 	var page model.RBACPage[model.PodItem]
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
 	}
-	raw, err := kubeclient.ListPods(ctx, client, namespace, query.LabelSelector)
+	raw, err := handle.Cache().ListPods(ctx, namespace, query.LabelSelector)
+	if err != nil && shouldFallbackFromCache(ctx, err) {
+		raw, err = kubeclient.ListPods(ctx, handle.Client(), namespace, query.LabelSelector)
+	}
 	if err != nil {
 		return page, mapResourceErr(err)
 	}
@@ -332,14 +339,17 @@ func (s *ClusterService) ListEvents(ctx context.Context, clusterID, namespace st
 	return paginateItems(filtered, query.Page, query.PageSize, 50), nil
 }
 
-// ListServices 查询命名空间下的 Service 列表。
+// ListServices 优先从 Per-Cluster Informer 缓存查询命名空间下的 Service 列表。
 func (s *ClusterService) ListServices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceItem], error) {
 	var page model.RBACPage[model.ServiceItem]
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
 	}
-	raw, err := kubeclient.ListServices(ctx, client, namespace)
+	raw, err := handle.Cache().ListServices(ctx, namespace)
+	if err != nil && shouldFallbackFromCache(ctx, err) {
+		raw, err = kubeclient.ListServices(ctx, handle.Client(), namespace)
+	}
 	if err != nil {
 		return page, mapResourceErr(err)
 	}
@@ -392,14 +402,17 @@ func (s *ClusterService) GetService(ctx context.Context, clusterID, namespace, n
 	}, nil
 }
 
-// ListConfigMaps 查询命名空间下的 ConfigMap 列表。
+// ListConfigMaps 优先从 Per-Cluster Informer 缓存查询命名空间下的 ConfigMap 列表。
 func (s *ClusterService) ListConfigMaps(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ConfigMapItem], error) {
 	var page model.RBACPage[model.ConfigMapItem]
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
 	}
-	raw, err := kubeclient.ListConfigMaps(ctx, client, namespace)
+	raw, err := handle.Cache().ListConfigMaps(ctx, namespace)
+	if err != nil && shouldFallbackFromCache(ctx, err) {
+		raw, err = kubeclient.ListConfigMaps(ctx, handle.Client(), namespace)
+	}
 	if err != nil {
 		return page, mapResourceErr(err)
 	}
@@ -693,6 +706,15 @@ func mapResourceErr(err error) error {
 	}
 	if errors.Is(err, kubeclient.ErrSuspendUnsupported) {
 		return response.BadRequest("仅 CronJob、Job 与 Deployment 支持暂停或恢复", err)
+	}
+	if errors.Is(err, kubeclient.ErrRevisionNotFound) {
+		return response.NotFound("未找到可回滚的目标历史版本")
+	}
+	if errors.Is(err, kubeclient.ErrRollbackSameRevision) {
+		return response.BadRequest("目标版本已是当前生效版本，无需回滚", err)
+	}
+	if errors.Is(err, kubeclient.ErrInvalidYAMLPayload) {
+		return response.BadRequest("YAML 格式不合法、包含未知字段或与当前资源类型/名称/命名空间不匹配", err)
 	}
 	return mapK8sAPIErr(err)
 }

@@ -78,6 +78,28 @@ type WorkloadSuspendInput struct {
 	Suspended bool `json:"suspended"`
 }
 
+// WorkloadRollbackInput 定义 Deployment 版本回滚参数（revision <= 0 表示回滚到上一版本）。
+type WorkloadRollbackInput struct {
+	Revision int64 `json:"revision"`
+}
+
+// ResourceYAMLInput 定义在线编辑应用 YAML 的请求体。
+type ResourceYAMLInput struct {
+	YAML string `json:"yaml"`
+}
+
+// DeploymentRevisionItem 描述 Deployment 历史版本条目。
+type DeploymentRevisionItem struct {
+	Revision    int64     `json:"revision"`
+	ReplicaSet  string    `json:"replica_set"`
+	Images      []string  `json:"images"`
+	Replicas    int32     `json:"replicas"`
+	Ready       int32     `json:"ready"`
+	Current     bool      `json:"current"`
+	ChangeCause string    `json:"change_cause,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
 // PodQuery 定义 Pod 列表过滤条件。
 type PodQuery struct {
 	Page          int    `form:"page"`
@@ -265,4 +287,83 @@ type SecretRevealResult struct {
 	Namespace string              `json:"namespace"`
 	Type      string              `json:"type"`
 	Entries   []SecretRevealEntry `json:"entries"`
+}
+
+// IngressRuleItem 描述单条 Ingress HTTP 转发规则。
+type IngressRuleItem struct {
+	Host        string `json:"host"`
+	Path        string `json:"path"`
+	PathType    string `json:"path_type"`
+	ServiceName string `json:"service_name"`
+	ServicePort string `json:"service_port"`
+}
+
+// IngressItem 表示 Ingress 列表项。
+type IngressItem struct {
+	Name         string            `json:"name"`
+	Namespace    string            `json:"namespace"`
+	IngressClass string            `json:"ingress_class"`
+	Hosts        []string          `json:"hosts"`
+	Addresses    []string          `json:"addresses"`
+	TLS          bool              `json:"tls"`
+	Rules        []IngressRuleItem `json:"rules"`
+	Labels       map[string]string `json:"labels"`
+	CreatedAt    time.Time         `json:"created_at"`
+}
+
+// IngressDetail 表示 Ingress 详情与 YAML。
+type IngressDetail struct {
+	IngressItem
+	TLSHosts    []string          `json:"tls_hosts"`
+	Annotations map[string]string `json:"annotations"`
+	YAML        string            `json:"yaml"`
+}
+
+// PVCItem 表示 PersistentVolumeClaim 列表项。
+type PVCItem struct {
+	Name         string            `json:"name"`
+	Namespace    string            `json:"namespace"`
+	Status       string            `json:"status"`
+	VolumeName   string            `json:"volume_name"`
+	StorageClass string            `json:"storage_class"`
+	Capacity     string            `json:"capacity"`
+	AccessModes  []string          `json:"access_modes"`
+	VolumeMode   string            `json:"volume_mode"`
+	MountedBy    []string          `json:"mounted_by"`
+	Labels       map[string]string `json:"labels"`
+	CreatedAt    time.Time         `json:"created_at"`
+}
+
+// PVCDetail 表示 PVC 详情与 YAML。
+type PVCDetail struct {
+	PVCItem
+	Annotations map[string]string `json:"annotations"`
+	YAML        string            `json:"yaml"`
+}
+
+// StorageClassItem 表示集群级 StorageClass 列表项。
+type StorageClassItem struct {
+	Name                 string            `json:"name"`
+	Provisioner          string            `json:"provisioner"`
+	ReclaimPolicy        string            `json:"reclaim_policy"`
+	VolumeBindingMode    string            `json:"volume_binding_mode"`
+	AllowVolumeExpansion bool              `json:"allow_volume_expansion"`
+	IsDefault            bool              `json:"is_default"`
+	Labels               map[string]string `json:"labels"`
+	CreatedAt            time.Time         `json:"created_at"`
+}
+
+// StorageClassDetail 表示 StorageClass 详情与 YAML。
+type StorageClassDetail struct {
+	StorageClassItem
+	Parameters   map[string]string `json:"parameters"`
+	MountOptions []string          `json:"mount_options"`
+	Annotations  map[string]string `json:"annotations"`
+	YAML         string            `json:"yaml"`
+}
+
+// TerminalSize 表示 Pod Web Terminal 窗口尺寸。
+type TerminalSize struct {
+	Cols uint16 `json:"cols"`
+	Rows uint16 `json:"rows"`
 }

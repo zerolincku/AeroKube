@@ -2,6 +2,7 @@ package handler
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"regexp"
 	"strings"
@@ -26,6 +27,7 @@ type ClusterPlatformService interface {
 	Delete(ctx context.Context, id string, version int64) error
 
 	ListNodes(ctx context.Context, clusterID string) ([]model.ClusterNode, error)
+	SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error)
 
 	ListNamespaces(ctx context.Context, clusterID string, query model.NamespaceQuery) (model.RBACPage[model.ClusterNamespace], error)
 	GetNamespace(ctx context.Context, clusterID string, name string) (model.ClusterNamespaceDetail, error)
@@ -40,10 +42,15 @@ type ClusterPlatformService interface {
 	RestartWorkload(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadItem, error)
 	TriggerCronJob(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadItem, error)
 	SetWorkloadSuspended(ctx context.Context, clusterID, namespace, kind, name string, input model.WorkloadSuspendInput) (model.WorkloadItem, error)
+	ListDeploymentRevisions(ctx context.Context, clusterID, namespace, name string) ([]model.DeploymentRevisionItem, error)
+	RollbackDeployment(ctx context.Context, clusterID, namespace, name string, input model.WorkloadRollbackInput) (model.WorkloadItem, error)
+	ApplyWorkloadYAML(ctx context.Context, clusterID, namespace, kind, name string, input model.ResourceYAMLInput) (model.WorkloadDetail, error)
 
 	ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error)
 	GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error)
+	DeletePod(ctx context.Context, clusterID, namespace, podName string) error
 	GetPodLogs(ctx context.Context, clusterID, namespace, podName string, query model.PodLogsQuery) (model.PodLogsResult, error)
+	ExecPod(ctx context.Context, clusterID, namespace, podName, container string, stdin io.Reader, stdout, stderr io.Writer, resizeCh <-chan model.TerminalSize) error
 	ListEvents(ctx context.Context, clusterID, namespace string, query model.EventQuery) (model.RBACPage[model.K8sEventItem], error)
 
 	ListServices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceItem], error)
@@ -53,6 +60,13 @@ type ClusterPlatformService interface {
 	ListSecrets(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.SecretItem], error)
 	GetSecretMasked(ctx context.Context, clusterID, namespace, name string) (model.SecretDetail, error)
 	RevealSecretValues(ctx context.Context, clusterID, namespace, name string) (model.SecretRevealResult, error)
+
+	ListIngresses(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.IngressItem], error)
+	GetIngress(ctx context.Context, clusterID, namespace, name string) (model.IngressDetail, error)
+	ListPVCs(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.PVCItem], error)
+	GetPVC(ctx context.Context, clusterID, namespace, name string) (model.PVCDetail, error)
+	ListStorageClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.StorageClassItem], error)
+	GetStorageClass(ctx context.Context, clusterID, name string) (model.StorageClassDetail, error)
 }
 
 // PermissionGuard 构造指定权限码的路由守卫中间件。
@@ -167,6 +181,24 @@ func (h *ClusterHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, pe
 		}
 		nodes, err := h.service.ListNodes(ctx.Request.Context(), clusterID)
 		writeResult(ctx, http.StatusOK, gin.H{"items": nodes}, err)
+	})
+
+	clusters.PUT("/:clusterId/nodes/:nodeName/cordon", perm("clusters.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
+		if nodeName == "" {
+			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
+			return
+		}
+		var input model.NodeCordonInput
+		if !bindClusterJSON(ctx, &input, 16<<10) {
+			return
+		}
+		res, err := h.service.SetNodeUnschedulable(ctx.Request.Context(), clusterID, nodeName, input)
+		writeResult(ctx, http.StatusOK, res, err)
 	})
 
 	// 原生 Namespace 与配额子路由

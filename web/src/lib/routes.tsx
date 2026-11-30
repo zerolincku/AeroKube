@@ -3,6 +3,7 @@ import type React from 'react';
 import {
   LayoutDashboard,
   Server,
+  HardDrive,
   FolderGit2,
   Layers,
   Database,
@@ -11,8 +12,11 @@ import {
   Clock,
   Box,
   Network,
+  Globe,
   FileCode2,
   LockKeyhole,
+  HardDriveDownload,
+  Layers3,
   Users,
   ShieldCheck,
   KeyRound,
@@ -23,7 +27,7 @@ import {
 import { can, type Identity } from '@/api/modules/rbac';
 import { matchPath } from 'react-router-dom';
 
-export type RouteGroup = 'workspace' | 'infra' | 'workloads' | 'resources' | 'governance';
+export type RouteGroup = 'workspace' | 'infra' | 'workloads' | 'resources' | 'storage' | 'governance';
 
 export type RouteConfig = {
   path: string;
@@ -89,6 +93,15 @@ export const navRoutes: RouteConfig[] = [
     icon: Server,
     permission: 'clusters.read',
     component: lazy(() => import('@/pages/clusters/ClusterListPage')),
+  },
+  {
+    path: '/nodes',
+    label: 'Node',
+    labelKey: 'nodes.nav',
+    group: 'infra',
+    icon: HardDrive,
+    permission: 'clusters.read',
+    component: lazy(() => import('@/pages/clusters/NodeListPage')),
   },
   {
     path: '/namespaces',
@@ -187,6 +200,19 @@ export const navRoutes: RouteConfig[] = [
     ),
   },
   {
+    path: '/ingresses',
+    label: 'Ingress',
+    labelKey: 'k8sResources.pages.ingresses.nav',
+    group: 'resources',
+    icon: Globe,
+    permission: 'resources.read',
+    component: lazy(() =>
+      import('@/pages/resources/StorageIngressPage').then((module) => ({
+        default: module.IngressListPage,
+      }))
+    ),
+  },
+  {
     path: '/configmaps',
     label: 'ConfigMaps',
     labelKey: 'k8sResources.pages.configmaps.nav',
@@ -209,6 +235,32 @@ export const navRoutes: RouteConfig[] = [
     component: lazy(() =>
       import('@/pages/resources/NetworkConfigPage').then((module) => ({
         default: module.SecretListPage,
+      }))
+    ),
+  },
+  {
+    path: '/pvcs',
+    label: 'PVC',
+    labelKey: 'k8sResources.pages.pvcs.nav',
+    group: 'storage',
+    icon: HardDriveDownload,
+    permission: 'resources.read',
+    component: lazy(() =>
+      import('@/pages/resources/StorageIngressPage').then((module) => ({
+        default: module.PVCListPage,
+      }))
+    ),
+  },
+  {
+    path: '/storageclasses',
+    label: 'StorageClass',
+    labelKey: 'k8sResources.pages.storageclasses.nav',
+    group: 'storage',
+    icon: Layers3,
+    permission: 'resources.read',
+    component: lazy(() =>
+      import('@/pages/resources/StorageIngressPage').then((module) => ({
+        default: module.StorageClassListPage,
       }))
     ),
   },

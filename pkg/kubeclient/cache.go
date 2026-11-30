@@ -1,0 +1,639 @@
+package kubeclient
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/tools/cache"
+)
+
+const defaultInformerSyncTimeout = 5 * time.Second
+
+// ErrCacheClosed 表示集群对应的 Informer 缓存已被关闭或淘汰。
+var ErrCacheClosed = errors.New("cluster informer cache is closed")
+
+// CacheResource 表示支持按需懒加载 Informer 缓存的 Kubernetes 资源类型。
+type CacheResource string
+
+const (
+	CacheResourceNodes          CacheResource = "nodes"
+	CacheResourceNamespaces     CacheResource = "namespaces"
+	CacheResourceResourceQuotas CacheResource = "resourcequotas"
+	CacheResourcePods           CacheResource = "pods"
+	CacheResourceDeployments    CacheResource = "deployments"
+	CacheResourceStatefulSets   CacheResource = "statefulsets"
+	CacheResourceDaemonSets     CacheResource = "daemonsets"
+	CacheResourceJobs           CacheResource = "jobs"
+	CacheResourceCronJobs       CacheResource = "cronjobs"
+	CacheResourceServices       CacheResource = "services"
+	CacheResourceConfigMaps     CacheResource = "configmaps"
+	CacheResourceIngresses      CacheResource = "ingresses"
+	CacheResourcePVCs           CacheResource = "pvcs"
+	CacheResourceStorageClasses CacheResource = "storageclasses"
+)
+
+type informerEntry struct {
+	ready    chan struct{}
+	informer cache.SharedIndexInformer
+}
+
+// ClusterCache 维护单个集群的 SharedInformerFactory 内存缓存，支持按资源懒启动、Transform 裁剪与并发同步去重。
+// Secret、Event、Pod Logs 及所有单资源详情 Get / 写操作不经过该缓存，保持实时直连 APIServer。
+type ClusterCache struct {
+	client      kubernetes.Interface
+	factory     informers.SharedInformerFactory
+	syncTimeout time.Duration
+
+	mu        sync.Mutex
+	stopCh    chan struct{}
+	closed    bool
+	closeOnce sync.Once
+	entries   map[CacheResource]*informerEntry
+}
+
+// NewClusterCache 创建单集群按需懒加载 Informer 缓存实例。
+func NewClusterCache(client kubernetes.Interface, resyncPeriod, syncTimeout time.Duration) *ClusterCache {
+	if syncTimeout <= 0 {
+		syncTimeout = defaultInformerSyncTimeout
+	}
+	factory := informers.NewSharedInformerFactoryWithOptions(
+		client,
+		resyncPeriod,
+		informers.WithTransform(stripHeavyMetadata),
+	)
+	return &ClusterCache{
+		client:      client,
+		factory:     factory,
+		syncTimeout: syncTimeout,
+		stopCh:      make(chan struct{}),
+		entries:     make(map[CacheResource]*informerEntry),
+	}
+}
+
+// stripHeavyMetadata 在对象进入本地 Indexer 前裁剪高内存占用的 ManagedFields 与 last-applied-configuration 注解。
+func stripHeavyMetadata(obj any) (any, error) {
+	meta, err := apimeta.Accessor(obj)
+	if err != nil {
+		return obj, nil
+	}
+	meta.SetManagedFields(nil)
+	if anns := meta.GetAnnotations(); len(anns) > 0 {
+		if _, exists := anns[corev1.LastAppliedConfigAnnotation]; exists {
+			cleaned := make(map[string]string, len(anns)-1)
+			for k, v := range anns {
+				if k == corev1.LastAppliedConfigAnnotation {
+					continue
+				}
+				cleaned[k] = v
+			}
+			meta.SetAnnotations(cleaned)
+		}
+	}
+	return obj, nil
+}
+
+// Close 停止该集群的所有 Informer Watch Goroutine 并释放等待者。
+func (c *ClusterCache) Close() {
+	if c == nil {
+		return
+	}
+	c.closeOnce.Do(func() {
+		c.mu.Lock()
+		c.closed = true
+		close(c.stopCh)
+		c.mu.Unlock()
+	})
+}
+
+// StartedResources 返回当前已懒启动的资源缓存列表（供观测与单元测试使用）。
+func (c *ClusterCache) StartedResources() []CacheResource {
+	if c == nil {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	out := make([]CacheResource, 0, len(c.entries))
+	for k := range c.entries {
+		out = append(out, k)
+	}
+	slices.Sort(out)
+	return out
+}
+
+// EnsureSynced 按需注册并启动指定资源的 Informer，等待首次 List-Watch 同步完成（受 ctx 与 syncTimeout 共同约束）。
+func (c *ClusterCache) EnsureSynced(ctx context.Context, resources ...CacheResource) error {
+	if c == nil {
+		return ErrCacheClosed
+	}
+	waiters := make([]*informerEntry, 0, len(resources))
+
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return ErrCacheClosed
+	}
+	startedNew := false
+	for _, res := range resources {
+		entry, ok := c.entries[res]
+		if !ok {
+			inf, err := c.registerInformerLocked(res)
+			if err != nil {
+				c.mu.Unlock()
+				return err
+			}
+			entry = &informerEntry{
+				ready:    make(chan struct{}),
+				informer: inf,
+			}
+			c.entries[res] = entry
+			startedNew = true
+			go func(e *informerEntry, stop <-chan struct{}) {
+				if cache.WaitForCacheSync(stop, e.informer.HasSynced) {
+					close(e.ready)
+				}
+			}(entry, c.stopCh)
+		}
+		waiters = append(waiters, entry)
+	}
+	if startedNew {
+		// client-go SharedInformerFactory.Start 是幂等的，仅会启动新注册的 Informer
+		c.factory.Start(c.stopCh)
+	}
+	stopCh := c.stopCh
+	c.mu.Unlock()
+
+	waitCtx := ctx
+	var cancel context.CancelFunc
+	if c.syncTimeout > 0 {
+		waitCtx, cancel = context.WithTimeout(ctx, c.syncTimeout)
+		defer cancel()
+	}
+
+	for _, w := range waiters {
+		select {
+		case <-w.ready:
+		case <-stopCh:
+			return ErrCacheClosed
+		case <-waitCtx.Done():
+			return fmt.Errorf("wait for informer cache sync: %w", waitCtx.Err())
+		}
+	}
+	return nil
+}
+
+func (c *ClusterCache) registerInformerLocked(res CacheResource) (cache.SharedIndexInformer, error) {
+	switch res {
+	case CacheResourceNodes:
+		return c.factory.Core().V1().Nodes().Informer(), nil
+	case CacheResourceNamespaces:
+		return c.factory.Core().V1().Namespaces().Informer(), nil
+	case CacheResourceResourceQuotas:
+		return c.factory.Core().V1().ResourceQuotas().Informer(), nil
+	case CacheResourcePods:
+		return c.factory.Core().V1().Pods().Informer(), nil
+	case CacheResourceDeployments:
+		return c.factory.Apps().V1().Deployments().Informer(), nil
+	case CacheResourceStatefulSets:
+		return c.factory.Apps().V1().StatefulSets().Informer(), nil
+	case CacheResourceDaemonSets:
+		return c.factory.Apps().V1().DaemonSets().Informer(), nil
+	case CacheResourceJobs:
+		return c.factory.Batch().V1().Jobs().Informer(), nil
+	case CacheResourceCronJobs:
+		return c.factory.Batch().V1().CronJobs().Informer(), nil
+	case CacheResourceServices:
+		return c.factory.Core().V1().Services().Informer(), nil
+	case CacheResourceConfigMaps:
+		return c.factory.Core().V1().ConfigMaps().Informer(), nil
+	case CacheResourceIngresses:
+		return c.factory.Networking().V1().Ingresses().Informer(), nil
+	case CacheResourcePVCs:
+		return c.factory.Core().V1().PersistentVolumeClaims().Informer(), nil
+	case CacheResourceStorageClasses:
+		return c.factory.Storage().V1().StorageClasses().Informer(), nil
+	default:
+		return nil, fmt.Errorf("unsupported cache resource: %q", res)
+	}
+}
+
+// ListNodes 从本地 Informer 缓存聚合节点列表与各节点活跃 Pod 资源请求水位。
+func (c *ClusterCache) ListNodes(ctx context.Context) ([]NodeSummary, error) {
+	if err := c.EnsureSynced(ctx, CacheResourceNodes, CacheResourcePods); err != nil {
+		return nil, err
+	}
+	nodeList, err := c.factory.Core().V1().Nodes().Lister().List(labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+	podList, err := c.factory.Core().V1().Pods().Lister().List(labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+	return buildNodeSummaries(nodeList, podList), nil
+}
+
+// ListNamespaces 从本地 Informer 缓存查询命名空间列表与 ResourceQuota 实时使用率。
+func (c *ClusterCache) ListNamespaces(ctx context.Context) ([]NamespaceSummary, error) {
+	if err := c.EnsureSynced(ctx, CacheResourceNamespaces, CacheResourceResourceQuotas); err != nil {
+		return nil, err
+	}
+	nsList, err := c.factory.Core().V1().Namespaces().Lister().List(labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+	quotaList, err := c.factory.Core().V1().ResourceQuotas().Lister().List(labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+
+	quotasByNS := make(map[string][]corev1.ResourceQuota)
+	for _, q := range quotaList {
+		quotasByNS[q.Namespace] = append(quotasByNS[q.Namespace], *q)
+	}
+	items := make([]NamespaceSummary, 0, len(nsList))
+	for _, ns := range nsList {
+		items = append(items, toNamespaceSummary(ns, quotasByNS[ns.Name]))
+	}
+	slices.SortFunc(items, func(a, b NamespaceSummary) int {
+		if a.IsSystem != b.IsSystem {
+			if a.IsSystem {
+				return 1
+			}
+			return -1
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return items, nil
+}
+
+// ListWorkloads 从本地 Informer 缓存查询命名空间（或 _all）下指定类型的工作负载列表。
+func (c *ClusterCache) ListWorkloads(ctx context.Context, kind WorkloadKind, namespace string) ([]WorkloadSummary, error) {
+	targetNS, err := resolveListNamespace(namespace)
+	if err != nil {
+		return nil, err
+	}
+
+	var items []WorkloadSummary
+	switch kind {
+	case WorkloadKindDeployments:
+		if err := c.EnsureSynced(ctx, CacheResourceDeployments); err != nil {
+			return nil, err
+		}
+		var list []*appsv1.Deployment
+		if targetNS == metav1.NamespaceAll {
+			list, err = c.factory.Apps().V1().Deployments().Lister().List(labels.Everything())
+		} else {
+			list, err = c.factory.Apps().V1().Deployments().Lister().Deployments(targetNS).List(labels.Everything())
+		}
+		if err != nil {
+			return nil, err
+		}
+		items = make([]WorkloadSummary, 0, len(list))
+		for _, item := range list {
+			items = append(items, deploymentSummary(item))
+		}
+	case WorkloadKindStatefulSets:
+		if err := c.EnsureSynced(ctx, CacheResourceStatefulSets); err != nil {
+			return nil, err
+		}
+		var list []*appsv1.StatefulSet
+		if targetNS == metav1.NamespaceAll {
+			list, err = c.factory.Apps().V1().StatefulSets().Lister().List(labels.Everything())
+		} else {
+			list, err = c.factory.Apps().V1().StatefulSets().Lister().StatefulSets(targetNS).List(labels.Everything())
+		}
+		if err != nil {
+			return nil, err
+		}
+		items = make([]WorkloadSummary, 0, len(list))
+		for _, item := range list {
+			items = append(items, statefulSetSummary(item))
+		}
+	case WorkloadKindDaemonSets:
+		if err := c.EnsureSynced(ctx, CacheResourceDaemonSets); err != nil {
+			return nil, err
+		}
+		var list []*appsv1.DaemonSet
+		if targetNS == metav1.NamespaceAll {
+			list, err = c.factory.Apps().V1().DaemonSets().Lister().List(labels.Everything())
+		} else {
+			list, err = c.factory.Apps().V1().DaemonSets().Lister().DaemonSets(targetNS).List(labels.Everything())
+		}
+		if err != nil {
+			return nil, err
+		}
+		items = make([]WorkloadSummary, 0, len(list))
+		for _, item := range list {
+			items = append(items, daemonSetSummary(item))
+		}
+	case WorkloadKindJobs:
+		if err := c.EnsureSynced(ctx, CacheResourceJobs); err != nil {
+			return nil, err
+		}
+		var list []*batchv1.Job
+		if targetNS == metav1.NamespaceAll {
+			list, err = c.factory.Batch().V1().Jobs().Lister().List(labels.Everything())
+		} else {
+			list, err = c.factory.Batch().V1().Jobs().Lister().Jobs(targetNS).List(labels.Everything())
+		}
+		if err != nil {
+			return nil, err
+		}
+		items = make([]WorkloadSummary, 0, len(list))
+		for _, item := range list {
+			items = append(items, jobSummary(item))
+		}
+	case WorkloadKindCronJobs:
+		if err := c.EnsureSynced(ctx, CacheResourceCronJobs); err != nil {
+			return nil, err
+		}
+		var list []*batchv1.CronJob
+		if targetNS == metav1.NamespaceAll {
+			list, err = c.factory.Batch().V1().CronJobs().Lister().List(labels.Everything())
+		} else {
+			list, err = c.factory.Batch().V1().CronJobs().Lister().CronJobs(targetNS).List(labels.Everything())
+		}
+		if err != nil {
+			return nil, err
+		}
+		items = make([]WorkloadSummary, 0, len(list))
+		for _, item := range list {
+			items = append(items, cronJobSummary(item))
+		}
+	default:
+		return nil, fmt.Errorf("%w: %q", ErrInvalidWorkloadKind, kind)
+	}
+
+	slices.SortFunc(items, func(a, b WorkloadSummary) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Namespace, b.Namespace); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return items, nil
+}
+
+// ListPods 从本地 Informer 缓存查询命名空间（或 _all）下符合 labelSelector 的 Pod 列表。
+func (c *ClusterCache) ListPods(ctx context.Context, namespace, labelSelector string) ([]PodSummary, error) {
+	targetNS, err := resolveListNamespace(namespace)
+	if err != nil {
+		return nil, err
+	}
+	sel := labels.Everything()
+	if raw := strings.TrimSpace(labelSelector); raw != "" {
+		parsed, parseErr := labels.Parse(raw)
+		if parseErr != nil {
+			return nil, fmt.Errorf("invalid label selector %q: %w", raw, parseErr)
+		}
+		sel = parsed
+	}
+	if err := c.EnsureSynced(ctx, CacheResourcePods); err != nil {
+		return nil, err
+	}
+	var list []*corev1.Pod
+	if targetNS == metav1.NamespaceAll {
+		list, err = c.factory.Core().V1().Pods().Lister().List(sel)
+	} else {
+		list, err = c.factory.Core().V1().Pods().Lister().Pods(targetNS).List(sel)
+	}
+	if err != nil {
+		return nil, err
+	}
+	items := make([]PodSummary, 0, len(list))
+	for _, pod := range list {
+		items = append(items, toPodSummary(pod))
+	}
+	slices.SortFunc(items, func(a, b PodSummary) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Namespace, b.Namespace); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return items, nil
+}
+
+// ListServices 从本地 Informer 缓存查询命名空间（或 _all）下的 Service 列表。
+func (c *ClusterCache) ListServices(ctx context.Context, namespace string) ([]ServiceSummary, error) {
+	targetNS, err := resolveListNamespace(namespace)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.EnsureSynced(ctx, CacheResourceServices); err != nil {
+		return nil, err
+	}
+	var list []*corev1.Service
+	if targetNS == metav1.NamespaceAll {
+		list, err = c.factory.Core().V1().Services().Lister().List(labels.Everything())
+	} else {
+		list, err = c.factory.Core().V1().Services().Lister().Services(targetNS).List(labels.Everything())
+	}
+	if err != nil {
+		return nil, err
+	}
+	items := make([]ServiceSummary, 0, len(list))
+	for _, svc := range list {
+		items = append(items, toServiceSummary(svc))
+	}
+	slices.SortFunc(items, func(a, b ServiceSummary) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Namespace, b.Namespace); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return items, nil
+}
+
+// ListConfigMaps 从本地 Informer 缓存查询命名空间（或 _all）下的 ConfigMap 列表。
+func (c *ClusterCache) ListConfigMaps(ctx context.Context, namespace string) ([]ConfigMapSummary, error) {
+	targetNS, err := resolveListNamespace(namespace)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.EnsureSynced(ctx, CacheResourceConfigMaps); err != nil {
+		return nil, err
+	}
+	var list []*corev1.ConfigMap
+	if targetNS == metav1.NamespaceAll {
+		list, err = c.factory.Core().V1().ConfigMaps().Lister().List(labels.Everything())
+	} else {
+		list, err = c.factory.Core().V1().ConfigMaps().Lister().ConfigMaps(targetNS).List(labels.Everything())
+	}
+	if err != nil {
+		return nil, err
+	}
+	items := make([]ConfigMapSummary, 0, len(list))
+	for _, cm := range list {
+		items = append(items, toConfigMapSummary(cm))
+	}
+	slices.SortFunc(items, func(a, b ConfigMapSummary) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		if c := cmp.Compare(a.Namespace, b.Namespace); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return items, nil
+}
+
+// ListIngresses 从本地 Informer 缓存查询命名空间（或 _all）下的 Ingress 列表。
+func (c *ClusterCache) ListIngresses(ctx context.Context, namespace string) ([]IngressSummary, error) {
+	targetNS, err := resolveListNamespace(namespace)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.EnsureSynced(ctx, CacheResourceIngresses); err != nil {
+		return nil, err
+	}
+	var list []*networkingv1.Ingress
+	if targetNS == metav1.NamespaceAll {
+		list, err = c.factory.Networking().V1().Ingresses().Lister().List(labels.Everything())
+	} else {
+		list, err = c.factory.Networking().V1().Ingresses().Lister().Ingresses(targetNS).List(labels.Everything())
+	}
+	if err != nil {
+		return nil, err
+	}
+	items := make([]IngressSummary, 0, len(list))
+	for _, ing := range list {
+		items = append(items, toIngressSummary(ing))
+	}
+	sortIngresses(items)
+	return items, nil
+}
+
+// ListPVCs 从本地 Informer 缓存查询命名空间（或 _all）下的 PVC 列表并关联挂载的活跃 Pod。
+func (c *ClusterCache) ListPVCs(ctx context.Context, namespace string) ([]PVCSummary, error) {
+	targetNS, err := resolveListNamespace(namespace)
+	if err != nil {
+		return nil, err
+	}
+	if err := c.EnsureSynced(ctx, CacheResourcePVCs, CacheResourcePods); err != nil {
+		return nil, err
+	}
+	var list []*corev1.PersistentVolumeClaim
+	var pods []*corev1.Pod
+	if targetNS == metav1.NamespaceAll {
+		list, err = c.factory.Core().V1().PersistentVolumeClaims().Lister().List(labels.Everything())
+		if err == nil {
+			pods, _ = c.factory.Core().V1().Pods().Lister().List(labels.Everything())
+		}
+	} else {
+		list, err = c.factory.Core().V1().PersistentVolumeClaims().Lister().PersistentVolumeClaims(targetNS).List(labels.Everything())
+		if err == nil {
+			pods, _ = c.factory.Core().V1().Pods().Lister().Pods(targetNS).List(labels.Everything())
+		}
+	}
+	if err != nil {
+		return nil, err
+	}
+	mountedBy := mapMountedPodsByPVCPtrs(pods)
+	items := make([]PVCSummary, 0, len(list))
+	for _, pvc := range list {
+		items = append(items, toPVCSummary(pvc, mountedBy[pvc.Namespace+"/"+pvc.Name]))
+	}
+	sortPVCs(items)
+	return items, nil
+}
+
+// ListStorageClasses 从本地 Informer 缓存查询集群级 StorageClass 列表。
+func (c *ClusterCache) ListStorageClasses(ctx context.Context) ([]StorageClassSummary, error) {
+	if err := c.EnsureSynced(ctx, CacheResourceStorageClasses); err != nil {
+		return nil, err
+	}
+	list, err := c.factory.Storage().V1().StorageClasses().Lister().List(labels.Everything())
+	if err != nil {
+		return nil, err
+	}
+	items := make([]StorageClassSummary, 0, len(list))
+	for _, sc := range list {
+		items = append(items, toStorageClassSummary(sc))
+	}
+	sortStorageClasses(items)
+	return items, nil
+}
+
+func buildNodeSummaries(nodes []*corev1.Node, pods []*corev1.Pod) []NodeSummary {
+	type nodeUsage struct {
+		pods int32
+		cpu  int64
+		mem  int64
+	}
+	usageByNode := make(map[string]nodeUsage, len(nodes))
+	for _, pod := range pods {
+		if pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		u := usageByNode[pod.Spec.NodeName]
+		pCPU, pMem := podResourceRequests(pod)
+		u.pods++
+		u.cpu += pCPU
+		u.mem += pMem
+		usageByNode[pod.Spec.NodeName] = u
+	}
+
+	result := make([]NodeSummary, 0, len(nodes))
+	for _, node := range nodes {
+		u := usageByNode[node.Name]
+		status := "NotReady"
+		if isNodeReady(node) {
+			status = "Ready"
+		}
+		labelsCopy := make(map[string]string, len(node.Labels))
+		for k, v := range node.Labels {
+			labelsCopy[k] = v
+		}
+		result = append(result, NodeSummary{
+			Name:                   node.Name,
+			Roles:                  extractNodeRoles(node.Labels),
+			Status:                 status,
+			Unschedulable:          node.Spec.Unschedulable,
+			Taints:                 extractNodeTaints(node.Spec.Taints),
+			InternalIP:             extractNodeInternalIP(node.Status.Addresses),
+			KubeletVersion:         node.Status.NodeInfo.KubeletVersion,
+			ContainerRuntime:       node.Status.NodeInfo.ContainerRuntimeVersion,
+			OSImage:                node.Status.NodeInfo.OSImage,
+			KernelVersion:          node.Status.NodeInfo.KernelVersion,
+			Architecture:           node.Status.NodeInfo.Architecture,
+			PodCount:               u.pods,
+			PodCapacity:            node.Status.Allocatable.Pods().Value(),
+			CPUCapacityMilli:       node.Status.Capacity.Cpu().MilliValue(),
+			CPUAllocatableMilli:    node.Status.Allocatable.Cpu().MilliValue(),
+			CPURequestedMilli:      u.cpu,
+			MemoryCapacityBytes:    node.Status.Capacity.Memory().Value(),
+			MemoryAllocatableBytes: node.Status.Allocatable.Memory().Value(),
+			MemoryRequestedBytes:   u.mem,
+			Labels:                 labelsCopy,
+			CreatedAt:              node.CreationTimestamp.Time,
+		})
+	}
+	slices.SortFunc(result, func(a, b NodeSummary) int {
+		return cmp.Compare(a.Name, b.Name)
+	})
+	return result
+}

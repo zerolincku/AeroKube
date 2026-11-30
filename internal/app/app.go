@@ -31,7 +31,18 @@ type App struct {
 	publisher    *outbox.Publisher
 	appCtx       context.Context
 	ctxCancel    context.CancelFunc
+	closersMu    sync.Mutex
+	closers      []func()
 	closeOnce    sync.Once
+}
+
+func (a *App) registerCloser(fn func()) {
+	if a == nil || fn == nil {
+		return
+	}
+	a.closersMu.Lock()
+	a.closers = append(a.closers, fn)
+	a.closersMu.Unlock()
 }
 
 // New 创建应用实例并初始化缓存、消息队列和 outbox publisher。
@@ -85,6 +96,13 @@ func (a *App) Close() {
 	a.closeOnce.Do(func() {
 		if a.ctxCancel != nil {
 			a.ctxCancel()
+		}
+		a.closersMu.Lock()
+		closers := append([]func(){}, a.closers...)
+		a.closers = nil
+		a.closersMu.Unlock()
+		for _, fn := range closers {
+			fn()
 		}
 		if a.publisher != nil {
 			a.publisher.Close()

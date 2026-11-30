@@ -56,6 +56,17 @@ export interface WorkloadDetail extends WorkloadItem {
   yaml: string;
 }
 
+export interface DeploymentRevisionItem {
+  revision: number;
+  replicaset: string;
+  images: string[];
+  replicas: number;
+  ready: number;
+  current: boolean;
+  change_cause?: string;
+  created_at: string;
+}
+
 export interface PodContainerStatus {
   name: string;
   image: string;
@@ -197,6 +208,69 @@ export interface SecretRevealResult {
   entries: SecretRevealEntry[];
 }
 
+export interface IngressRuleItem {
+  host: string;
+  path: string;
+  path_type: string;
+  service_name: string;
+  service_port: string;
+}
+
+export interface IngressItem {
+  name: string;
+  namespace: string;
+  ingress_class: string;
+  hosts: string[];
+  addresses: string[];
+  tls: boolean;
+  rules: IngressRuleItem[];
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface IngressDetail extends IngressItem {
+  tls_hosts: string[];
+  annotations: Record<string, string>;
+  yaml: string;
+}
+
+export interface PVCItem {
+  name: string;
+  namespace: string;
+  status: string;
+  volume_name: string;
+  storage_class: string;
+  capacity: string;
+  access_modes: string[];
+  volume_mode: string;
+  mounted_by: string[];
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface PVCDetail extends PVCItem {
+  annotations: Record<string, string>;
+  yaml: string;
+}
+
+export interface StorageClassItem {
+  name: string;
+  provisioner: string;
+  reclaim_policy: string;
+  volume_binding_mode: string;
+  allow_volume_expansion: boolean;
+  is_default: boolean;
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface StorageClassDetail extends StorageClassItem {
+  parameters: Record<string, string>;
+  mount_options: string[];
+  annotations: Record<string, string>;
+  yaml: string;
+}
+
 function nsBase(clusterId: string, namespace: string) {
   return `/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}`;
 }
@@ -258,6 +332,36 @@ export const k8sResourcesApi = {
       { skipGlobalError: true },
     ),
 
+  listDeploymentRevisions: (clusterId: string, namespace: string, name: string) =>
+    apiClient.get<{ items: DeploymentRevisionItem[] }>(
+      `${nsBase(clusterId, namespace)}/workloads/deployments/${encodeURIComponent(name)}/revisions`,
+    ),
+
+  rollbackDeployment: (
+    clusterId: string,
+    namespace: string,
+    name: string,
+    revision: number,
+  ) =>
+    apiClient.post<WorkloadItem>(
+      `${nsBase(clusterId, namespace)}/workloads/deployments/${encodeURIComponent(name)}/rollback`,
+      { revision },
+      { skipGlobalError: true },
+    ),
+
+  applyWorkloadYAML: (
+    clusterId: string,
+    namespace: string,
+    kind: WorkloadKind,
+    name: string,
+    yaml: string,
+  ) =>
+    apiClient.put<WorkloadDetail>(
+      `${nsBase(clusterId, namespace)}/workloads/${kind}/${encodeURIComponent(name)}/yaml`,
+      { yaml },
+      { skipGlobalError: true },
+    ),
+
   listPods: (
     clusterId: string,
     namespace: string,
@@ -275,6 +379,12 @@ export const k8sResourcesApi = {
   getPod: (clusterId: string, namespace: string, podName: string) =>
     apiClient.get<PodDetail>(
       `${nsBase(clusterId, namespace)}/pods/${encodeURIComponent(podName)}`,
+    ),
+
+  deletePod: (clusterId: string, namespace: string, podName: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `${nsBase(clusterId, namespace)}/pods/${encodeURIComponent(podName)}`,
+      { skipGlobalError: true },
     ),
 
   getPodLogs: (
@@ -350,5 +460,41 @@ export const k8sResourcesApi = {
       `${nsBase(clusterId, namespace)}/secrets/${encodeURIComponent(name)}/reveal`,
       undefined,
       { skipGlobalError: true },
+    ),
+
+  listIngresses: (
+    clusterId: string,
+    namespace: string,
+    params: { page?: number; page_size?: number; search?: string } = {},
+  ) =>
+    apiClient.get<Page<IngressItem>>(`${nsBase(clusterId, namespace)}/ingresses`, { params }),
+
+  getIngress: (clusterId: string, namespace: string, name: string) =>
+    apiClient.get<IngressDetail>(
+      `${nsBase(clusterId, namespace)}/ingresses/${encodeURIComponent(name)}`,
+    ),
+
+  listPVCs: (
+    clusterId: string,
+    namespace: string,
+    params: { page?: number; page_size?: number; search?: string; status?: string } = {},
+  ) =>
+    apiClient.get<Page<PVCItem>>(`${nsBase(clusterId, namespace)}/pvcs`, { params }),
+
+  getPVC: (clusterId: string, namespace: string, name: string) =>
+    apiClient.get<PVCDetail>(`${nsBase(clusterId, namespace)}/pvcs/${encodeURIComponent(name)}`),
+
+  listStorageClasses: (
+    clusterId: string,
+    params: { page?: number; page_size?: number; search?: string } = {},
+  ) =>
+    apiClient.get<Page<StorageClassItem>>(
+      `/clusters/${clusterId}/storageclasses`,
+      { params },
+    ),
+
+  getStorageClass: (clusterId: string, name: string) =>
+    apiClient.get<StorageClassDetail>(
+      `/clusters/${clusterId}/storageclasses/${encodeURIComponent(name)}`,
     ),
 };

@@ -124,11 +124,18 @@ export interface ClusterCredentialInput {
   version: number;
 }
 
+export interface NodeTaint {
+  key: string;
+  value?: string;
+  effect: string;
+}
+
 export interface ClusterNode {
   name: string;
   roles: string[];
   status: string;
   unschedulable: boolean;
+  taints?: NodeTaint[];
   internal_ip: string;
   kubelet_version: string;
   container_runtime: string;
@@ -181,4 +188,11 @@ export const clustersApi = {
     });
     return res.items ?? [];
   },
+
+  cordonNode: (clusterId: string, nodeName: string, unschedulable: boolean) =>
+    apiClient.put<ClusterNode>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/cordon`,
+      { unschedulable },
+      { skipGlobalError: true },
+    ),
 };

@@ -140,12 +140,25 @@ type ClusterDeleteInput struct {
 	Version int64 `json:"version"`
 }
 
+// NodeTaint 描述节点上的 Kubernetes 污点规则。
+type NodeTaint struct {
+	Key    string `json:"key"`
+	Value  string `json:"value,omitempty"`
+	Effect string `json:"effect"`
+}
+
+// NodeCordonInput 定义节点禁止/恢复调度输入参数。
+type NodeCordonInput struct {
+	Unschedulable bool `json:"unschedulable"`
+}
+
 // ClusterNode 表示集群节点实时运行信息。
 type ClusterNode struct {
 	Name                   string            `json:"name"`
 	Roles                  []string          `json:"roles"`
 	Status                 string            `json:"status"`
 	Unschedulable          bool              `json:"unschedulable"`
+	Taints                 []NodeTaint       `json:"taints"`
 	InternalIP             string            `json:"internal_ip"`
 	KubeletVersion         string            `json:"kubelet_version"`
 	ContainerRuntime       string            `json:"container_runtime"`

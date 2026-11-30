@@ -2,10 +2,16 @@ package kubeclient
 
 import (
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+)
+
+const (
+	defaultIdleClusterTTL = 30 * time.Minute
+	maxReaperInterval     = 5 * time.Minute
 )
 
 // ClientBuilder 根据直连配置构建 Kubernetes 客户端，便于在单元测试中注入 Fake Client。
@@ -24,35 +30,106 @@ func DefaultClientBuilder(rawKubeconfig []byte, proxyURL string, insecureSkipTLS
 	return clientset, serverURL, nil
 }
 
-type cachedEntry struct {
+// ManagerOptions 配置多集群连接池与 Informer 缓存的生命周期参数。
+type ManagerOptions struct {
+	IdleTTL     time.Duration
+	SyncTimeout time.Duration
+	Resync      time.Duration
+}
+
+// ClusterHandle 封装单集群的 Clientset 与按需懒加载的 ClusterCache，生命周期随集群版本/停用/淘汰统一回收。
+type ClusterHandle struct {
+	clusterID             string
 	version               int64
 	proxyURL              string
 	insecureSkipTLSVerify bool
 	apiServerURL          string
 	client                kubernetes.Interface
+	cache                 *ClusterCache
+	lastAccessUnixNano    atomic.Int64
 }
 
-// Manager 维护按 (clusterID, version) 缓存的多集群客户端连接池。
+func (h *ClusterHandle) touch() {
+	if h != nil {
+		h.lastAccessUnixNano.Store(time.Now().UnixNano())
+	}
+}
+
+func (h *ClusterHandle) lastAccess() time.Time {
+	return time.Unix(0, h.lastAccessUnixNano.Load())
+}
+
+// Client 返回底层的 Kubernetes Clientset（用于写操作、详情 Get、Secret、Events 与流式接口）。
+func (h *ClusterHandle) Client() kubernetes.Interface {
+	h.touch()
+	return h.client
+}
+
+// Cache 返回该集群的 Per-Cluster SharedInformerFactory 内存缓存。
+func (h *ClusterHandle) Cache() *ClusterCache {
+	h.touch()
+	return h.cache
+}
+
+// APIServerURL 返回当前句柄对应的 APIServer 地址。
+func (h *ClusterHandle) APIServerURL() string {
+	return h.apiServerURL
+}
+
+// Close 停止该集群下所有 Informer Watch Goroutine。
+func (h *ClusterHandle) Close() {
+	if h != nil && h.cache != nil {
+		h.cache.Close()
+	}
+}
+
+// Manager 维护按 (clusterID, version) 缓存的多集群客户端与 Per-Cluster Informer 句柄池。
 type Manager struct {
-	mu      sync.RWMutex
-	timeout time.Duration
-	builder ClientBuilder
-	entries map[string]cachedEntry
+	mu          sync.RWMutex
+	timeout     time.Duration
+	idleTTL     time.Duration
+	syncTimeout time.Duration
+	resync      time.Duration
+	builder     ClientBuilder
+	entries     map[string]*ClusterHandle
+
+	stopReaper chan struct{}
+	closeOnce  sync.Once
 }
 
-// NewManager 创建多集群连接池管理器。
+// NewManager 创建多集群连接池与 Per-Cluster Informer 管理器（默认 30 分钟闲置回收）。
 func NewManager(timeout time.Duration, builder ClientBuilder) *Manager {
+	return NewManagerWithOptions(timeout, builder, ManagerOptions{
+		IdleTTL:     defaultIdleClusterTTL,
+		SyncTimeout: defaultInformerSyncTimeout,
+	})
+}
+
+// NewManagerWithOptions 使用自定义生命周期参数创建管理器（便于测试短 IdleTTL 与 SyncTimeout）。
+func NewManagerWithOptions(timeout time.Duration, builder ClientBuilder, opts ManagerOptions) *Manager {
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
 	if builder == nil {
 		builder = DefaultClientBuilder
 	}
-	return &Manager{
-		timeout: timeout,
-		builder: builder,
-		entries: make(map[string]cachedEntry),
+	syncTimeout := opts.SyncTimeout
+	if syncTimeout <= 0 {
+		syncTimeout = defaultInformerSyncTimeout
 	}
+	m := &Manager{
+		timeout:     timeout,
+		idleTTL:     opts.IdleTTL,
+		syncTimeout: syncTimeout,
+		resync:      opts.Resync,
+		builder:     builder,
+		entries:     make(map[string]*ClusterHandle),
+		stopReaper:  make(chan struct{}),
+	}
+	if m.idleTTL > 0 {
+		go m.reapIdleLoop()
+	}
+	return m
 }
 
 // BuildTransient 不经过缓存直接构建临时客户端（用于导入前连通性预检）。
@@ -60,8 +137,9 @@ func (m *Manager) BuildTransient(rawKubeconfig []byte, proxyURL string, insecure
 	return m.builder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, m.timeout)
 }
 
-// GetClient 获取或重建指定集群的 Kubernetes 客户端。当集群 version 或连接参数变化时自动淘汰旧实例。
-func (m *Manager) GetClient(clusterID string, version int64, rawKubeconfig []byte, proxyURL string, insecureSkipTLSVerify bool) (kubernetes.Interface, string, error) {
+// GetHandle 获取或重建指定集群的句柄（含 Clientset + Per-Cluster Informer 缓存）。
+// 当集群 version 或连接参数变化时，自动淘汰并关闭旧句柄的 Informer。
+func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byte, proxyURL string, insecureSkipTLSVerify bool) (*ClusterHandle, error) {
 	m.mu.RLock()
 	entry, ok := m.entries[clusterID]
 	m.mu.RUnlock()
@@ -70,31 +148,122 @@ func (m *Manager) GetClient(clusterID string, version int64, rawKubeconfig []byt
 		entry.proxyURL == proxyURL &&
 		entry.insecureSkipTLSVerify == insecureSkipTLSVerify &&
 		entry.client != nil {
-		return entry.client, entry.apiServerURL, nil
+		entry.touch()
+		return entry, nil
 	}
 
 	client, serverURL, err := m.builder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, m.timeout)
 	if err != nil {
-		return nil, "", err
+		return nil, err
 	}
 
-	m.mu.Lock()
-	m.entries[clusterID] = cachedEntry{
+	next := &ClusterHandle{
+		clusterID:             clusterID,
 		version:               version,
 		proxyURL:              proxyURL,
 		insecureSkipTLSVerify: insecureSkipTLSVerify,
 		apiServerURL:          serverURL,
 		client:                client,
+		cache:                 NewClusterCache(client, m.resync, m.syncTimeout),
+	}
+	next.touch()
+
+	var toClose *ClusterHandle
+	m.mu.Lock()
+	if cur, exists := m.entries[clusterID]; exists &&
+		cur.version == version &&
+		cur.proxyURL == proxyURL &&
+		cur.insecureSkipTLSVerify == insecureSkipTLSVerify &&
+		cur.client != nil {
+		// 并发构建去重：沿用已生效的句柄，回收本次冗余实例
+		cur.touch()
+		toClose = next
+		next = cur
+	} else {
+		toClose = cur
+		m.entries[clusterID] = next
 	}
 	m.mu.Unlock()
-	return client, serverURL, nil
+
+	if toClose != nil {
+		toClose.Close()
+	}
+	return next, nil
 }
 
-// Invalidate 主动清理指定集群的客户端缓存。
+// GetClient 兼容接口：获取指定集群的 Kubernetes 客户端。
+func (m *Manager) GetClient(clusterID string, version int64, rawKubeconfig []byte, proxyURL string, insecureSkipTLSVerify bool) (kubernetes.Interface, string, error) {
+	handle, err := m.GetHandle(clusterID, version, rawKubeconfig, proxyURL, insecureSkipTLSVerify)
+	if err != nil {
+		return nil, "", err
+	}
+	return handle.Client(), handle.APIServerURL(), nil
+}
+
+// Invalidate 主动清理指定集群的客户端与 Informer 缓存并停止所有 Watch Goroutine。
 func (m *Manager) Invalidate(clusterID string) {
 	m.mu.Lock()
+	old := m.entries[clusterID]
 	delete(m.entries, clusterID)
 	m.mu.Unlock()
+
+	if old != nil {
+		old.Close()
+	}
+}
+
+// Close 优雅停止后台闲置回收器并关闭全部集群的 Informer 缓存。
+func (m *Manager) Close() {
+	if m == nil {
+		return
+	}
+	m.closeOnce.Do(func() {
+		close(m.stopReaper)
+
+		m.mu.Lock()
+		handles := make([]*ClusterHandle, 0, len(m.entries))
+		for k, h := range m.entries {
+			handles = append(handles, h)
+			delete(m.entries, k)
+		}
+		m.mu.Unlock()
+
+		for _, h := range handles {
+			h.Close()
+		}
+	})
+}
+
+func (m *Manager) reapIdleLoop() {
+	interval := min(max(m.idleTTL/2, 50*time.Millisecond), maxReaperInterval)
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-m.stopReaper:
+			return
+		case <-ticker.C:
+			m.evictIdleHandles()
+		}
+	}
+}
+
+func (m *Manager) evictIdleHandles() {
+	now := time.Now()
+	var evicted []*ClusterHandle
+
+	m.mu.Lock()
+	for id, h := range m.entries {
+		if now.Sub(h.lastAccess()) > m.idleTTL {
+			evicted = append(evicted, h)
+			delete(m.entries, id)
+		}
+	}
+	m.mu.Unlock()
+
+	for _, h := range evicted {
+		h.Close()
+	}
 }
 
 var _ *rest.Config

@@ -77,6 +77,8 @@ describe('Workloads, Pods/Logs/Events, and Services/Config/Secret pages', () => 
   beforeEach(() => {
     vi.restoreAllMocks();
     useStore.setState({
+      activeClusterId: '',
+      activeNamespace: '',
       identity: {
         ...identity,
         permissions: [

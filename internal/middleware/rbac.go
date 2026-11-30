@@ -21,14 +21,20 @@ type RBACAuthorizer interface {
 func RBACAuth(authorizer RBACAuthorizer) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		ctx.Header("Cache-Control", "no-store")
+		var token string
 		parts := strings.Fields(ctx.GetHeader("Authorization"))
-		if len(parts) != 2 || !strings.EqualFold(parts[0], "Bearer") {
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
+			token = parts[1]
+		} else if strings.EqualFold(ctx.GetHeader("Upgrade"), "websocket") {
+			token = strings.TrimSpace(ctx.Query("token"))
+		}
+		if token == "" {
 			ctx.Header("WWW-Authenticate", "Bearer")
 			response.Error(ctx, response.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要 Bearer 身份凭证", nil))
 			ctx.Abort()
 			return
 		}
-		user, err := authorizer.Authenticate(ctx.Request.Context(), parts[1])
+		user, err := authorizer.Authenticate(ctx.Request.Context(), token)
 		if err != nil {
 			response.Error(ctx, err)
 			ctx.Abort()

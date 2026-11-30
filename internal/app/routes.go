@@ -36,7 +36,16 @@ func (a *App) registerRoutes(r *gin.Engine) {
 	api := r.Group("/api/v1")
 	{
 		if a.cacheRuntime != nil && a.cacheRuntime.Store != nil {
-			api.Use(middleware.RateLimit(a.cacheRuntime.Store, "global", 120, time.Minute))
+			readLimiter := middleware.RateLimit(a.cacheRuntime.Store, "global-read", 600, time.Minute)
+			writeLimiter := middleware.RateLimit(a.cacheRuntime.Store, "global-write", 120, time.Minute)
+			api.Use(func(c *gin.Context) {
+				switch c.Request.Method {
+				case http.MethodGet, http.MethodHead, http.MethodOptions:
+					readLimiter(c)
+				default:
+					writeLimiter(c)
+				}
+			})
 		}
 		auth := middleware.RBACAuth(deps.rbacService)
 		perm := func(permission string) gin.HandlerFunc {

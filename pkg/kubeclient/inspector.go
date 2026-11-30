@@ -3,6 +3,7 @@ package kubeclient
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 )
 
@@ -35,12 +37,20 @@ type ClusterSnapshot struct {
 	APILatencyMs           int32
 }
 
+// NodeTaint 描述节点上的污点配置。
+type NodeTaint struct {
+	Key    string `json:"key"`
+	Value  string `json:"value,omitempty"`
+	Effect string `json:"effect"`
+}
+
 // NodeSummary 表示集群节点的运行概览信息。
 type NodeSummary struct {
 	Name                   string            `json:"name"`
 	Roles                  []string          `json:"roles"`
 	Status                 string            `json:"status"`
 	Unschedulable          bool              `json:"unschedulable"`
+	Taints                 []NodeTaint       `json:"taints"`
 	InternalIP             string            `json:"internal_ip"`
 	KubeletVersion         string            `json:"kubelet_version"`
 	ContainerRuntime       string            `json:"container_runtime"`
@@ -251,6 +261,7 @@ func ListNodes(ctx context.Context, client kubernetes.Interface) ([]NodeSummary,
 			Roles:                  extractNodeRoles(node.Labels),
 			Status:                 status,
 			Unschedulable:          node.Spec.Unschedulable,
+			Taints:                 extractNodeTaints(node.Spec.Taints),
 			InternalIP:             extractNodeInternalIP(node.Status.Addresses),
 			KubeletVersion:         node.Status.NodeInfo.KubeletVersion,
 			ContainerRuntime:       node.Status.NodeInfo.ContainerRuntimeVersion,
@@ -274,6 +285,38 @@ func ListNodes(ctx context.Context, client kubernetes.Interface) ([]NodeSummary,
 		return cmp.Compare(a.Name, b.Name)
 	})
 	return result, nil
+}
+
+// SetNodeUnschedulable 对齐 kubectl cordon / uncordon 语义，切换节点的 spec.unschedulable 调度状态。
+func SetNodeUnschedulable(ctx context.Context, client kubernetes.Interface, nodeName string, unschedulable bool) (NodeSummary, error) {
+	nodeName = strings.TrimSpace(nodeName)
+	payload, err := json.Marshal(map[string]any{
+		"spec": map[string]any{"unschedulable": unschedulable},
+	})
+	if err != nil {
+		return NodeSummary{}, err
+	}
+	updated, err := client.CoreV1().Nodes().Patch(ctx, nodeName, types.StrategicMergePatchType, payload, metav1.PatchOptions{})
+	if err != nil {
+		return NodeSummary{}, err
+	}
+	summaries := buildNodeSummaries([]*corev1.Node{updated}, nil)
+	return summaries[0], nil
+}
+
+func extractNodeTaints(taints []corev1.Taint) []NodeTaint {
+	if len(taints) == 0 {
+		return []NodeTaint{}
+	}
+	out := make([]NodeTaint, 0, len(taints))
+	for _, t := range taints {
+		out = append(out, NodeTaint{
+			Key:    t.Key,
+			Value:  t.Value,
+			Effect: string(t.Effect),
+		})
+	}
+	return out
 }
 
 func isNodeReady(node *corev1.Node) bool {
