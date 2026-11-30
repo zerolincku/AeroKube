@@ -290,9 +290,9 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="all">{t('workloads.allStatuses')}</SelectItem>
-                    <SelectItem value="Bound">Bound</SelectItem>
-                    <SelectItem value="Pending">Pending</SelectItem>
-                    <SelectItem value="Lost">Lost</SelectItem>
+                    <SelectItem value="Bound">{t('k8sResources.pvcStatus.bound')}</SelectItem>
+                    <SelectItem value="Pending">{t('k8sResources.pvcStatus.pending')}</SelectItem>
+                    <SelectItem value="Lost">{t('k8sResources.pvcStatus.lost')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -454,7 +454,9 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                           <StatusBadge
                             status={pvc.status === 'Bound' ? 'ready' : pvc.status === 'Lost' ? 'failed' : 'pending'}
                             dot
-                            label={pvc.status}
+                            label={t(`k8sResources.pvcStatus.${pvc.status.toLowerCase()}`, {
+                              defaultValue: pvc.status,
+                            })}
                           />
                         </TableCell>
                         <TableCell className="font-mono text-xs font-medium">{pvc.capacity || '—'}</TableCell>
@@ -538,7 +540,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                             />
                             {sc.is_default && (
                               <Badge variant="secondary" className="shrink-0 text-[10px]">
-                                Default
+                                {t('k8sResources.scDefault')}
                               </Badge>
                             )}
                           </div>
@@ -552,7 +554,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                         </TableCell>
                         <TableCell className="text-xs">
                           <Badge variant={sc.allow_volume_expansion ? 'secondary' : 'outline'} className="text-[10px]">
-                            {sc.allow_volume_expansion ? 'Yes' : 'No'}
+                            {sc.allow_volume_expansion ? t('rbac.audit.yes') : t('rbac.audit.no')}
                           </Badge>
                         </TableCell>
                         <TableCell className="whitespace-nowrap text-xs text-muted-foreground">

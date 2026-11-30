@@ -247,11 +247,9 @@ function PodDetailBody({
 
     ws.onopen = () => {
       setTermStatus('connected');
-      setTermOutput((prev) =>
-        prev
-          ? `${prev}\n--- Connected to ${podName}${selectedContainer ? ` (${selectedContainer})` : ''} ---\n`
-          : `--- Connected to ${podName}${selectedContainer ? ` (${selectedContainer})` : ''} ---\n`,
-      );
+      const target = `${podName}${selectedContainer ? ` (${selectedContainer})` : ''}`;
+      const line = t('pods.terminal.connectedMsg', { target });
+      setTermOutput((prev) => (prev ? `${prev}\n${line}\n` : `${line}\n`));
       ws.send(JSON.stringify({ type: 'resize', cols: 120, rows: 32 }));
     };
 
@@ -263,7 +261,7 @@ function PodDetailBody({
         } else if (msg.type === 'error' && msg.data) {
           setTermOutput((prev) => `${prev}\n[error] ${msg.data}\n`);
         } else if (msg.type === 'exit') {
-          setTermOutput((prev) => `${prev}\n--- Session closed ---\n`);
+          setTermOutput((prev) => `${prev}\n${t('pods.terminal.closedMsg')}\n`);
           setTermStatus('disconnected');
         }
       } catch {
@@ -272,7 +270,7 @@ function PodDetailBody({
     };
 
     ws.onerror = () => {
-      setTermOutput((prev) => `${prev}\n[error] WebSocket connection error\n`);
+      setTermOutput((prev) => `${prev}\n${t('pods.terminal.errorMsg')}\n`);
       setTermStatus('disconnected');
     };
 
@@ -282,7 +280,7 @@ function PodDetailBody({
       }
       setTermStatus('disconnected');
     };
-  }, [clusterId, namespace, podName, selectedContainer, disconnectTerminal]);
+  }, [clusterId, namespace, podName, selectedContainer, disconnectTerminal, t]);
 
   useEffect(() => {
     return () => {

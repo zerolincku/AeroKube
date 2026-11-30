@@ -821,6 +821,7 @@ export const en = {
             allStatuses: 'All Statuses',
             allEventTypes: 'All Types',
             selectorFilter: 'Selector: {{selector}}',
+            nodeFilter: 'Node: {{node}}',
             clearFilter: 'Clear filter',
             status: {
                 running: 'Running',
@@ -913,6 +914,9 @@ export const en = {
                 send: 'Send',
                 placeholder: 'Click "Connect" to open an interactive container shell via WebSocket (audited on entry).',
                 inputPlaceholder: 'Type a command and press Enter (supports Up/Down history)...',
+                connectedMsg: '--- Connected to {{target}} ---',
+                closedMsg: '--- Session closed ---',
+                errorMsg: '[error] WebSocket connection error',
                 status: {
                     connected: 'Connected',
                     connecting: 'Connecting',
@@ -1016,6 +1020,13 @@ export const en = {
                 reclaimPolicy: 'Reclaim Policy',
                 bindingMode: 'Binding Mode',
                 expansion: 'Allow Expansion',
+            },
+            scDefault: 'Default',
+            pvcStatus: {
+                bound: 'Bound',
+                pending: 'Pending',
+                lost: 'Lost',
+                terminating: 'Terminating',
             },
             detail: {
                 serviceTitle: 'Service · {{name}}',

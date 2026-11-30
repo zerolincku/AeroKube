@@ -821,6 +821,7 @@ export const zhCN = {
             allStatuses: '全部状态',
             allEventTypes: '全部级别',
             selectorFilter: '选择器过滤：{{selector}}',
+            nodeFilter: '节点过滤：{{node}}',
             clearFilter: '清除过滤',
             status: {
                 running: '运行中',
@@ -913,6 +914,9 @@ export const zhCN = {
                 send: '发送',
                 placeholder: '点击“连接终端”通过 WebSocket 进入容器交互式 Shell（每次进入都会记录审计日志）。',
                 inputPlaceholder: '输入命令后按 Enter 发送，支持 ↑/↓ 历史命令...',
+                connectedMsg: '--- 已连接到 {{target}} ---',
+                closedMsg: '--- 终端会话已关闭 ---',
+                errorMsg: '[错误] WebSocket 连接异常',
                 status: {
                     connected: '已连接',
                     connecting: '连接中',
@@ -1016,6 +1020,13 @@ export const zhCN = {
                 reclaimPolicy: '回收策略',
                 bindingMode: '绑定模式',
                 expansion: '允许扩容',
+            },
+            scDefault: '默认',
+            pvcStatus: {
+                bound: '已绑定 (Bound)',
+                pending: '等待绑定 (Pending)',
+                lost: '卷丢失 (Lost)',
+                terminating: '删除中 (Terminating)',
             },
             detail: {
                 serviceTitle: 'Service 详情 · {{name}}',

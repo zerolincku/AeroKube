@@ -206,7 +206,7 @@ export default function PodListPage() {
 
               {nodeFilter && view === 'pods' && (
                 <Badge variant="secondary" className="gap-1.5 font-mono text-xs">
-                  <span>Node: {nodeFilter}</span>
+                  <span>{t('pods.nodeFilter', { node: nodeFilter })}</span>
                   <button
                     type="button"
                     aria-label={t('pods.clearFilter')}
