@@ -464,6 +464,76 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		}
 	})
 
+	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/logs/stream", perm("workloads.read"), func(ctx *gin.Context) {
+		clusterID, ns, podName, ok := parseClusterNsResource(ctx, "podName")
+		if !ok {
+			return
+		}
+		var query model.PodLogsQuery
+		if err := ctx.ShouldBindQuery(&query); err != nil {
+			response.Error(ctx, response.BadRequest("日志流查询参数非法", nil))
+			return
+		}
+		conn, err := podExecUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		streamCtx, cancel := context.WithCancel(ctx.Request.Context())
+		defer cancel()
+
+		var writeMu sync.Mutex
+		sendFrame := func(kind, data string) error {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+			return conn.WriteJSON(wsExecOutbound{Type: kind, Data: data})
+		}
+
+		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		conn.SetPongHandler(func(string) error {
+			return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		})
+
+		pingTicker := time.NewTicker(wsPingInterval)
+		defer pingTicker.Stop()
+		go func() {
+			for {
+				select {
+				case <-streamCtx.Done():
+					return
+				case <-pingTicker.C:
+					writeMu.Lock()
+					err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+					writeMu.Unlock()
+					if err != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+
+		go func() {
+			defer cancel()
+			for {
+				if _, _, readErr := conn.ReadMessage(); readErr != nil {
+					return
+				}
+			}
+		}()
+
+		streamErr := h.service.StreamPodLogs(streamCtx, clusterID, ns, podName, query, func(line string) error {
+			return sendFrame("log", line)
+		})
+		if streamErr != nil && streamCtx.Err() == nil {
+			_ = sendFrame("error", streamErr.Error())
+		} else {
+			_ = sendFrame("end", "stream closed")
+		}
+	})
+
 	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/exec", perm("workloads.write"), func(ctx *gin.Context) {
 		clusterID, ns, podName, ok := parseClusterNsResource(ctx, "podName")
 		if !ok {
@@ -901,6 +971,98 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			return
 		}
 		if err := h.service.DeleteStorageClass(ctx.Request.Context(), clusterID, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
+	})
+
+	// 通用 CRD（CustomResourceDefinition）浏览器与 CR 实例 CRUD
+	clusters.GET("/:clusterId/crds", perm("resources.read"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		var query model.CRDQuery
+		if err := ctx.ShouldBindQuery(&query); err != nil {
+			response.Error(ctx, response.BadRequest("CRD 查询参数非法", nil))
+			return
+		}
+		res, err := h.service.ListCRDs(ctx.Request.Context(), clusterID, query)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.GET("/:clusterId/crds/:crdName/objects", perm("resources.read"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		crdName := strings.TrimSpace(ctx.Param("crdName"))
+		if crdName == "" || len(crdName) > 253 {
+			response.Error(ctx, response.BadRequest("CRD 名称不合法", nil))
+			return
+		}
+		var query model.CustomObjectQuery
+		if err := ctx.ShouldBindQuery(&query); err != nil {
+			response.Error(ctx, response.BadRequest("CR 实例查询参数非法", nil))
+			return
+		}
+		res, err := h.service.ListCustomObjects(ctx.Request.Context(), clusterID, crdName, query)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.GET("/:clusterId/crds/:crdName/objects/:objectName", perm("resources.read"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		crdName := strings.TrimSpace(ctx.Param("crdName"))
+		objectName := strings.TrimSpace(ctx.Param("objectName"))
+		if crdName == "" || len(crdName) > 253 || objectName == "" || len(objectName) > 253 {
+			response.Error(ctx, response.BadRequest("资源名称不合法", nil))
+			return
+		}
+		version := strings.TrimSpace(ctx.Query("version"))
+		namespace := strings.TrimSpace(ctx.Query("namespace"))
+		res, err := h.service.GetCustomObject(ctx.Request.Context(), clusterID, crdName, version, namespace, objectName)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.PUT("/:clusterId/crds/:crdName/objects/:objectName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		crdName := strings.TrimSpace(ctx.Param("crdName"))
+		objectName := strings.TrimSpace(ctx.Param("objectName"))
+		if crdName == "" || len(crdName) > 253 || objectName == "" || len(objectName) > 253 {
+			response.Error(ctx, response.BadRequest("资源名称不合法", nil))
+			return
+		}
+		var input model.ResourceYAMLInput
+		if !bindClusterJSON(ctx, &input, 1<<20) {
+			return
+		}
+		version := strings.TrimSpace(ctx.Query("version"))
+		namespace := strings.TrimSpace(ctx.Query("namespace"))
+		res, err := h.service.ApplyCustomObjectYAML(ctx.Request.Context(), clusterID, crdName, version, namespace, objectName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/crds/:crdName/objects/:objectName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		crdName := strings.TrimSpace(ctx.Param("crdName"))
+		objectName := strings.TrimSpace(ctx.Param("objectName"))
+		if crdName == "" || len(crdName) > 253 || objectName == "" || len(objectName) > 253 {
+			response.Error(ctx, response.BadRequest("资源名称不合法", nil))
+			return
+		}
+		version := strings.TrimSpace(ctx.Query("version"))
+		namespace := strings.TrimSpace(ctx.Query("namespace"))
+		if err := h.service.DeleteCustomObject(ctx.Request.Context(), clusterID, crdName, version, namespace, objectName); err != nil {
 			response.Error(ctx, err)
 			return
 		}

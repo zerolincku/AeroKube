@@ -76,6 +76,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
 type ExtendedKind = 'ingresses' | 'pvcs' | 'storageclasses';
 
@@ -287,7 +288,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
-  const pageSize = 20;
+  const [pageSize, setPageSize] = useState(20);
   const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<InspectTarget | null>(null);
@@ -318,17 +319,16 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
     }
     const res = await k8sResourcesApi.listStorageClasses(selectedClusterId, q);
     return { ingresses: [] as IngressItem[], pvcs: [] as PVCItem[], storageClasses: res.items, total: res.total };
-  }, [selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, search, statusFilter]);
+  }, [selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, pageSize, search, statusFilter]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${page}:${search}:${statusFilter}`,
+    requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${page}:${pageSize}:${search}:${statusFilter}`,
   });
 
   const ingresses = data?.ingresses ?? [];
   const pvcs = data?.pvcs ?? [];
   const storageClasses = data?.storageClasses ?? [];
   const total = data?.total ?? 0;
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const activeCount =
     resourceType === 'ingresses'
       ? ingresses.length
@@ -750,19 +750,17 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
           )}
 
           {total > 0 && (
-            <div className="flex flex-col gap-3 border-t bg-background px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-xs text-muted-foreground">
-                {t('rbac.pagination', { total, page, pages: totalPages })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button variant="outline" size="sm" disabled={page <= 1 || loading} onClick={() => setPage((p) => Math.max(1, p - 1))}>
-                  {t('common.pagination.previous')}
-                </Button>
-                <Button variant="outline" size="sm" disabled={page >= totalPages || loading} onClick={() => setPage((p) => Math.min(totalPages, p + 1))}>
-                  {t('common.pagination.next')}
-                </Button>
-              </div>
-            </div>
+            <ServerPaginationBar
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              className="bg-background px-5"
+            />
           )}
         </Card>
       )}

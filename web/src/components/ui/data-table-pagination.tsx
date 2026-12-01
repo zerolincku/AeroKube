@@ -1,5 +1,7 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CardFooter } from './card';
+import { Input } from './input';
 import {
   Pagination,
   PaginationContent,
@@ -16,7 +18,9 @@ import {
   SelectTrigger,
   SelectValue,
 } from './select';
+import { buildPaginationTokens } from '@/lib/pagination';
 import { type UseDataTableResult } from '@/hooks/use-data-table';
+import { cn } from '@/lib/utils';
 
 interface DataTablePaginationProps<T> {
   table: UseDataTableResult<T>;
@@ -96,5 +100,146 @@ export function DataTableFooter<T>({ table, showingText }: DataTableFooterProps<
 
       <DataTablePagination table={table} className="mx-0 w-auto justify-end" />
     </CardFooter>
+  );
+}
+
+const DEFAULT_PAGE_SIZE_OPTIONS = [10, 20, 50, 100];
+
+export interface ServerPaginationBarProps {
+  page: number;
+  pageSize: number;
+  total: number;
+  pageSizeOptions?: number[];
+  onPageChange: (page: number) => void;
+  onPageSizeChange: (pageSize: number) => void;
+  className?: string;
+}
+
+/**
+ * 统一服务端分页栏：支持总条数展示、每页条数切换（10/20/50/100）、页码点击切换与直接输入页码跳转。
+ */
+export function ServerPaginationBar({
+  page,
+  pageSize,
+  total,
+  pageSizeOptions = DEFAULT_PAGE_SIZE_OPTIONS,
+  onPageChange,
+  onPageSizeChange,
+  className,
+}: ServerPaginationBarProps) {
+  const { t } = useTranslation();
+  const [jumpInput, setJumpInput] = useState('');
+
+  const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
+  const safePage = Math.min(Math.max(1, page), totalPages);
+  const tokens = buildPaginationTokens(safePage, totalPages);
+
+  const commitJump = () => {
+    const raw = jumpInput.trim();
+    if (!raw) return;
+    const parsed = Number.parseInt(raw, 10);
+    setJumpInput('');
+    if (Number.isNaN(parsed)) return;
+    const target = Math.min(Math.max(1, parsed), totalPages);
+    if (target !== safePage) {
+      onPageChange(target);
+    }
+  };
+
+  return (
+    <div
+      className={cn(
+        'flex flex-col gap-3 border-t px-4 py-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between',
+        className,
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <span>{t('common.pagination.total', { total })}</span>
+        <div className="w-28">
+          <Select
+            value={String(pageSize)}
+            onValueChange={(value) => {
+              const nextSize = Number.parseInt(value, 10);
+              if (!Number.isNaN(nextSize) && nextSize > 0) {
+                onPageSizeChange(nextSize);
+              }
+            }}
+          >
+            <SelectTrigger aria-label={t('rbac.pageSize')} className="h-8 text-xs">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent side="top">
+              {pageSizeOptions.map((size) => (
+                <SelectItem key={size} value={String(size)}>
+                  {t('common.pagination.perPageOption', { size })}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-3 sm:justify-end">
+        <Pagination className="mx-0 w-auto">
+          <PaginationContent>
+            <PaginationItem>
+              <PaginationPrevious
+                onClick={() => safePage > 1 && onPageChange(safePage - 1)}
+                className={safePage <= 1 ? 'pointer-events-none opacity-50' : 'cursor-pointer'}
+              />
+            </PaginationItem>
+            {tokens.map((token, index) =>
+              typeof token === 'number' ? (
+                <PaginationItem key={`page-${token}`}>
+                  <PaginationLink
+                    isActive={safePage === token}
+                    onClick={() => token !== safePage && onPageChange(token)}
+                    className="cursor-pointer"
+                  >
+                    {token}
+                  </PaginationLink>
+                </PaginationItem>
+              ) : (
+                <PaginationItem key={`ellipsis-${index}`}>
+                  <PaginationEllipsis />
+                </PaginationItem>
+              ),
+            )}
+            <PaginationItem>
+              <PaginationNext
+                onClick={() => safePage < totalPages && onPageChange(safePage + 1)}
+                className={
+                  safePage >= totalPages ? 'pointer-events-none opacity-50' : 'cursor-pointer'
+                }
+              />
+            </PaginationItem>
+          </PaginationContent>
+        </Pagination>
+
+        {totalPages > 1 && (
+          <div className="flex items-center gap-1.5">
+            <span>{t('common.pagination.jumpTo')}</span>
+            <Input
+              type="number"
+              min={1}
+              max={totalPages}
+              value={jumpInput}
+              onChange={(e) => setJumpInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  commitJump();
+                }
+              }}
+              onBlur={commitJump}
+              placeholder={String(safePage)}
+              aria-label={t('common.pagination.jumpTo')}
+              className="h-8 w-14 px-2 text-center text-xs [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+            />
+            {t('common.pagination.pageUnit') && <span>{t('common.pagination.pageUnit')}</span>}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

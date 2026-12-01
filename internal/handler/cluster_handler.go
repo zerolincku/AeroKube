@@ -58,6 +58,7 @@ type ClusterPlatformService interface {
 	GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error)
 	DeletePod(ctx context.Context, clusterID, namespace, podName string) error
 	GetPodLogs(ctx context.Context, clusterID, namespace, podName string, query model.PodLogsQuery) (model.PodLogsResult, error)
+	StreamPodLogs(ctx context.Context, clusterID, namespace, podName string, query model.PodLogsQuery, onLine func(line string) error) error
 	ExecPod(ctx context.Context, clusterID, namespace, podName, container, shell string, stdin io.Reader, stdout, stderr io.Writer, resizeCh <-chan model.TerminalSize) error
 	ListEvents(ctx context.Context, clusterID, namespace string, query model.EventQuery) (model.RBACPage[model.K8sEventItem], error)
 
@@ -89,6 +90,12 @@ type ClusterPlatformService interface {
 	GetStorageClass(ctx context.Context, clusterID, name string) (model.StorageClassDetail, error)
 	ApplyStorageClassYAML(ctx context.Context, clusterID, name string, input model.ResourceYAMLInput) (model.StorageClassDetail, error)
 	DeleteStorageClass(ctx context.Context, clusterID, name string) error
+
+	ListCRDs(ctx context.Context, clusterID string, query model.CRDQuery) (model.RBACPage[model.CRDItem], error)
+	ListCustomObjects(ctx context.Context, clusterID, crdName string, query model.CustomObjectQuery) (model.RBACPage[model.CustomObjectItem], error)
+	GetCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.CustomObjectDetail, error)
+	ApplyCustomObjectYAML(ctx context.Context, clusterID, crdName, version, namespace, objectName string, input model.ResourceYAMLInput) (model.CustomObjectDetail, error)
+	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
 }
 
 // PermissionGuard 构造指定权限码的路由守卫中间件。

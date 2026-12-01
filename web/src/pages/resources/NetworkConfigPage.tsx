@@ -45,6 +45,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
 type ResourceKindTab = 'services' | 'configmaps' | 'secrets';
 
@@ -67,7 +68,7 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
 
   const [search, setSearch] = useState('');
   const [page, setPage] = useState(1);
-  const pageSize = 20;
+  const [pageSize, setPageSize] = useState(20);
   const [inspectTarget, setInspectTarget] = useState<InspectResourceTarget | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<InspectResourceTarget | null>(null);
@@ -93,7 +94,7 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
     }
     const res = await k8sResourcesApi.listSecrets(selectedClusterId, selectedNamespace, q);
     return { services: [] as ServiceItem[], configMaps: [] as ConfigMapItem[], secrets: res.items, total: res.total };
-  }, [selectedClusterId, selectedNamespace, resourceType, page, search]);
+  }, [selectedClusterId, selectedNamespace, resourceType, page, pageSize, search]);
 
   const {
     data: resourceData,
@@ -101,15 +102,13 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
     error,
     refetch: loadData,
   } = useFetchData(fetchResources, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${resourceType}:${page}:${search}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${resourceType}:${page}:${pageSize}:${search}`,
   });
 
   const services = resourceData?.services ?? [];
   const configMaps = resourceData?.configMaps ?? [];
   const secrets = resourceData?.secrets ?? [];
   const total = resourceData?.total ?? 0;
-
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const activeCount =
     resourceType === 'services'
       ? services.length
@@ -530,29 +529,17 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
           )}
 
           {total > 0 && (
-            <div className="flex flex-col gap-3 border-t bg-background px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-xs text-muted-foreground">
-                {t('rbac.pagination', { total, page, pages: totalPages })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1 || loading}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {t('common.pagination.previous')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= totalPages || loading}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  {t('common.pagination.next')}
-                </Button>
-              </div>
-            </div>
+            <ServerPaginationBar
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              className="bg-background px-5"
+            />
           )}
         </Card>
       )}

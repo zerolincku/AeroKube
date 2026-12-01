@@ -17,6 +17,7 @@ import {
   LockKeyhole,
   HardDriveDownload,
   Layers3,
+  Puzzle,
   Users,
   ShieldCheck,
   KeyRound,
@@ -27,7 +28,7 @@ import {
 import { can, type Identity } from '@/api/modules/rbac';
 import { matchPath } from 'react-router-dom';
 
-export type RouteGroup = 'workspace' | 'infra' | 'workloads' | 'resources' | 'storage' | 'governance';
+export type RouteGroup = 'workspace' | 'infra' | 'workloads' | 'resources' | 'storage' | 'extensions' | 'governance';
 
 export type RouteConfig = {
   path: string;
@@ -263,6 +264,15 @@ export const navRoutes: RouteConfig[] = [
         default: module.StorageClassListPage,
       }))
     ),
+  },
+  {
+    path: '/crds',
+    label: 'CRD',
+    labelKey: 'crds.nav',
+    group: 'extensions',
+    icon: Puzzle,
+    permission: 'resources.read',
+    component: lazy(() => import('@/pages/resources/CRDListPage')),
   },
   {
     path: '/rbac/users',

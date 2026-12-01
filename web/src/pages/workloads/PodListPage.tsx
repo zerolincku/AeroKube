@@ -71,6 +71,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
 export default function PodListPage() {
   const { t } = useTranslation();
@@ -97,7 +98,7 @@ export default function PodListPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [eventTypeFilter, setEventTypeFilter] = useState('all');
   const [page, setPage] = useState(1);
-  const pageSize = view === 'events' ? 50 : 20;
+  const [pageSize, setPageSize] = useState(initialView === 'events' ? 50 : 20);
 
   const [inspectPod, setInspectPod] = useState<{
     name: string;
@@ -152,14 +153,12 @@ export default function PodListPage() {
     error,
     refetch: loadData,
   } = useFetchData(fetchPodOrEvents, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${search}:${statusFilter}:${eventTypeFilter}:${nodeFilter}:${labelSelector}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${search}:${statusFilter}:${eventTypeFilter}:${nodeFilter}:${labelSelector}`,
   });
 
   const pods = pageData?.pods ?? [];
   const events = pageData?.events ?? [];
   const total = pageData?.total ?? 0;
-
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   return (
     <div className="ui-page-stack">
@@ -549,29 +548,17 @@ export default function PodListPage() {
           )}
 
           {total > 0 && (
-            <div className="flex flex-col gap-3 border-t bg-background px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-xs text-muted-foreground">
-                {t('rbac.pagination', { total, page, pages: totalPages })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1 || loading}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {t('common.pagination.previous')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= totalPages || loading}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  {t('common.pagination.next')}
-                </Button>
-              </div>
-            </div>
+            <ServerPaginationBar
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              className="bg-background px-5"
+            />
           )}
         </Card>
       )}

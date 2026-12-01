@@ -81,6 +81,20 @@ type discoveryApplyCache struct {
 	expiresAt time.Time
 }
 
+func (c *discoveryApplyCache) getDynamicClient(restCfg *rest.Config) (dynamic.Interface, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.dynClient != nil {
+		return c.dynClient, nil
+	}
+	dynClient, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return nil, err
+	}
+	c.dynClient = dynClient
+	return dynClient, nil
+}
+
 func (c *discoveryApplyCache) getOrBuild(restCfg *rest.Config, forceRefresh bool) (dynamic.Interface, apimeta.RESTMapper, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

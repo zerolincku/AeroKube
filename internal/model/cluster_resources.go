@@ -394,3 +394,54 @@ type ApplyYAMLResult struct {
 type ResourceDataInput struct {
 	Data map[string]string `json:"data"`
 }
+
+// CRDQuery 定义集群级 CRD 列表查询参数。
+type CRDQuery struct {
+	Q        string `form:"q"`
+	Group    string `form:"group"`
+	Scope    string `form:"scope"`
+	Page     int    `form:"page"`
+	PageSize int    `form:"page_size"`
+}
+
+// CRDItem 表示集群内已安装的 CustomResourceDefinition 列表项。
+type CRDItem struct {
+	Name             string    `json:"name"`
+	Group            string    `json:"group"`
+	Kind             string    `json:"kind"`
+	Plural           string    `json:"plural"`
+	Scope            string    `json:"scope"`
+	PreferredVersion string    `json:"preferred_version"`
+	Versions         []string  `json:"versions"`
+	ShortNames       []string  `json:"short_names"`
+	Categories       []string  `json:"categories"`
+	Established      bool      `json:"established"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// CustomObjectQuery 定义指定 CRD 下 CR 实例列表的查询参数。
+type CustomObjectQuery struct {
+	Namespace string `form:"namespace"`
+	Version   string `form:"version"`
+	Q         string `form:"q"`
+	Page      int    `form:"page"`
+	PageSize  int    `form:"page_size"`
+}
+
+// CustomObjectItem 表示单个 CR 自定义资源实例列表项。
+type CustomObjectItem struct {
+	Name       string            `json:"name"`
+	Namespace  string            `json:"namespace,omitempty"`
+	APIVersion string            `json:"api_version"`
+	Kind       string            `json:"kind"`
+	Status     string            `json:"status,omitempty"`
+	Labels     map[string]string `json:"labels"`
+	CreatedAt  time.Time         `json:"created_at"`
+}
+
+// CustomObjectDetail 表示单个 CR 自定义资源实例详情与原生 YAML。
+type CustomObjectDetail struct {
+	CustomObjectItem
+	Annotations map[string]string `json:"annotations"`
+	YAML        string            `json:"yaml"`
+}

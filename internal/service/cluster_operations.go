@@ -135,6 +135,47 @@ func (s *ClusterService) ApplyWorkloadYAML(ctx context.Context, clusterID, names
 	}, nil
 }
 
+// StreamPodLogs 通过长连接客户端持续拉取 Pod 实时日志流（Follow=true）。
+func (s *ClusterService) StreamPodLogs(
+	ctx context.Context,
+	clusterID string,
+	namespace string,
+	podName string,
+	query model.PodLogsQuery,
+	onLine func(line string) error,
+) error {
+	cluster, err := s.store.GetByID(ctx, clusterID)
+	if err != nil {
+		return mapStoreErr(err)
+	}
+	if !cluster.Enabled || cluster.Status == "disabled" {
+		return response.BadRequest("目标集群已停用，无法打开实时日志流", nil)
+	}
+	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
+	if err != nil {
+		return response.Internal("解密集群凭证失败", err)
+	}
+	// 日志长流不能设置短 HTTP Client Timeout，否则 15s 后会被主动切断
+	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 0)
+	if err != nil {
+		return mapKubeconfigErr(err)
+	}
+	client, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return response.Internal("初始化 Kubernetes 客户端失败", err)
+	}
+	if err := kubeclient.StreamPodLogs(ctx, client, namespace, podName, kubeclient.PodLogsParams{
+		Container:    query.Container,
+		TailLines:    query.TailLines,
+		Timestamps:   query.Timestamps,
+		Previous:     query.Previous,
+		SinceSeconds: query.SinceSeconds,
+	}, onLine); err != nil {
+		return mapResourceErr(err)
+	}
+	return nil
+}
+
 // resolvePodExecShell 将前端传入的 shell 参数映射到白名单命令，防止任意命令注入。
 func resolvePodExecShell(shell string) ([]string, error) {
 	switch strings.TrimSpace(shell) {

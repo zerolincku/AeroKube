@@ -1,8 +1,10 @@
 package kubeclient
 
 import (
+	"bufio"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -216,6 +218,82 @@ func GetPodLogs(ctx context.Context, client kubernetes.Interface, namespace, pod
 		Truncated: truncated,
 		Content:   string(raw),
 	}, nil
+}
+
+// StreamPodLogs 通过 Kubernetes PodLogs(Follow: true) 持续流式推送日志行，直到 ctx 取消或容器流结束。
+func StreamPodLogs(
+	ctx context.Context,
+	client kubernetes.Interface,
+	namespace string,
+	podName string,
+	params PodLogsParams,
+	onLine func(line string) error,
+) error {
+	if err := ValidateNamespaceName(namespace); err != nil {
+		return err
+	}
+	podName = strings.TrimSpace(podName)
+	containerName := strings.TrimSpace(params.Container)
+
+	if containerName == "" {
+		pod, err := client.CoreV1().Pods(namespace).Get(ctx, podName, metav1.GetOptions{})
+		if err != nil {
+			return err
+		}
+		if len(pod.Spec.Containers) > 0 {
+			containerName = pod.Spec.Containers[0].Name
+		} else if len(pod.Spec.InitContainers) > 0 {
+			containerName = pod.Spec.InitContainers[0].Name
+		}
+	}
+
+	tailLines := params.TailLines
+	if tailLines <= 0 {
+		tailLines = 200
+	} else if tailLines > 2000 {
+		tailLines = 2000
+	}
+
+	opts := &corev1.PodLogOptions{
+		Container:    containerName,
+		TailLines:    &tailLines,
+		Timestamps:   params.Timestamps,
+		Previous:     params.Previous,
+		SinceSeconds: params.SinceSeconds,
+		Follow:       !params.Previous,
+	}
+
+	stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, opts).Stream(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stream.Close() }()
+
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = stream.Close()
+		case <-done:
+		}
+	}()
+
+	reader := bufio.NewReaderSize(stream, 32*1024)
+	for {
+		line, readErr := reader.ReadString('\n')
+		if len(line) > 0 {
+			if err := onLine(line); err != nil {
+				return err
+			}
+		}
+		if readErr != nil {
+			if errors.Is(readErr, io.EOF) || ctx.Err() != nil {
+				return nil
+			}
+			return readErr
+		}
+	}
 }
 
 // ListEvents 查询命名空间（或全部命名空间 _all）内的 Kubernetes Events。

@@ -284,6 +284,35 @@ export interface ApplyYAMLResult {
   items: ApplyYAMLItemResult[];
 }
 
+export interface CRDItem {
+  name: string;
+  group: string;
+  kind: string;
+  plural: string;
+  scope: string;
+  preferred_version: string;
+  versions: string[];
+  short_names: string[];
+  categories: string[];
+  established: boolean;
+  created_at: string;
+}
+
+export interface CustomObjectItem {
+  name: string;
+  namespace?: string;
+  api_version: string;
+  kind: string;
+  status?: string;
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface CustomObjectDetail extends CustomObjectItem {
+  annotations: Record<string, string>;
+  yaml: string;
+}
+
 function nsBase(clusterId: string, namespace: string) {
   return `/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}`;
 }
@@ -632,5 +661,56 @@ export const k8sResourcesApi = {
     apiClient.delete<{ deleted: boolean }>(
       `/clusters/${clusterId}/storageclasses/${encodeURIComponent(name)}`,
       { skipGlobalError: true },
+    ),
+
+  listCRDs: (
+    clusterId: string,
+    params: { page?: number; page_size?: number; q?: string; group?: string; scope?: string } = {},
+  ) =>
+    apiClient.get<Page<CRDItem>>(`/clusters/${clusterId}/crds`, { params }),
+
+  listCustomObjects: (
+    clusterId: string,
+    crdName: string,
+    params: { page?: number; page_size?: number; namespace?: string; version?: string; q?: string } = {},
+  ) =>
+    apiClient.get<Page<CustomObjectItem>>(
+      `/clusters/${clusterId}/crds/${encodeURIComponent(crdName)}/objects`,
+      { params },
+    ),
+
+  getCustomObject: (
+    clusterId: string,
+    crdName: string,
+    objectName: string,
+    params: { namespace?: string; version?: string } = {},
+  ) =>
+    apiClient.get<CustomObjectDetail>(
+      `/clusters/${clusterId}/crds/${encodeURIComponent(crdName)}/objects/${encodeURIComponent(objectName)}`,
+      { params },
+    ),
+
+  applyCustomObjectYAML: (
+    clusterId: string,
+    crdName: string,
+    objectName: string,
+    yaml: string,
+    params: { namespace?: string; version?: string } = {},
+  ) =>
+    apiClient.put<CustomObjectDetail>(
+      `/clusters/${clusterId}/crds/${encodeURIComponent(crdName)}/objects/${encodeURIComponent(objectName)}/yaml`,
+      { yaml },
+      { params, skipGlobalError: true },
+    ),
+
+  deleteCustomObject: (
+    clusterId: string,
+    crdName: string,
+    objectName: string,
+    params: { namespace?: string; version?: string } = {},
+  ) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `/clusters/${clusterId}/crds/${encodeURIComponent(crdName)}/objects/${encodeURIComponent(objectName)}`,
+      { params, skipGlobalError: true },
     ),
 };

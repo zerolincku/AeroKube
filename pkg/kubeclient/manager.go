@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 )
@@ -61,6 +62,12 @@ func (h *ClusterHandle) ApplyMultiDocYAML(
 ) (ApplyYAMLResult, error) {
 	h.touch()
 	return h.applyCache.Apply(ctx, restCfg, rawYAML, defaultNamespace, dryRun)
+}
+
+// DynamicClient 返回该集群缓存的 Kubernetes Dynamic Client，用于 CRD 与任意 CR 实例的通用访问。
+func (h *ClusterHandle) DynamicClient(restCfg *rest.Config) (dynamic.Interface, error) {
+	h.touch()
+	return h.applyCache.getDynamicClient(restCfg)
 }
 
 func (h *ClusterHandle) touch() {

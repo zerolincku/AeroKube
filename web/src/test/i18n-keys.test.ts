@@ -104,7 +104,7 @@ describe('i18n locale keys', () => {
 
   it('ensures all dynamic key families (sidebar groups, audits, resource pages, statuses) exist in locales', () => {
     const requiredDynamicKeys: string[] = [
-      ...['workspace', 'infra', 'workloads', 'resources', 'storage', 'governance'].map(
+      ...['workspace', 'infra', 'workloads', 'resources', 'storage', 'extensions', 'governance'].map(
         (g) => `sidebar.groups.${g}`,
       ),
       ...auditActions.map((a) => `rbac.audit.actions.${a.replaceAll('.', '_')}`),

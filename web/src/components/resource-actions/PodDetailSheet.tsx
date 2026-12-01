@@ -1,10 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
   Copy,
-  Download,
-  RefreshCw,
   SquareTerminal,
   Terminal,
 } from 'lucide-react';
@@ -13,23 +11,13 @@ import {
   k8sResourcesApi,
   type K8sEventItem,
   type PodDetail,
-  type PodLogsResult,
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
 import { StatusBadge } from '@/components/ui/status-badge';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
 import {
   Sheet,
   SheetContent,
@@ -38,6 +26,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { PodLogStreamViewer } from './PodLogStreamViewer';
 import { PodXtermTerminal } from './PodXtermTerminal';
 import { PodWebTerminalModal } from './PodWebTerminalModal';
 
@@ -96,16 +85,8 @@ function PodDetailBody({
   const [eventsLoading, setEventsLoading] = useState(false);
 
   const [selectedContainer, setSelectedContainer] = useState('');
-  const [tailLines, setTailLines] = useState('200');
-  const [timestamps, setTimestamps] = useState(false);
-  const [previous, setPrevious] = useState(false);
-  const [followLogs, setFollowLogs] = useState(false);
-  const [logs, setLogs] = useState<PodLogsResult | null>(null);
-  const [logsLoading, setLogsLoading] = useState(false);
-  const [copiedLogs, setCopiedLogs] = useState(false);
   const [copiedYaml, setCopiedYaml] = useState(false);
   const [modalTerminalContainer, setModalTerminalContainer] = useState<string | null>(null);
-  const logsPreRef = useRef<HTMLPreElement | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -145,65 +126,6 @@ function PodDetailBody({
       active = false;
     };
   }, [clusterId, namespace, podName]);
-
-  const fetchLogs = useCallback(async () => {
-    setLogsLoading(true);
-    try {
-      const res = await k8sResourcesApi.getPodLogs(clusterId, namespace, podName, {
-        container: selectedContainer || undefined,
-        tail_lines: Number.parseInt(tailLines, 10) || 200,
-        timestamps,
-        previous,
-      });
-      setLogs(res);
-      if (!selectedContainer && res.container) {
-        setSelectedContainer(res.container);
-      }
-    } finally {
-      setLogsLoading(false);
-    }
-  }, [clusterId, namespace, podName, selectedContainer, tailLines, timestamps, previous]);
-
-  useEffect(() => {
-    if (tab !== 'logs') return;
-    let active = true;
-    queueMicrotask(() => {
-      if (active) void fetchLogs();
-    });
-    return () => {
-      active = false;
-    };
-  }, [tab, fetchLogs]);
-
-  // 实时 Follow 日志轮询与自动滚动到底部
-  useEffect(() => {
-    if (tab !== 'logs' || !followLogs) return;
-    const timer = window.setInterval(() => {
-      void fetchLogs();
-    }, 2000);
-    return () => {
-      window.clearInterval(timer);
-    };
-  }, [tab, followLogs, fetchLogs]);
-
-  useEffect(() => {
-    if (followLogs && logsPreRef.current) {
-      logsPreRef.current.scrollTop = logsPreRef.current.scrollHeight;
-    }
-  }, [logs?.content, followLogs]);
-
-  const handleDownloadLogs = () => {
-    if (!logs?.content) return;
-    const blob = new Blob([logs.content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${podName}-${selectedContainer || logs.container || 'container'}.log`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(url);
-  };
 
   const statusKey = (detail?.status || 'unknown').toLowerCase();
 
@@ -356,105 +278,15 @@ function PodDetailBody({
             )}
           </TabsContent>
 
-          <TabsContent value="logs" className="space-y-3">
-            <div className="flex flex-wrap items-center gap-3 rounded-lg border bg-muted/20 p-3">
-              <div className="w-44">
-                <Select value={selectedContainer} onValueChange={setSelectedContainer}>
-                  <SelectTrigger aria-label={t('pods.logs.container')} className="h-8 text-xs">
-                    <SelectValue placeholder={t('pods.logs.container')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {detail.containers.map((c) => (
-                      <SelectItem key={`${c.init ? 'init-' : ''}${c.name}`} value={c.name}>
-                        {c.name}
-                        {c.init ? ` (${t('pods.detail.initTag')})` : ''}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="w-36">
-                <Select value={tailLines} onValueChange={setTailLines}>
-                  <SelectTrigger aria-label={t('pods.logs.tailLines')} className="h-8 text-xs">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {['100', '200', '500', '1000'].map((n) => (
-                      <SelectItem key={n} value={n}>
-                        {t('pods.logs.tailOption', { count: Number(n) })}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <label className="flex cursor-pointer items-center gap-1.5 text-xs">
-                <Switch checked={timestamps} onCheckedChange={setTimestamps} />
-                <span>{t('pods.logs.timestamps')}</span>
-              </label>
-
-              <Label className="flex cursor-pointer items-center gap-1.5 text-xs font-normal">
-                <Switch checked={previous} onCheckedChange={setPrevious} />
-                <span>{t('pods.logs.previous')}</span>
-              </Label>
-
-              <Label className="flex cursor-pointer items-center gap-1.5 text-xs font-normal">
-                <Switch checked={followLogs} onCheckedChange={setFollowLogs} />
-                <span>{t('pods.logs.follow')}</span>
-              </Label>
-
-              <div className="ml-auto flex items-center gap-2">
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => void fetchLogs()}
-                  disabled={logsLoading}
-                >
-                  <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${logsLoading ? 'animate-spin' : ''}`} />
-                  {t('rbac.refresh')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!logs?.content}
-                  onClick={handleDownloadLogs}
-                >
-                  <Download className="mr-1.5 h-3.5 w-3.5" />
-                  {t('pods.logs.download')}
-                </Button>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={!logs?.content}
-                  onClick={async () => {
-                    if (!logs?.content) return;
-                    await navigator.clipboard.writeText(logs.content);
-                    setCopiedLogs(true);
-                    toast.success(t('pods.logs.copied'));
-                    window.setTimeout(() => setCopiedLogs(false), 1500);
-                  }}
-                >
-                  {copiedLogs ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
-                  {t('pods.logs.copy')}
-                </Button>
-              </div>
-            </div>
-
-            {logs?.truncated && (
-              <p className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
-                {t('pods.logs.truncated')}
-              </p>
-            )}
-
-            <pre
-              ref={logsPreRef}
-              className="max-h-[460px] min-h-[260px] overflow-auto overscroll-contain rounded-lg border bg-zinc-950 p-3.5 font-mono text-xs leading-relaxed text-zinc-100 whitespace-pre-wrap break-all"
-            >
-              {logsLoading && !followLogs
-                ? t('rbac.loading')
-                : logs?.content || t('pods.logs.empty')}
-            </pre>
+          <TabsContent value="logs">
+            <PodLogStreamViewer
+              clusterId={clusterId}
+              namespace={namespace}
+              podName={podName}
+              containers={detail.containers}
+              selectedContainer={selectedContainer}
+              onSelectContainer={setSelectedContainer}
+            />
           </TabsContent>
 
           {canWrite && (

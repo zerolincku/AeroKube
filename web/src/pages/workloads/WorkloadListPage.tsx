@@ -86,6 +86,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
 function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const { t } = useTranslation();
@@ -107,7 +108,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
-  const pageSize = 20;
+  const [pageSize, setPageSize] = useState(20);
 
   const [detailTarget, setDetailTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [logPodTarget, setLogPodTarget] = useState<{ name: string; namespace: string } | null>(null);
@@ -138,7 +139,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       search: search.trim() || undefined,
       status: statusFilter === 'all' ? undefined : statusFilter,
     });
-  }, [selectedClusterId, selectedNamespace, kind, page, search, statusFilter]);
+  }, [selectedClusterId, selectedNamespace, kind, page, pageSize, search, statusFilter]);
 
   const {
     data: workloadPage,
@@ -146,13 +147,11 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     error,
     refetch: loadWorkloads,
   } = useFetchData(fetchWorkloads, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${search}:${statusFilter}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${search}:${statusFilter}`,
   });
 
   const items = workloadPage?.items ?? [];
   const total = workloadPage?.total ?? 0;
-
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
 
   const handleScaleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -557,29 +556,17 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
           )}
 
           {total > 0 && (
-            <div className="flex flex-col gap-3 border-t bg-background px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-xs text-muted-foreground">
-                {t('rbac.pagination', { total, page, pages: totalPages })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1 || loading}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {t('common.pagination.previous')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= totalPages || loading}
-                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                >
-                  {t('common.pagination.next')}
-                </Button>
-              </div>
-            </div>
+            <ServerPaginationBar
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              className="bg-background px-5"
+            />
           )}
         </Card>
       )}

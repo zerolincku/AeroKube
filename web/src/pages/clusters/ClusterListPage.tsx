@@ -48,6 +48,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import {
   ClusterActionMenu,
   ClusterDeleteDialog,
@@ -79,7 +80,7 @@ export default function ClusterListPage() {
   const canReadNamespaces = can(identity, 'namespaces.read');
 
   const [page, setPage] = useState(1);
-  const [pageSize] = useState(20);
+  const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState('');
   const [envFilter, setEnvFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -133,7 +134,6 @@ export default function ClusterListPage() {
     }
   };
 
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const hasFilters = Boolean(search.trim()) || envFilter !== 'all' || statusFilter !== 'all';
 
   return (
@@ -407,29 +407,17 @@ export default function ClusterListPage() {
           )}
 
           {total > 0 && (
-            <div className="flex flex-col gap-3 border-t bg-background px-5 py-3.5 sm:flex-row sm:items-center sm:justify-between">
-              <span className="text-xs text-muted-foreground">
-                {t('rbac.pagination', { total, page, pages: totalPages })}
-              </span>
-              <div className="flex items-center gap-2">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                >
-                  {t('rbac.previous')}
-                </Button>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => p + 1)}
-                >
-                  {t('rbac.next')}
-                </Button>
-              </div>
-            </div>
+            <ServerPaginationBar
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={setPage}
+              onPageSizeChange={(nextSize) => {
+                setPageSize(nextSize);
+                setPage(1);
+              }}
+              className="bg-background px-5"
+            />
           )}
         </CardContent>
       </Card>
