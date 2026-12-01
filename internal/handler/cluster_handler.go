@@ -28,6 +28,11 @@ type ClusterPlatformService interface {
 
 	ListNodes(ctx context.Context, clusterID string) ([]model.ClusterNode, error)
 	SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error)
+	DrainNode(ctx context.Context, clusterID, nodeName string, input model.NodeDrainInput) (model.NodeDrainResult, error)
+	UpdateNodeMetadata(ctx context.Context, clusterID, nodeName string, input model.NodeMetadataInput) (model.ClusterNode, error)
+	GetNodeSSHProfile(ctx context.Context, clusterID, nodeName string) (model.NodeSSHProfile, error)
+	DeleteNodeSSHProfile(ctx context.Context, clusterID, nodeName string) error
+	SSHNode(ctx context.Context, clusterID, nodeName string, input model.NodeSSHInput, stdin io.Reader, stdout, stderr io.Writer, resizeCh <-chan model.TerminalSize) error
 
 	ListNamespaces(ctx context.Context, clusterID string, query model.NamespaceQuery) (model.RBACPage[model.ClusterNamespace], error)
 	GetNamespace(ctx context.Context, clusterID string, name string) (model.ClusterNamespaceDetail, error)
@@ -45,6 +50,9 @@ type ClusterPlatformService interface {
 	ListDeploymentRevisions(ctx context.Context, clusterID, namespace, name string) ([]model.DeploymentRevisionItem, error)
 	RollbackDeployment(ctx context.Context, clusterID, namespace, name string, input model.WorkloadRollbackInput) (model.WorkloadItem, error)
 	ApplyWorkloadYAML(ctx context.Context, clusterID, namespace, kind, name string, input model.ResourceYAMLInput) (model.WorkloadDetail, error)
+	DeleteWorkload(ctx context.Context, clusterID, namespace, kind, name string) error
+
+	ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error)
 
 	ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error)
 	GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error)
@@ -55,18 +63,32 @@ type ClusterPlatformService interface {
 
 	ListServices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceItem], error)
 	GetService(ctx context.Context, clusterID, namespace, name string) (model.ServiceDetail, error)
+	ApplyServiceYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.ServiceDetail, error)
+	DeleteService(ctx context.Context, clusterID, namespace, name string) error
 	ListConfigMaps(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ConfigMapItem], error)
 	GetConfigMap(ctx context.Context, clusterID, namespace, name string) (model.ConfigMapDetail, error)
+	ApplyConfigMapYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.ConfigMapDetail, error)
+	UpdateConfigMapData(ctx context.Context, clusterID, namespace, name string, input model.ResourceDataInput) (model.ConfigMapDetail, error)
+	DeleteConfigMap(ctx context.Context, clusterID, namespace, name string) error
 	ListSecrets(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.SecretItem], error)
 	GetSecretMasked(ctx context.Context, clusterID, namespace, name string) (model.SecretDetail, error)
 	RevealSecretValues(ctx context.Context, clusterID, namespace, name string) (model.SecretRevealResult, error)
+	ApplySecretYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.SecretDetail, error)
+	UpdateSecretData(ctx context.Context, clusterID, namespace, name string, input model.ResourceDataInput) (model.SecretDetail, error)
+	DeleteSecret(ctx context.Context, clusterID, namespace, name string) error
 
 	ListIngresses(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.IngressItem], error)
 	GetIngress(ctx context.Context, clusterID, namespace, name string) (model.IngressDetail, error)
+	ApplyIngressYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.IngressDetail, error)
+	DeleteIngress(ctx context.Context, clusterID, namespace, name string) error
 	ListPVCs(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.PVCItem], error)
 	GetPVC(ctx context.Context, clusterID, namespace, name string) (model.PVCDetail, error)
+	ApplyPVCYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.PVCDetail, error)
+	DeletePVC(ctx context.Context, clusterID, namespace, name string) error
 	ListStorageClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.StorageClassItem], error)
 	GetStorageClass(ctx context.Context, clusterID, name string) (model.StorageClassDetail, error)
+	ApplyStorageClassYAML(ctx context.Context, clusterID, name string, input model.ResourceYAMLInput) (model.StorageClassDetail, error)
+	DeleteStorageClass(ctx context.Context, clusterID, name string) error
 }
 
 // PermissionGuard 构造指定权限码的路由守卫中间件。
@@ -198,6 +220,42 @@ func (h *ClusterHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, pe
 			return
 		}
 		res, err := h.service.SetNodeUnschedulable(ctx.Request.Context(), clusterID, nodeName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.POST("/:clusterId/nodes/:nodeName/drain", perm("clusters.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
+		if nodeName == "" {
+			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
+			return
+		}
+		var input model.NodeDrainInput
+		if !bindClusterJSON(ctx, &input, 16<<10) {
+			return
+		}
+		res, err := h.service.DrainNode(ctx.Request.Context(), clusterID, nodeName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.PATCH("/:clusterId/nodes/:nodeName/metadata", perm("clusters.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
+		if nodeName == "" {
+			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
+			return
+		}
+		var input model.NodeMetadataInput
+		if !bindClusterJSON(ctx, &input, 64<<10) {
+			return
+		}
+		res, err := h.service.UpdateNodeMetadata(ctx.Request.Context(), clusterID, nodeName, input)
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 

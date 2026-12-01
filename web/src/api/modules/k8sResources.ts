@@ -271,6 +271,19 @@ export interface StorageClassDetail extends StorageClassItem {
   yaml: string;
 }
 
+export interface ApplyYAMLItemResult {
+  api_version: string;
+  kind: string;
+  namespace?: string;
+  name: string;
+  action: string;
+}
+
+export interface ApplyYAMLResult {
+  dry_run: boolean;
+  items: ApplyYAMLItemResult[];
+}
+
 function nsBase(clusterId: string, namespace: string) {
   return `/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}`;
 }
@@ -362,6 +375,27 @@ export const k8sResourcesApi = {
       { skipGlobalError: true },
     ),
 
+  deleteWorkload: (
+    clusterId: string,
+    namespace: string,
+    kind: WorkloadKind,
+    name: string,
+  ) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `${nsBase(clusterId, namespace)}/workloads/${kind}/${encodeURIComponent(name)}`,
+      { skipGlobalError: true },
+    ),
+
+  applyClusterYAML: (
+    clusterId: string,
+    input: { yaml: string; default_namespace?: string; dry_run: boolean },
+  ) =>
+    apiClient.post<ApplyYAMLResult>(
+      `/clusters/${clusterId}/apply-yaml`,
+      input,
+      { skipGlobalError: true },
+    ),
+
   listPods: (
     clusterId: string,
     namespace: string,
@@ -429,6 +463,19 @@ export const k8sResourcesApi = {
       `${nsBase(clusterId, namespace)}/services/${encodeURIComponent(name)}`,
     ),
 
+  applyServiceYAML: (clusterId: string, namespace: string, name: string, yaml: string) =>
+    apiClient.put<ServiceDetail>(
+      `${nsBase(clusterId, namespace)}/services/${encodeURIComponent(name)}/yaml`,
+      { yaml },
+      { skipGlobalError: true },
+    ),
+
+  deleteService: (clusterId: string, namespace: string, name: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `${nsBase(clusterId, namespace)}/services/${encodeURIComponent(name)}`,
+      { skipGlobalError: true },
+    ),
+
   listConfigMaps: (
     clusterId: string,
     namespace: string,
@@ -441,6 +488,31 @@ export const k8sResourcesApi = {
   getConfigMap: (clusterId: string, namespace: string, name: string) =>
     apiClient.get<ConfigMapDetail>(
       `${nsBase(clusterId, namespace)}/configmaps/${encodeURIComponent(name)}`,
+    ),
+
+  applyConfigMapYAML: (clusterId: string, namespace: string, name: string, yaml: string) =>
+    apiClient.put<ConfigMapDetail>(
+      `${nsBase(clusterId, namespace)}/configmaps/${encodeURIComponent(name)}/yaml`,
+      { yaml },
+      { skipGlobalError: true },
+    ),
+
+  updateConfigMapData: (
+    clusterId: string,
+    namespace: string,
+    name: string,
+    data: Record<string, string>,
+  ) =>
+    apiClient.put<ConfigMapDetail>(
+      `${nsBase(clusterId, namespace)}/configmaps/${encodeURIComponent(name)}/data`,
+      { data },
+      { skipGlobalError: true },
+    ),
+
+  deleteConfigMap: (clusterId: string, namespace: string, name: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `${nsBase(clusterId, namespace)}/configmaps/${encodeURIComponent(name)}`,
+      { skipGlobalError: true },
     ),
 
   listSecrets: (
@@ -462,6 +534,31 @@ export const k8sResourcesApi = {
       { skipGlobalError: true },
     ),
 
+  applySecretYAML: (clusterId: string, namespace: string, name: string, yaml: string) =>
+    apiClient.put<SecretDetail>(
+      `${nsBase(clusterId, namespace)}/secrets/${encodeURIComponent(name)}/yaml`,
+      { yaml },
+      { skipGlobalError: true },
+    ),
+
+  updateSecretData: (
+    clusterId: string,
+    namespace: string,
+    name: string,
+    data: Record<string, string>,
+  ) =>
+    apiClient.put<SecretDetail>(
+      `${nsBase(clusterId, namespace)}/secrets/${encodeURIComponent(name)}/data`,
+      { data },
+      { skipGlobalError: true },
+    ),
+
+  deleteSecret: (clusterId: string, namespace: string, name: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `${nsBase(clusterId, namespace)}/secrets/${encodeURIComponent(name)}`,
+      { skipGlobalError: true },
+    ),
+
   listIngresses: (
     clusterId: string,
     namespace: string,
@@ -474,6 +571,19 @@ export const k8sResourcesApi = {
       `${nsBase(clusterId, namespace)}/ingresses/${encodeURIComponent(name)}`,
     ),
 
+  applyIngressYAML: (clusterId: string, namespace: string, name: string, yaml: string) =>
+    apiClient.put<IngressDetail>(
+      `${nsBase(clusterId, namespace)}/ingresses/${encodeURIComponent(name)}/yaml`,
+      { yaml },
+      { skipGlobalError: true },
+    ),
+
+  deleteIngress: (clusterId: string, namespace: string, name: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `${nsBase(clusterId, namespace)}/ingresses/${encodeURIComponent(name)}`,
+      { skipGlobalError: true },
+    ),
+
   listPVCs: (
     clusterId: string,
     namespace: string,
@@ -483,6 +593,19 @@ export const k8sResourcesApi = {
 
   getPVC: (clusterId: string, namespace: string, name: string) =>
     apiClient.get<PVCDetail>(`${nsBase(clusterId, namespace)}/pvcs/${encodeURIComponent(name)}`),
+
+  applyPVCYAML: (clusterId: string, namespace: string, name: string, yaml: string) =>
+    apiClient.put<PVCDetail>(
+      `${nsBase(clusterId, namespace)}/pvcs/${encodeURIComponent(name)}/yaml`,
+      { yaml },
+      { skipGlobalError: true },
+    ),
+
+  deletePVC: (clusterId: string, namespace: string, name: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `${nsBase(clusterId, namespace)}/pvcs/${encodeURIComponent(name)}`,
+      { skipGlobalError: true },
+    ),
 
   listStorageClasses: (
     clusterId: string,
@@ -496,5 +619,18 @@ export const k8sResourcesApi = {
   getStorageClass: (clusterId: string, name: string) =>
     apiClient.get<StorageClassDetail>(
       `/clusters/${clusterId}/storageclasses/${encodeURIComponent(name)}`,
+    ),
+
+  applyStorageClassYAML: (clusterId: string, name: string, yaml: string) =>
+    apiClient.put<StorageClassDetail>(
+      `/clusters/${clusterId}/storageclasses/${encodeURIComponent(name)}/yaml`,
+      { yaml },
+      { skipGlobalError: true },
+    ),
+
+  deleteStorageClass: (clusterId: string, name: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `/clusters/${clusterId}/storageclasses/${encodeURIComponent(name)}`,
+      { skipGlobalError: true },
     ),
 };

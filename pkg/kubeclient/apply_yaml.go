@@ -1,0 +1,171 @@
+package kubeclient
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"strings"
+
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
+	"k8s.io/client-go/discovery"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/restmapper"
+)
+
+// ApplyYAMLItemResult 描述多文档 YAML Apply 中单个资源的校验或应用结果。
+type ApplyYAMLItemResult struct {
+	APIVersion string `json:"api_version"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitempty"`
+	Name       string `json:"name"`
+	Action     string `json:"action"`
+}
+
+// ApplyYAMLResult 汇总多文档 YAML Apply（或 Dry-Run 预检）结果。
+type ApplyYAMLResult struct {
+	DryRun bool                  `json:"dry_run"`
+	Items  []ApplyYAMLItemResult `json:"items"`
+}
+
+// ParseMultiDocYAML 将包含 `---` 分隔符的多文档 YAML/JSON 解析为 Unstructured 对象切片。
+func ParseMultiDocYAML(rawYAML string) ([]*unstructured.Unstructured, error) {
+	rawYAML = strings.TrimSpace(rawYAML)
+	if rawYAML == "" {
+		return nil, fmt.Errorf("%w: YAML content is empty", ErrInvalidYAMLPayload)
+	}
+	decoder := k8syaml.NewYAMLOrJSONDecoder(bytes.NewReader([]byte(rawYAML)), 4096)
+	objs := make([]*unstructured.Unstructured, 0)
+	for {
+		var raw map[string]any
+		err := decoder.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		obj := &unstructured.Unstructured{Object: raw}
+		gvk := obj.GroupVersionKind()
+		if gvk.Version == "" || gvk.Kind == "" {
+			return nil, fmt.Errorf("%w: each YAML document must specify apiVersion and kind", ErrInvalidYAMLPayload)
+		}
+		if strings.TrimSpace(obj.GetName()) == "" {
+			return nil, fmt.Errorf("%w: %s is missing metadata.name", ErrInvalidYAMLPayload, gvk.Kind)
+		}
+		objs = append(objs, obj)
+	}
+	if len(objs) == 0 {
+		return nil, fmt.Errorf("%w: no valid Kubernetes resource documents found", ErrInvalidYAMLPayload)
+	}
+	return objs, nil
+}
+
+// ApplyMultiDocYAML 使用 Kubernetes Server-Side Apply 执行多文档 YAML 创建/更新或 Dry-Run 预检。
+func ApplyMultiDocYAML(
+	ctx context.Context,
+	restCfg *rest.Config,
+	rawYAML string,
+	defaultNamespace string,
+	dryRun bool,
+) (ApplyYAMLResult, error) {
+	if restCfg == nil {
+		return ApplyYAMLResult{}, errors.New("kubernetes rest config is nil")
+	}
+	objs, err := ParseMultiDocYAML(rawYAML)
+	if err != nil {
+		return ApplyYAMLResult{}, err
+	}
+
+	discoClient, err := discovery.NewDiscoveryClientForConfig(restCfg)
+	if err != nil {
+		return ApplyYAMLResult{}, err
+	}
+	groupResources, err := restmapper.GetAPIGroupResources(discoClient)
+	if err != nil {
+		return ApplyYAMLResult{}, err
+	}
+	mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
+
+	dynClient, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return ApplyYAMLResult{}, err
+	}
+
+	return applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun)
+}
+
+func applyUnstructuredObjects(
+	ctx context.Context,
+	dynClient dynamic.Interface,
+	mapper apimeta.RESTMapper,
+	objs []*unstructured.Unstructured,
+	defaultNamespace string,
+	dryRun bool,
+) (ApplyYAMLResult, error) {
+	defaultNamespace = strings.TrimSpace(defaultNamespace)
+	if defaultNamespace == "" || defaultNamespace == "_all" {
+		defaultNamespace = "default"
+	}
+
+	applyOpts := metav1.ApplyOptions{
+		FieldManager: "aero-kube",
+		Force:        true,
+	}
+	actionLabel := "applied"
+	if dryRun {
+		applyOpts.DryRun = []string{metav1.DryRunAll}
+		actionLabel = "validated"
+	}
+
+	items := make([]ApplyYAMLItemResult, 0, len(objs))
+	for _, obj := range objs {
+		gvk := obj.GroupVersionKind()
+		mapping, err := mapper.RESTMapping(schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}, gvk.Version)
+		if err != nil {
+			return ApplyYAMLResult{DryRun: dryRun, Items: items}, fmt.Errorf("%w: unknown resource %s/%s: %v", ErrInvalidYAMLPayload, gvk.GroupVersion().String(), gvk.Kind, err)
+		}
+
+		obj.SetManagedFields(nil)
+		var dr dynamic.ResourceInterface
+		ns := strings.TrimSpace(obj.GetNamespace())
+		if mapping.Scope.Name() == apimeta.RESTScopeNameNamespace {
+			if ns == "" {
+				ns = defaultNamespace
+				obj.SetNamespace(ns)
+			}
+			dr = dynClient.Resource(mapping.Resource).Namespace(ns)
+		} else {
+			ns = ""
+			obj.SetNamespace("")
+			dr = dynClient.Resource(mapping.Resource)
+		}
+
+		applied, err := dr.Apply(ctx, obj.GetName(), obj, applyOpts)
+		if err != nil {
+			return ApplyYAMLResult{DryRun: dryRun, Items: items}, err
+		}
+
+		items = append(items, ApplyYAMLItemResult{
+			APIVersion: applied.GetAPIVersion(),
+			Kind:       applied.GetKind(),
+			Namespace:  applied.GetNamespace(),
+			Name:       applied.GetName(),
+			Action:     actionLabel,
+		})
+	}
+
+	return ApplyYAMLResult{
+		DryRun: dryRun,
+		Items:  items,
+	}, nil
+}

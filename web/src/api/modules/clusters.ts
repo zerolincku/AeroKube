@@ -154,6 +154,43 @@ export interface ClusterNode {
   created_at: string;
 }
 
+export interface NodeDrainInput {
+  ignore_daemonsets: boolean;
+  delete_emptydir_data: boolean;
+  force: boolean;
+  grace_period_seconds?: number;
+  timeout_seconds?: number;
+}
+
+export interface NodeDrainPodFailure {
+  namespace: string;
+  name: string;
+  reason: string;
+}
+
+export interface NodeDrainResult {
+  node: string;
+  cordoned: boolean;
+  evicted_pods: string[];
+  skipped_pods: string[];
+  failed_pods: NodeDrainPodFailure[];
+}
+
+export interface NodeMetadataInput {
+  labels?: Record<string, string>;
+  taints?: NodeTaint[];
+}
+
+export interface NodeSSHProfile {
+  saved: boolean;
+  host: string;
+  port: number;
+  username: string;
+  auth_type: 'password' | 'key';
+  has_secret: boolean;
+  has_passphrase: boolean;
+}
+
 export const clustersApi = {
   testConnection: (data: ClusterTestConnectionInput) =>
     apiClient.post<ClusterTestConnectionResult>('/clusters/test-connection', data, { skipGlobalError: true }),
@@ -193,6 +230,32 @@ export const clustersApi = {
     apiClient.put<ClusterNode>(
       `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/cordon`,
       { unschedulable },
+      { skipGlobalError: true },
+    ),
+
+  drainNode: (clusterId: string, nodeName: string, input: NodeDrainInput) =>
+    apiClient.post<NodeDrainResult>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/drain`,
+      input,
+      { skipGlobalError: true },
+    ),
+
+  updateNodeMetadata: (clusterId: string, nodeName: string, input: NodeMetadataInput) =>
+    apiClient.patch<ClusterNode>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/metadata`,
+      input,
+      { skipGlobalError: true },
+    ),
+
+  getNodeSSHProfile: (clusterId: string, nodeName: string) =>
+    apiClient.get<NodeSSHProfile>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/ssh/profile`,
+      { skipGlobalError: true },
+    ),
+
+  deleteNodeSSHProfile: (clusterId: string, nodeName: string) =>
+    apiClient.delete<{ deleted: boolean }>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/ssh/profile`,
       { skipGlobalError: true },
     ),
 };

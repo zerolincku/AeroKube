@@ -30,7 +30,16 @@ export default defineConfig({
     babel({ presets: [reactCompilerPreset()] }),
     tailwindcss(),
   ],
-  server: { host: '127.0.0.1', proxy: { '/api': { target: process.env.BACKEND_URL || 'http://127.0.0.1:8090', changeOrigin: true } } },
+  server: {
+    host: '127.0.0.1',
+    proxy: {
+      '/api': {
+        target: process.env.BACKEND_URL || 'http://127.0.0.1:8090',
+        changeOrigin: true,
+        ws: true,
+      },
+    },
+  },
   resolve: {
     alias: { "@": import.meta.dirname + "/src" },
   },

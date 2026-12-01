@@ -251,3 +251,75 @@ type NamespacePatchInput struct {
 	Description *string            `json:"description,omitempty"`
 	Labels      *map[string]string `json:"labels,omitempty"`
 }
+
+// NodeDrainInput 定义节点安全排空（Drain）请求参数。
+type NodeDrainInput struct {
+	IgnoreDaemonSets   bool   `json:"ignore_daemonsets"`
+	DeleteEmptyDirData bool   `json:"delete_emptydir_data"`
+	Force              bool   `json:"force"`
+	GracePeriodSeconds *int64 `json:"grace_period_seconds,omitempty"`
+	TimeoutSeconds     int    `json:"timeout_seconds,omitempty"`
+}
+
+// NodeDrainPodFailure 描述单个 Pod 驱逐失败明细。
+type NodeDrainPodFailure struct {
+	Namespace string `json:"namespace"`
+	Name      string `json:"name"`
+	Reason    string `json:"reason"`
+}
+
+// NodeDrainResult 描述节点排空执行结果。
+type NodeDrainResult struct {
+	Node        string                `json:"node"`
+	Cordoned    bool                  `json:"cordoned"`
+	EvictedPods []string              `json:"evicted_pods"`
+	SkippedPods []string              `json:"skipped_pods"`
+	FailedPods  []NodeDrainPodFailure `json:"failed_pods"`
+}
+
+// NodeMetadataInput 定义在线更新节点 Labels 与 Taints 的参数。
+type NodeMetadataInput struct {
+	Labels *map[string]string `json:"labels,omitempty"`
+	Taints *[]NodeTaint       `json:"taints,omitempty"`
+}
+
+// NodeSSHInput 定义直连节点 WebSSH 的认证与终端参数（支持自定义主机 IP 与加密凭证记忆）。
+type NodeSSHInput struct {
+	Host           string `json:"host,omitempty"`
+	Port           int    `json:"port"`
+	Username       string `json:"username"`
+	AuthType       string `json:"auth_type,omitempty"` // password | key
+	Password       string `json:"password,omitempty"`
+	PrivateKey     string `json:"private_key,omitempty"`
+	Passphrase     string `json:"passphrase,omitempty"`
+	Remember       bool   `json:"remember,omitempty"`
+	UseSavedSecret bool   `json:"use_saved_secret,omitempty"`
+	Cols           uint16 `json:"cols"`
+	Rows           uint16 `json:"rows"`
+}
+
+// NodeSSHProfile 返回给前端的已记忆 SSH 连接信息（绝不回显密码或私钥明文）。
+type NodeSSHProfile struct {
+	Saved         bool   `json:"saved"`
+	Host          string `json:"host"`
+	Port          int    `json:"port"`
+	Username      string `json:"username"`
+	AuthType      string `json:"auth_type"`
+	HasSecret     bool   `json:"has_secret"`
+	HasPassphrase bool   `json:"has_passphrase"`
+}
+
+// NodeSSHProfileRecord 为数据库持久化模型，密码与私钥均以 AES-GCM 密文存储。
+type NodeSSHProfileRecord struct {
+	ClusterID           string
+	NodeName            string
+	Host                string
+	Port                int
+	Username            string
+	AuthType            string
+	SecretEncrypted     string
+	PassphraseEncrypted string
+	UpdatedBy           *string
+	CreatedAt           time.Time
+	UpdatedAt           time.Time
+}

@@ -8,6 +8,7 @@ import {
   Cpu,
   Database,
   Eye,
+  FileCode2,
   Layers,
   MoreHorizontal,
   Pause,
@@ -15,6 +16,7 @@ import {
   RotateCw,
   Scaling,
   Search,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -35,6 +37,7 @@ import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-contex
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { WorkloadDetailSheet } from '@/components/resource-actions/WorkloadDetailSheet';
 import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
+import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { Badge } from '@/components/ui/badge';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
@@ -108,6 +111,9 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
 
   const [detailTarget, setDetailTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [logPodTarget, setLogPodTarget] = useState<{ name: string; namespace: string } | null>(null);
+  const [applyOpen, setApplyOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<WorkloadItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
   const [scaleTarget, setScaleTarget] = useState<WorkloadItem | null>(null);
   const [scaleReplicas, setScaleReplicas] = useState('1');
   const [scaleBusy, setScaleBusy] = useState(false);
@@ -235,23 +241,31 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
         description={t(`workloads.pages.${kind}.subtitle`)}
       >
         {clusters.length > 0 && (
-          <ClusterNamespaceSelector
-            clusters={clusters}
-            namespaces={namespaces}
-            selectedClusterId={selectedClusterId}
-            selectedNamespace={selectedNamespace}
-            namespacesLoading={namespacesLoading}
-            onClusterChange={(id) => {
-              setClusterId(id);
-              setPage(1);
-            }}
-            onNamespaceChange={(ns) => {
-              setNamespace(ns);
-              setPage(1);
-            }}
-            onRefresh={() => void loadWorkloads()}
-            refreshing={loading}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <ClusterNamespaceSelector
+              clusters={clusters}
+              namespaces={namespaces}
+              selectedClusterId={selectedClusterId}
+              selectedNamespace={selectedNamespace}
+              namespacesLoading={namespacesLoading}
+              onClusterChange={(id) => {
+                setClusterId(id);
+                setPage(1);
+              }}
+              onNamespaceChange={(ns) => {
+                setNamespace(ns);
+                setPage(1);
+              }}
+              onRefresh={() => void loadWorkloads()}
+              refreshing={loading}
+            />
+            {canWrite && selectedClusterId && (
+              <Button size="sm" onClick={() => setApplyOpen(true)}>
+                <FileCode2 className="mr-1.5 h-4 w-4" />
+                {t('k8sResources.applyYaml.button')}
+              </Button>
+            )}
+          </div>
         )}
       </PageHeader>
 
@@ -520,6 +534,14 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                                           : t('workloads.actions.suspend')}
                                       </DropdownMenuItem>
                                     )}
+                                    <DropdownMenuSeparator />
+                                    <DropdownMenuItem
+                                      className="text-destructive focus:text-destructive"
+                                      onClick={() => setDeleteTarget(item)}
+                                    >
+                                      <Trash2 className="mr-2 h-4 w-4" />
+                                      {t('k8sResources.deleteDialog.confirm')}
+                                    </DropdownMenuItem>
                                   </>
                                 )}
                               </DropdownMenuContent>
@@ -586,6 +608,60 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
           if (!open) setLogPodTarget(null);
         }}
       />
+
+      <ApplyYamlDialog
+        open={applyOpen}
+        clusterId={selectedClusterId}
+        defaultNamespace={selectedNamespace}
+        onOpenChange={setApplyOpen}
+        onApplied={() => void loadWorkloads()}
+      />
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('k8sResources.deleteDialog.title')}</DialogTitle>
+            <DialogDescription>
+              {t('k8sResources.deleteDialog.description', { name: deleteTarget?.name ?? '' })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>
+              {t('common.actions.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget || !selectedClusterId) return;
+                setDeleting(true);
+                try {
+                  await k8sResourcesApi.deleteWorkload(
+                    selectedClusterId,
+                    deleteTarget.namespace,
+                    kind,
+                    deleteTarget.name,
+                  );
+                  toast.success(t('k8sResources.toast.deleted', { name: deleteTarget.name }));
+                  setDeleteTarget(null);
+                  void loadWorkloads();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+            >
+              {t('k8sResources.deleteDialog.confirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
 
       <Dialog open={Boolean(scaleTarget)} onOpenChange={(open) => !open && setScaleTarget(null)}>
         <DialogContent>

@@ -5,13 +5,23 @@ import {
   Ban,
   Box,
   CheckCircle2,
+  LogOut,
   MoreHorizontal,
+  Plus,
   RefreshCw,
   Search,
   Server,
+  SquareTerminal,
+  Tags,
+  Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { clustersApi, type ClusterNode } from '@/api/modules/clusters';
+import {
+  clustersApi,
+  type ClusterNode,
+  type NodeDrainResult,
+  type NodeTaint,
+} from '@/api/modules/clusters';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
@@ -23,6 +33,7 @@ import {
 } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
+import { NodeWebSshSheet } from '@/components/resource-actions/NodeWebSshSheet';
 import { ALL_NAMESPACES, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { Badge } from '@/components/ui/badge';
@@ -30,9 +41,20 @@ import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Switch } from '@/components/ui/switch';
 import { Progress } from '@/components/ui/progress';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { EmptyState } from '@/components/ui/empty-state';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import {
   Select,
   SelectContent,
@@ -67,6 +89,29 @@ export default function NodeListPage() {
     useClusterNamespaceContext();
 
   const [search, setSearch] = useState('');
+  const [drainTarget, setDrainTarget] = useState<ClusterNode | null>(null);
+  const [drainIgnoreDS, setDrainIgnoreDS] = useState(true);
+  const [drainEmptyDir, setDrainEmptyDir] = useState(false);
+  const [drainForce, setDrainForce] = useState(false);
+  const [drainGrace, setDrainGrace] = useState('30');
+  const [draining, setDraining] = useState(false);
+  const [drainResult, setDrainResult] = useState<NodeDrainResult | null>(null);
+
+  const [metaTarget, setMetaTarget] = useState<ClusterNode | null>(null);
+  const [sshTarget, setSshTarget] = useState<ClusterNode | null>(null);
+  const [labelRows, setLabelRows] = useState<Array<{ key: string; value: string }>>([]);
+  const [taintRows, setTaintRows] = useState<NodeTaint[]>([]);
+  const [savingMeta, setSavingMeta] = useState(false);
+
+  const openMetaEditor = (node: ClusterNode) => {
+    setMetaTarget(node);
+    setLabelRows(
+      Object.entries(node.labels ?? {})
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => ({ key, value })),
+    );
+    setTaintRows((node.taints ?? []).map((item) => ({ ...item })));
+  };
 
   const fetchNodes = useCallback(async () => {
     if (!selectedClusterId) return [] as ClusterNode[];
@@ -341,6 +386,28 @@ export default function NodeListPage() {
                                         ? t('nodes.actions.uncordon')
                                         : t('nodes.actions.cordon')}
                                     </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => setSshTarget(node)}>
+                                      <SquareTerminal className="mr-2 h-4 w-4" />
+                                      {t('nodes.actions.ssh')}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem onClick={() => openMetaEditor(node)}>
+                                      <Tags className="mr-2 h-4 w-4" />
+                                      {t('nodes.actions.editMeta')}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      className="text-amber-600 focus:text-amber-600 dark:text-amber-400"
+                                      onClick={() => {
+                                        setDrainTarget(node);
+                                        setDrainResult(null);
+                                        setDrainIgnoreDS(true);
+                                        setDrainEmptyDir(false);
+                                        setDrainForce(false);
+                                        setDrainGrace('30');
+                                      }}
+                                    >
+                                      <LogOut className="mr-2 h-4 w-4" />
+                                      {t('nodes.actions.drain')}
+                                    </DropdownMenuItem>
                                   </>
                                 )}
                               </DropdownMenuContent>
@@ -356,6 +423,314 @@ export default function NodeListPage() {
           )}
         </Card>
       )}
+
+      {/* Node Drain 安全驱逐弹窗 */}
+      <Dialog
+        open={Boolean(drainTarget)}
+        onOpenChange={(open) => {
+          if (!open && !draining) {
+            setDrainTarget(null);
+            setDrainResult(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-lg">
+          <DialogHeader>
+            <DialogTitle>
+              {t('nodes.drainDialog.title', { name: drainTarget?.name ?? '' })}
+            </DialogTitle>
+            <DialogDescription>{t('nodes.drainDialog.description')}</DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2">
+            <div className="space-y-3 rounded-lg border p-3.5">
+              <Label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-normal">
+                <span>{t('nodes.drainDialog.ignoreDaemonSets')}</span>
+                <Switch checked={drainIgnoreDS} onCheckedChange={setDrainIgnoreDS} />
+              </Label>
+              <Label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-normal">
+                <span>{t('nodes.drainDialog.deleteEmptyDir')}</span>
+                <Switch checked={drainEmptyDir} onCheckedChange={setDrainEmptyDir} />
+              </Label>
+              <Label className="flex cursor-pointer items-center justify-between gap-3 text-sm font-normal">
+                <span>{t('nodes.drainDialog.force')}</span>
+                <Switch checked={drainForce} onCheckedChange={setDrainForce} />
+              </Label>
+              <div className="flex items-center justify-between gap-3 pt-1">
+                <Label htmlFor="drain-grace" className="text-sm font-normal">
+                  {t('nodes.drainDialog.gracePeriod')}
+                </Label>
+                <Input
+                  id="drain-grace"
+                  type="number"
+                  min={0}
+                  max={600}
+                  value={drainGrace}
+                  onChange={(e) => setDrainGrace(e.target.value)}
+                  className="w-24 font-mono text-xs"
+                />
+              </div>
+            </div>
+
+            {drainResult && (
+              <div className="space-y-2 rounded-lg border bg-muted/30 p-3 text-xs">
+                <div className="font-medium">
+                  {t('nodes.drainDialog.summary', {
+                    evicted: drainResult.evicted_pods.length,
+                    skipped: drainResult.skipped_pods.length,
+                    failed: drainResult.failed_pods.length,
+                  })}
+                </div>
+                {drainResult.failed_pods.length > 0 && (
+                  <div className="space-y-1 text-destructive">
+                    {drainResult.failed_pods.map((f) => (
+                      <div key={`${f.namespace}/${f.name}`} className="font-mono">
+                        {f.namespace}/{f.name}: {f.reason}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <DialogFooter>
+            <Button
+              variant="outline"
+              disabled={draining}
+              onClick={() => {
+                setDrainTarget(null);
+                setDrainResult(null);
+              }}
+            >
+              {t('common.actions.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={draining}
+              onClick={async () => {
+                if (!drainTarget || !selectedClusterId) return;
+                setDraining(true);
+                try {
+                  const gp = Number.parseInt(drainGrace, 10);
+                  const res = await clustersApi.drainNode(selectedClusterId, drainTarget.name, {
+                    ignore_daemonsets: drainIgnoreDS,
+                    delete_emptydir_data: drainEmptyDir,
+                    force: drainForce,
+                    grace_period_seconds: Number.isNaN(gp) ? undefined : gp,
+                  });
+                  setDrainResult(res);
+                  toast.success(
+                    t('nodes.toast.drained', {
+                      name: drainTarget.name,
+                      evicted: res.evicted_pods.length,
+                    }),
+                  );
+                  void loadNodes();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                } finally {
+                  setDraining(false);
+                }
+              }}
+            >
+              {t('nodes.actions.drain')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Node Labels & Taints 在线编辑弹窗 */}
+      <Dialog
+        open={Boolean(metaTarget)}
+        onOpenChange={(open) => {
+          if (!open && !savingMeta) setMetaTarget(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>
+              {t('nodes.metaDialog.title', { name: metaTarget?.name ?? '' })}
+            </DialogTitle>
+            <DialogDescription>{t('nodes.metaDialog.description')}</DialogDescription>
+          </DialogHeader>
+
+          <Tabs defaultValue="taints" className="space-y-3">
+            <TabsList>
+              <TabsTrigger value="taints">
+                {t('nodes.columns.taints')} ({taintRows.length})
+              </TabsTrigger>
+              <TabsTrigger value="labels">
+                {t('nodes.metaDialog.labelsTab')} ({labelRows.length})
+              </TabsTrigger>
+            </TabsList>
+
+            <TabsContent value="taints" className="space-y-2.5">
+              <div className="max-h-[300px] space-y-2 overflow-y-auto pr-1">
+                {taintRows.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                    <Input
+                      value={row.key}
+                      onChange={(e) =>
+                        setTaintRows((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
+                        )
+                      }
+                      placeholder="Key"
+                      className="col-span-4 font-mono text-xs"
+                    />
+                    <Input
+                      value={row.value}
+                      onChange={(e) =>
+                        setTaintRows((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                        )
+                      }
+                      placeholder="Value"
+                      className="col-span-3 font-mono text-xs"
+                    />
+                    <div className="col-span-4">
+                      <Select
+                        value={row.effect}
+                        onValueChange={(val) =>
+                          setTaintRows((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, effect: val } : item)),
+                          )
+                        }
+                      >
+                        <SelectTrigger className="h-9 text-xs font-mono">
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="NoSchedule">NoSchedule</SelectItem>
+                          <SelectItem value="PreferNoSchedule">PreferNoSchedule</SelectItem>
+                          <SelectItem value="NoExecute">NoExecute</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="col-span-1 h-8 w-8 text-destructive"
+                      onClick={() => setTaintRows((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setTaintRows((prev) => [...prev, { key: '', value: '', effect: 'NoSchedule' }])
+                }
+              >
+                <Plus className="mr-1.5 h-3.5 w-3.5" />
+                {t('nodes.metaDialog.addTaint')}
+              </Button>
+            </TabsContent>
+
+            <TabsContent value="labels" className="space-y-2.5">
+              <div className="max-h-[300px] space-y-2 overflow-y-auto pr-1">
+                {labelRows.map((row, idx) => (
+                  <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                    <Input
+                      value={row.key}
+                      onChange={(e) =>
+                        setLabelRows((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, key: e.target.value } : item)),
+                        )
+                      }
+                      placeholder="Key"
+                      className="col-span-5 font-mono text-xs"
+                    />
+                    <Input
+                      value={row.value}
+                      onChange={(e) =>
+                        setLabelRows((prev) =>
+                          prev.map((item, i) => (i === idx ? { ...item, value: e.target.value } : item)),
+                        )
+                      }
+                      placeholder="Value"
+                      className="col-span-6 font-mono text-xs"
+                    />
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="col-span-1 h-8 w-8 text-destructive"
+                      onClick={() => setLabelRows((prev) => prev.filter((_, i) => i !== idx))}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
+                ))}
+              </div>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setLabelRows((prev) => [...prev, { key: '', value: '' }])}
+              >
+                <Plus className="mr-1.5 h-3.5 w-3.5" />
+                {t('nodes.metaDialog.addLabel')}
+              </Button>
+            </TabsContent>
+          </Tabs>
+
+          <DialogFooter>
+            <Button variant="outline" disabled={savingMeta} onClick={() => setMetaTarget(null)}>
+              {t('common.actions.cancel')}
+            </Button>
+            <Button
+              disabled={savingMeta}
+              onClick={async () => {
+                if (!metaTarget || !selectedClusterId) return;
+                setSavingMeta(true);
+                try {
+                  const labelsPayload: Record<string, string> = {};
+                  for (const r of labelRows) {
+                    const k = r.key.trim();
+                    if (k) labelsPayload[k] = r.value.trim();
+                  }
+                  const taintsPayload = taintRows
+                    .filter((item) => item.key.trim() !== '')
+                    .map((item) => ({
+                      key: item.key.trim(),
+                      value: (item.value ?? '').trim(),
+                      effect: item.effect,
+                    }));
+                  await clustersApi.updateNodeMetadata(selectedClusterId, metaTarget.name, {
+                    labels: labelsPayload,
+                    taints: taintsPayload,
+                  });
+                  toast.success(t('nodes.toast.metaUpdated', { name: metaTarget.name }));
+                  setMetaTarget(null);
+                  void loadNodes();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                } finally {
+                  setSavingMeta(false);
+                }
+              }}
+            >
+              {t('common.actions.saveChanges')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <NodeWebSshSheet
+        open={Boolean(sshTarget)}
+        clusterId={selectedClusterId}
+        node={sshTarget}
+        onOpenChange={(open) => {
+          if (!open) setSshTarget(null);
+        }}
+      />
     </div>
   );
 }

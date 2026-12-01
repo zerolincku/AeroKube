@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, FileCode2, LockKeyhole, Network, Search } from 'lucide-react';
+import { Eye, FileCode2, LockKeyhole, Network, Search, Trash2 } from 'lucide-react';
+import { toast } from 'sonner';
 import {
   k8sResourcesApi,
   type ConfigMapItem,
@@ -11,6 +12,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
+import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import {
   ClusterNamespaceSelector,
   NoActiveClusterCard,
@@ -28,6 +30,14 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
   Table,
   TableBody,
   TableCell,
@@ -42,6 +52,7 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
   const { t } = useTranslation();
   const identity = useStore((state) => state.identity);
   const canRevealSecret = can(identity, 'resources.secrets.read');
+  const canWrite = can(identity, 'workloads.write');
 
   const {
     clusters,
@@ -58,6 +69,9 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
   const [page, setPage] = useState(1);
   const pageSize = 20;
   const [inspectTarget, setInspectTarget] = useState<InspectResourceTarget | null>(null);
+  const [applyOpen, setApplyOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<InspectResourceTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const fetchResources = useCallback(async () => {
     if (!selectedClusterId || !selectedNamespace) {
@@ -110,23 +124,31 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
         description={t(`k8sResources.pages.${resourceType}.subtitle`)}
       >
         {clusters.length > 0 && (
-          <ClusterNamespaceSelector
-            clusters={clusters}
-            namespaces={namespaces}
-            selectedClusterId={selectedClusterId}
-            selectedNamespace={selectedNamespace}
-            namespacesLoading={namespacesLoading}
-            onClusterChange={(id) => {
-              setClusterId(id);
-              setPage(1);
-            }}
-            onNamespaceChange={(ns) => {
-              setNamespace(ns);
-              setPage(1);
-            }}
-            onRefresh={() => void loadData()}
-            refreshing={loading}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <ClusterNamespaceSelector
+              clusters={clusters}
+              namespaces={namespaces}
+              selectedClusterId={selectedClusterId}
+              selectedNamespace={selectedNamespace}
+              namespacesLoading={namespacesLoading}
+              onClusterChange={(id) => {
+                setClusterId(id);
+                setPage(1);
+              }}
+              onNamespaceChange={(ns) => {
+                setNamespace(ns);
+                setPage(1);
+              }}
+              onRefresh={() => void loadData()}
+              refreshing={loading}
+            />
+            {canWrite && selectedClusterId && (
+              <Button size="sm" onClick={() => setApplyOpen(true)}>
+                <FileCode2 className="mr-1.5 h-4 w-4" />
+                {t('k8sResources.applyYaml.button')}
+              </Button>
+            )}
+          </div>
         )}
       </PageHeader>
 
@@ -250,21 +272,40 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
                           {formatDateTime(svc.created_at)}
                         </TableCell>
                         <TableCell className="pr-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8"
-                            aria-label={t('k8sResources.detail.serviceTitle', { name: svc.name })}
-                            onClick={() =>
-                              setInspectTarget({
-                                kind: 'service',
-                                name: svc.name,
-                                namespace: svc.namespace,
-                              })
-                            }
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              aria-label={t('k8sResources.detail.serviceTitle', { name: svc.name })}
+                              onClick={() =>
+                                setInspectTarget({
+                                  kind: 'service',
+                                  name: svc.name,
+                                  namespace: svc.namespace,
+                                })
+                              }
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            {canWrite && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-destructive hover:text-destructive"
+                                aria-label={t('k8sResources.actions.delete', { name: svc.name })}
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    kind: 'service',
+                                    name: svc.name,
+                                    namespace: svc.namespace,
+                                  })
+                                }
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))
@@ -336,21 +377,40 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
                           {formatDateTime(cm.created_at)}
                         </TableCell>
                         <TableCell className="pr-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8"
-                            aria-label={t('k8sResources.detail.configMapTitle', { name: cm.name })}
-                            onClick={() =>
-                              setInspectTarget({
-                                kind: 'configmap',
-                                name: cm.name,
-                                namespace: cm.namespace,
-                              })
-                            }
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              aria-label={t('k8sResources.detail.configMapTitle', { name: cm.name })}
+                              onClick={() =>
+                                setInspectTarget({
+                                  kind: 'configmap',
+                                  name: cm.name,
+                                  namespace: cm.namespace,
+                                })
+                              }
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            {canWrite && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-destructive hover:text-destructive"
+                                aria-label={t('k8sResources.actions.delete', { name: cm.name })}
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    kind: 'configmap',
+                                    name: cm.name,
+                                    namespace: cm.namespace,
+                                  })
+                                }
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))
@@ -426,21 +486,40 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
                           {formatDateTime(sec.created_at)}
                         </TableCell>
                         <TableCell className="pr-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8"
-                            aria-label={t('k8sResources.detail.secretTitle', { name: sec.name })}
-                            onClick={() =>
-                              setInspectTarget({
-                                kind: 'secret',
-                                name: sec.name,
-                                namespace: sec.namespace,
-                              })
-                            }
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              aria-label={t('k8sResources.detail.secretTitle', { name: sec.name })}
+                              onClick={() =>
+                                setInspectTarget({
+                                  kind: 'secret',
+                                  name: sec.name,
+                                  namespace: sec.namespace,
+                                })
+                              }
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            {canWrite && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-destructive hover:text-destructive"
+                                aria-label={t('k8sResources.actions.delete', { name: sec.name })}
+                                onClick={() =>
+                                  setDeleteTarget({
+                                    kind: 'secret',
+                                    name: sec.name,
+                                    namespace: sec.namespace,
+                                  })
+                                }
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))
@@ -486,7 +565,75 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
         onOpenChange={(open) => {
           if (!open) setInspectTarget(null);
         }}
+        onUpdated={() => void loadData()}
       />
+
+      <ApplyYamlDialog
+        open={applyOpen}
+        clusterId={selectedClusterId}
+        defaultNamespace={selectedNamespace}
+        onOpenChange={setApplyOpen}
+        onApplied={() => void loadData()}
+      />
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('k8sResources.deleteDialog.title')}</DialogTitle>
+            <DialogDescription>
+              {t('k8sResources.deleteDialog.description', { name: deleteTarget?.name ?? '' })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>
+              {t('common.actions.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget || !selectedClusterId) return;
+                setDeleting(true);
+                try {
+                  if (deleteTarget.kind === 'service') {
+                    await k8sResourcesApi.deleteService(
+                      selectedClusterId,
+                      deleteTarget.namespace,
+                      deleteTarget.name,
+                    );
+                  } else if (deleteTarget.kind === 'configmap') {
+                    await k8sResourcesApi.deleteConfigMap(
+                      selectedClusterId,
+                      deleteTarget.namespace,
+                      deleteTarget.name,
+                    );
+                  } else {
+                    await k8sResourcesApi.deleteSecret(
+                      selectedClusterId,
+                      deleteTarget.namespace,
+                      deleteTarget.name,
+                    );
+                  }
+                  toast.success(t('k8sResources.toast.deleted', { name: deleteTarget.name }));
+                  setDeleteTarget(null);
+                  void loadData();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+            >
+              {t('k8sResources.deleteDialog.confirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

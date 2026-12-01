@@ -367,3 +367,30 @@ type TerminalSize struct {
 	Cols uint16 `json:"cols"`
 	Rows uint16 `json:"rows"`
 }
+
+// ApplyYAMLInput 定义集群级多文档 YAML 创建/应用请求（支持 Dry-Run 预检）。
+type ApplyYAMLInput struct {
+	YAML             string `json:"yaml"`
+	DefaultNamespace string `json:"default_namespace,omitempty"`
+	DryRun           bool   `json:"dry_run"`
+}
+
+// ApplyYAMLItemResult 描述多文档 YAML 中单个资源的预检或应用结果。
+type ApplyYAMLItemResult struct {
+	APIVersion string `json:"api_version"`
+	Kind       string `json:"kind"`
+	Namespace  string `json:"namespace,omitempty"`
+	Name       string `json:"name"`
+	Action     string `json:"action"`
+}
+
+// ApplyYAMLResult 汇总多文档 YAML Apply/Dry-Run 响应。
+type ApplyYAMLResult struct {
+	DryRun bool                  `json:"dry_run"`
+	Items  []ApplyYAMLItemResult `json:"items"`
+}
+
+// ResourceDataInput 定义 ConfigMap / Secret 可视化键值对更新参数。
+type ResourceDataInput struct {
+	Data map[string]string `json:"data"`
+}

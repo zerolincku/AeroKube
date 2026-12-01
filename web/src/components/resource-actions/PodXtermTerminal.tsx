@@ -1,0 +1,302 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useTranslation } from 'react-i18next';
+import {
+  Maximize2,
+  Minimize2,
+  Plug,
+  Terminal as TerminalIcon,
+  Trash2,
+  Unplug,
+} from 'lucide-react';
+import { Terminal } from '@xterm/xterm';
+import { FitAddon } from '@xterm/addon-fit';
+import '@xterm/xterm/css/xterm.css';
+import { getAccessToken } from '@/auth/session';
+import type { PodContainerStatus } from '@/api/modules/k8sResources';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
+
+function buildExecWebSocketURL(
+  clusterId: string,
+  namespace: string,
+  podName: string,
+  container: string,
+): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '');
+  const prefix = apiBase.startsWith('http')
+    ? apiBase.replace(/^http/, 'ws')
+    : `${protocol}//${window.location.host}${apiBase}`;
+  const params = new URLSearchParams();
+  if (container) params.set('container', container);
+  const token = getAccessToken();
+  if (token) params.set('token', token);
+  return `${prefix}/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/exec?${params.toString()}`;
+}
+
+export function PodXtermTerminal({
+  clusterId,
+  namespace,
+  podName,
+  containers,
+  selectedContainer,
+  onSelectContainer,
+}: {
+  clusterId: string;
+  namespace: string;
+  podName: string;
+  containers: PodContainerStatus[];
+  selectedContainer: string;
+  onSelectContainer: (name: string) => void;
+}) {
+  const { t } = useTranslation();
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const termRef = useRef<Terminal | null>(null);
+  const fitRef = useRef<FitAddon | null>(null);
+  const wsRef = useRef<WebSocket | null>(null);
+  const [status, setStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [fullscreen, setFullscreen] = useState(false);
+
+  const sendResize = useCallback(() => {
+    const fit = fitRef.current;
+    const term = termRef.current;
+    if (!fit || !term) return;
+    try {
+      fit.fit();
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'resize',
+            cols: term.cols,
+            rows: term.rows,
+          }),
+        );
+      }
+    } catch {
+      // ignore layout race
+    }
+  }, []);
+
+  const disconnect = useCallback(() => {
+    if (wsRef.current) {
+      wsRef.current.close();
+      wsRef.current = null;
+    }
+    setStatus('disconnected');
+  }, []);
+
+  // 初始化 xterm.js，切换全屏时把同一个终端 DOM 重新挂载到新容器中（不中断 WebSocket 会话！）
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+
+    let term = termRef.current;
+    let fit = fitRef.current;
+    if (!term || !fit) {
+      term = new Terminal({
+        cursorBlink: true,
+        convertEol: true,
+        fontSize: 13.5,
+        lineHeight: 1.3,
+        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        theme: {
+          background: '#0b0d12',
+          foreground: '#e4e4e7',
+          cursor: '#34d399',
+          selectionBackground: '#3f3f46',
+        },
+      });
+      fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(el);
+      termRef.current = term;
+      fitRef.current = fit;
+
+      term.writeln(`\x1b[90m${t('pods.terminal.placeholder')}\x1b[0m`);
+      term.onData((data) => {
+        if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+          wsRef.current.send(JSON.stringify({ type: 'input', data }));
+        }
+      });
+    } else if (term.element && term.element.parentElement !== el) {
+      el.appendChild(term.element);
+    }
+
+    const id = window.setTimeout(() => sendResize(), 40);
+    const observer =
+      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => sendResize()) : null;
+    observer?.observe(el);
+
+    return () => {
+      window.clearTimeout(id);
+      observer?.disconnect();
+    };
+  }, [fullscreen, sendResize, t]);
+
+  useEffect(() => {
+    return () => {
+      disconnect();
+      termRef.current?.dispose();
+      termRef.current = null;
+      fitRef.current = null;
+    };
+  }, [disconnect]);
+
+  const connect = useCallback(() => {
+    if (!clusterId || !namespace || !podName) return;
+    disconnect();
+    setStatus('connecting');
+    const url = buildExecWebSocketURL(clusterId, namespace, podName, selectedContainer);
+    const ws = new WebSocket(url);
+    wsRef.current = ws;
+
+    ws.onopen = () => {
+      setStatus('connected');
+      const target = `${podName}${selectedContainer ? ` (${selectedContainer})` : ''}`;
+      termRef.current?.writeln(`\r\n\x1b[32m${t('pods.terminal.connectedMsg', { target })}\x1b[0m`);
+      termRef.current?.focus();
+      sendResize();
+    };
+
+    ws.onmessage = (event) => {
+      try {
+        const msg = JSON.parse(String(event.data)) as { type?: string; data?: string };
+        if (msg.type === 'output' && msg.data) {
+          termRef.current?.write(msg.data);
+        } else if (msg.type === 'error' && msg.data) {
+          termRef.current?.writeln(`\r\n\x1b[31m[error] ${msg.data}\x1b[0m`);
+        } else if (msg.type === 'exit') {
+          termRef.current?.writeln(`\r\n\x1b[33m${t('pods.terminal.closedMsg')}\x1b[0m`);
+          setStatus('disconnected');
+        }
+      } catch {
+        termRef.current?.write(String(event.data));
+      }
+    };
+
+    ws.onerror = () => {
+      termRef.current?.writeln(`\r\n\x1b[31m${t('pods.terminal.errorMsg')}\x1b[0m`);
+      setStatus('disconnected');
+    };
+
+    ws.onclose = () => {
+      if (wsRef.current === ws) {
+        wsRef.current = null;
+      }
+      setStatus('disconnected');
+    };
+  }, [clusterId, namespace, podName, selectedContainer, disconnect, sendResize, t]);
+
+  const statusDotClass =
+    status === 'connected'
+      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
+      : status === 'connecting'
+      ? 'bg-amber-400 animate-pulse'
+      : 'bg-zinc-500';
+
+  const terminalWindow = (
+    <div
+      className={
+        fullscreen
+          ? 'fixed inset-0 z-[100] flex h-screen w-screen flex-col bg-[#0b0d12] text-zinc-100'
+          : 'flex h-[520px] flex-col overflow-hidden rounded-lg border border-zinc-800 bg-[#0b0d12] text-zinc-100'
+      }
+    >
+      {/* 极简 44px 深色一体化顶栏 */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2.5 border-b border-zinc-800 bg-[#141720] px-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <span className={`h-2.5 w-2.5 shrink-0 rounded-full ${statusDotClass}`} />
+          <TerminalIcon className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          <span className="hidden max-w-[180px] truncate font-mono text-xs font-medium text-zinc-200 sm:inline">
+            {podName}
+          </span>
+          <div className="w-36">
+            <Select
+              value={selectedContainer}
+              onValueChange={(v) => {
+                onSelectContainer(v);
+                if (status === 'connected') disconnect();
+              }}
+            >
+              <SelectTrigger
+                aria-label={t('pods.logs.container')}
+                className="h-7 border-zinc-700 bg-zinc-900 text-xs text-zinc-100"
+              >
+                <SelectValue placeholder={t('pods.logs.container')} />
+              </SelectTrigger>
+              <SelectContent>
+                {containers.map((c) => (
+                  <SelectItem key={`${c.init ? 'init-' : ''}${c.name}`} value={c.name}>
+                    {c.name}
+                    {c.init ? ` (${t('pods.detail.initTag')})` : ''}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+          <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+            {t(`pods.terminal.status.${status}`)}
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1">
+          {status === 'connected' ? (
+            <button
+              type="button"
+              onClick={disconnect}
+              className="inline-flex h-7 items-center gap-1.5 rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
+            >
+              <Unplug className="h-3.5 w-3.5" />
+              <span>{t('pods.terminal.disconnect')}</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={status === 'connecting'}
+              onClick={connect}
+              className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+            >
+              <Plug className="h-3.5 w-3.5" />
+              <span>{t('pods.terminal.connect')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            title={t('pods.terminal.clear')}
+            aria-label={t('pods.terminal.clear')}
+            onClick={() => termRef.current?.clear()}
+            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white"
+          >
+            <Trash2 className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title={fullscreen ? t('pods.terminal.exitFullscreen') : t('pods.terminal.fullscreen')}
+            aria-label={
+              fullscreen ? t('pods.terminal.exitFullscreen') : t('pods.terminal.fullscreen')
+            }
+            onClick={() => setFullscreen((v) => !v)}
+            className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white"
+          >
+            {fullscreen ? (
+              <Minimize2 className="h-3.5 w-3.5" />
+            ) : (
+              <Maximize2 className="h-3.5 w-3.5" />
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* 100% 占满剩余空间的纯终端画布 */}
+      <div ref={containerRef} className="min-h-0 flex-1 w-full bg-[#0b0d12] p-2.5" />
+    </div>
+  );
+
+  return fullscreen ? createPortal(terminalWindow, document.body) : terminalWindow;
+}

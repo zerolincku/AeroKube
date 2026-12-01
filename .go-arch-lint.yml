@@ -27,6 +27,7 @@ components:
   repository: { in: internal/repository }
   response: { in: internal/response }
   service: { in: internal/service }
+  sshclient: { in: pkg/sshclient }
   sqlcgen: { in: internal/sqlcgen }
   webui: { in: internal/webui }
   server: { in: cmd/server }
@@ -89,6 +90,9 @@ deps:
       - repository
       - response
       - sqlcgen
+      - sshclient
+  sshclient:
+    anyVendorDeps: true
   sqlcgen:
     anyVendorDeps: true
   webui:

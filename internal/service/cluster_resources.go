@@ -716,6 +716,12 @@ func mapResourceErr(err error) error {
 	if errors.Is(err, kubeclient.ErrInvalidYAMLPayload) {
 		return response.BadRequest("YAML 格式不合法、包含未知字段或与当前资源类型/名称/命名空间不匹配", err)
 	}
+	if errors.Is(err, kubeclient.ErrDrainBlocked) {
+		return response.BadRequest(err.Error(), err)
+	}
+	if errors.Is(err, kubeclient.ErrInvalidNodeTaint) {
+		return response.BadRequest("节点污点配置不合法（Key 不能为空，Effect 须为 NoSchedule/PreferNoSchedule/NoExecute）", err)
+	}
 	return mapK8sAPIErr(err)
 }
 

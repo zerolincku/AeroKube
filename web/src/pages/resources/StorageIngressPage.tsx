@@ -5,12 +5,17 @@ import {
   Check,
   Copy,
   Eye,
+  FileCode2,
   Globe,
   HardDriveDownload,
   Layers3,
   Lock,
+  Pencil,
   RefreshCw,
+  Save,
   Search,
+  Trash2,
+  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -22,9 +27,12 @@ import {
   type StorageClassDetail,
   type StorageClassItem,
 } from '@/api/modules/k8sResources';
+import { can } from '@/api/modules/rbac';
+import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
+import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import {
   ClusterNamespaceSelector,
   NoActiveClusterCard,
@@ -53,6 +61,14 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
+import {
   Table,
   TableBody,
   TableCell,
@@ -73,15 +89,22 @@ function ExtendedResourceDetailSheet({
   open,
   clusterId,
   target,
+  canWrite,
   onOpenChange,
+  onUpdated,
 }: {
   open: boolean;
   clusterId: string;
   target: InspectTarget | null;
+  canWrite: boolean;
   onOpenChange: (open: boolean) => void;
+  onUpdated?: () => void;
 }) {
   const { t } = useTranslation();
   const [yamlText, setYamlText] = useState('');
+  const [yamlDraft, setYamlDraft] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [applying, setApplying] = useState(false);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -91,6 +114,7 @@ function ExtendedResourceDetailSheet({
     queueMicrotask(() => {
       if (!active) return;
       setLoading(true);
+      setEditing(false);
       const req: Promise<IngressDetail | PVCDetail | StorageClassDetail> =
         target.kind === 'ingresses'
           ? k8sResourcesApi.getIngress(clusterId, target.namespace ?? '', target.name)
@@ -99,10 +123,16 @@ function ExtendedResourceDetailSheet({
           : k8sResourcesApi.getStorageClass(clusterId, target.name);
       req
         .then((res) => {
-          if (active) setYamlText(res.yaml);
+          if (active) {
+            setYamlText(res.yaml);
+            setYamlDraft(res.yaml);
+          }
         })
         .catch(() => {
-          if (active) setYamlText('');
+          if (active) {
+            setYamlText('');
+            setYamlDraft('');
+          }
         })
         .finally(() => {
           if (active) setLoading(false);
@@ -126,24 +156,111 @@ function ExtendedResourceDetailSheet({
           <div className="py-12 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>
         ) : (
           <div className="mt-4 space-y-3">
-            <div className="flex justify-end">
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={async () => {
-                  await navigator.clipboard.writeText(yamlText);
-                  setCopied(true);
-                  toast.success(t('namespaces.detail.copied'));
-                  window.setTimeout(() => setCopied(false), 1500);
-                }}
-              >
-                {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
-                {t('namespaces.detail.copyYaml')}
-              </Button>
+            <div className="flex flex-wrap justify-end gap-2">
+              {!editing ? (
+                <>
+                  {canWrite && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={!yamlText}
+                      onClick={() => {
+                        setYamlDraft(yamlText);
+                        setEditing(true);
+                      }}
+                    >
+                      <Pencil className="mr-1.5 h-3.5 w-3.5" />
+                      {t('workloads.detail.editYaml')}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(yamlText);
+                      setCopied(true);
+                      toast.success(t('namespaces.detail.copied'));
+                      window.setTimeout(() => setCopied(false), 1500);
+                    }}
+                  >
+                    {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
+                    {t('namespaces.detail.copyYaml')}
+                  </Button>
+                </>
+              ) : (
+                <>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={applying}
+                    onClick={() => {
+                      setEditing(false);
+                      setYamlDraft(yamlText);
+                    }}
+                  >
+                    <X className="mr-1.5 h-3.5 w-3.5" />
+                    {t('workloads.detail.cancelEdit')}
+                  </Button>
+                  <Button
+                    size="sm"
+                    disabled={applying || yamlDraft === yamlText}
+                    onClick={async () => {
+                      if (!target) return;
+                      setApplying(true);
+                      try {
+                        let updated: IngressDetail | PVCDetail | StorageClassDetail;
+                        if (target.kind === 'ingresses') {
+                          updated = await k8sResourcesApi.applyIngressYAML(
+                            clusterId,
+                            target.namespace ?? '',
+                            target.name,
+                            yamlDraft,
+                          );
+                        } else if (target.kind === 'pvcs') {
+                          updated = await k8sResourcesApi.applyPVCYAML(
+                            clusterId,
+                            target.namespace ?? '',
+                            target.name,
+                            yamlDraft,
+                          );
+                        } else {
+                          updated = await k8sResourcesApi.applyStorageClassYAML(
+                            clusterId,
+                            target.name,
+                            yamlDraft,
+                          );
+                        }
+                        setYamlText(updated.yaml);
+                        setYamlDraft(updated.yaml);
+                        setEditing(false);
+                        toast.success(t('workloads.detail.yamlApplied', { name: target.name }));
+                        onUpdated?.();
+                      } catch (err) {
+                        toast.error(err instanceof Error ? err.message : t('common.error'));
+                      } finally {
+                        setApplying(false);
+                      }
+                    }}
+                  >
+                    <Save className="mr-1.5 h-3.5 w-3.5" />
+                    {t('workloads.detail.applyYaml')}
+                  </Button>
+                </>
+              )}
             </div>
-            <pre className="max-h-[70vh] overflow-auto rounded-lg border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
-              {yamlText}
-            </pre>
+            {editing ? (
+              <textarea
+                aria-label="YAML"
+                value={yamlDraft}
+                onChange={(e) => setYamlDraft(e.target.value)}
+                spellCheck={false}
+                className="h-[68vh] w-full resize-y rounded-lg border bg-background p-4 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-ring"
+              />
+            ) : (
+              <pre className="max-h-[70vh] overflow-auto rounded-lg border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
+                {yamlText}
+              </pre>
+            )}
           </div>
         )}
       </SheetContent>
@@ -154,6 +271,8 @@ function ExtendedResourceDetailSheet({
 function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  const identity = useStore((s) => s.identity);
+  const canWrite = can(identity, 'workloads.write');
   const {
     clusters,
     clustersLoaded,
@@ -170,6 +289,9 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
   const [page, setPage] = useState(1);
   const pageSize = 20;
   const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
+  const [applyOpen, setApplyOpen] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<InspectTarget | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   const isClusterScoped = resourceType === 'storageclasses';
 
@@ -220,47 +342,56 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         title={t(`k8sResources.pages.${resourceType}.title`)}
         description={t(`k8sResources.pages.${resourceType}.subtitle`)}
       >
-        {clusters.length > 0 &&
-          (isClusterScoped ? (
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="w-52">
-                <Select value={selectedClusterId} onValueChange={(id) => { setClusterId(id); setPage(1); }}>
-                  <SelectTrigger aria-label={t('namespaces.selectCluster')}>
-                    <SelectValue placeholder={t('namespaces.selectCluster')} />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {clusters.map((c) => (
-                      <SelectItem key={c.id} value={c.id}>
-                        {c.name} ({c.code})
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
-              <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={loading}>
-                <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
-                {t('common.refresh')}
+        {clusters.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            {isClusterScoped ? (
+              <>
+                <div className="w-52">
+                  <Select value={selectedClusterId} onValueChange={(id) => { setClusterId(id); setPage(1); }}>
+                    <SelectTrigger aria-label={t('namespaces.selectCluster')}>
+                      <SelectValue placeholder={t('namespaces.selectCluster')} />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {clusters.map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name} ({c.code})
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={loading}>
+                  <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                  {t('common.refresh')}
+                </Button>
+              </>
+            ) : (
+              <ClusterNamespaceSelector
+                clusters={clusters}
+                namespaces={namespaces}
+                selectedClusterId={selectedClusterId}
+                selectedNamespace={selectedNamespace}
+                namespacesLoading={namespacesLoading}
+                onClusterChange={(id) => {
+                  setClusterId(id);
+                  setPage(1);
+                }}
+                onNamespaceChange={(ns) => {
+                  setNamespace(ns);
+                  setPage(1);
+                }}
+                onRefresh={() => void refetch()}
+                refreshing={loading}
+              />
+            )}
+            {canWrite && selectedClusterId && (
+              <Button size="sm" onClick={() => setApplyOpen(true)}>
+                <FileCode2 className="mr-1.5 h-4 w-4" />
+                {t('k8sResources.applyYaml.button')}
               </Button>
-            </div>
-          ) : (
-            <ClusterNamespaceSelector
-              clusters={clusters}
-              namespaces={namespaces}
-              selectedClusterId={selectedClusterId}
-              selectedNamespace={selectedNamespace}
-              namespacesLoading={namespacesLoading}
-              onClusterChange={(id) => {
-                setClusterId(id);
-                setPage(1);
-              }}
-              onNamespaceChange={(ns) => {
-                setNamespace(ns);
-                setPage(1);
-              }}
-              onRefresh={() => void refetch()}
-              refreshing={loading}
-            />
-          ))}
+            )}
+          </div>
+        )}
       </PageHeader>
 
       <ErrorNotice error={error} retry={() => void refetch()} />
@@ -397,15 +528,28 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                           {formatDateTime(ing.created_at)}
                         </TableCell>
                         <TableCell className="pr-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8"
-                            aria-label={ing.name}
-                            onClick={() => setInspectTarget({ kind: 'ingresses', name: ing.name, namespace: ing.namespace })}
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              aria-label={ing.name}
+                              onClick={() => setInspectTarget({ kind: 'ingresses', name: ing.name, namespace: ing.namespace })}
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            {canWrite && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-destructive hover:text-destructive"
+                                aria-label={t('k8sResources.actions.delete', { name: ing.name })}
+                                onClick={() => setDeleteTarget({ kind: 'ingresses', name: ing.name, namespace: ing.namespace })}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))
@@ -490,15 +634,28 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                           {formatDateTime(pvc.created_at)}
                         </TableCell>
                         <TableCell className="pr-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8"
-                            aria-label={pvc.name}
-                            onClick={() => setInspectTarget({ kind: 'pvcs', name: pvc.name, namespace: pvc.namespace })}
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              aria-label={pvc.name}
+                              onClick={() => setInspectTarget({ kind: 'pvcs', name: pvc.name, namespace: pvc.namespace })}
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            {canWrite && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-destructive hover:text-destructive"
+                                aria-label={t('k8sResources.actions.delete', { name: pvc.name })}
+                                onClick={() => setDeleteTarget({ kind: 'pvcs', name: pvc.name, namespace: pvc.namespace })}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))
@@ -561,15 +718,28 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                           {formatDateTime(sc.created_at)}
                         </TableCell>
                         <TableCell className="pr-4 text-right">
-                          <Button
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8"
-                            aria-label={sc.name}
-                            onClick={() => setInspectTarget({ kind: 'storageclasses', name: sc.name })}
-                          >
-                            <Eye className="h-4 w-4" />
-                          </Button>
+                          <div className="inline-flex items-center justify-end gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="h-8 w-8"
+                              aria-label={sc.name}
+                              onClick={() => setInspectTarget({ kind: 'storageclasses', name: sc.name })}
+                            >
+                              <Eye className="h-4 w-4" />
+                            </Button>
+                            {canWrite && (
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                className="h-8 w-8 text-destructive hover:text-destructive"
+                                aria-label={t('k8sResources.actions.delete', { name: sc.name })}
+                                onClick={() => setDeleteTarget({ kind: 'storageclasses', name: sc.name })}
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </Button>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))
@@ -601,10 +771,75 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         open={Boolean(inspectTarget)}
         clusterId={selectedClusterId}
         target={inspectTarget}
+        canWrite={canWrite}
         onOpenChange={(open) => {
           if (!open) setInspectTarget(null);
         }}
+        onUpdated={() => void refetch()}
       />
+
+      <ApplyYamlDialog
+        open={applyOpen}
+        clusterId={selectedClusterId}
+        defaultNamespace={selectedNamespace}
+        onOpenChange={setApplyOpen}
+        onApplied={() => void refetch()}
+      />
+
+      <Dialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(open) => {
+          if (!open && !deleting) setDeleteTarget(null);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('k8sResources.deleteDialog.title')}</DialogTitle>
+            <DialogDescription>
+              {t('k8sResources.deleteDialog.description', { name: deleteTarget?.name ?? '' })}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter>
+            <Button variant="outline" disabled={deleting} onClick={() => setDeleteTarget(null)}>
+              {t('common.actions.cancel')}
+            </Button>
+            <Button
+              variant="destructive"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget || !selectedClusterId) return;
+                setDeleting(true);
+                try {
+                  if (deleteTarget.kind === 'ingresses') {
+                    await k8sResourcesApi.deleteIngress(
+                      selectedClusterId,
+                      deleteTarget.namespace ?? '',
+                      deleteTarget.name,
+                    );
+                  } else if (deleteTarget.kind === 'pvcs') {
+                    await k8sResourcesApi.deletePVC(
+                      selectedClusterId,
+                      deleteTarget.namespace ?? '',
+                      deleteTarget.name,
+                    );
+                  } else {
+                    await k8sResourcesApi.deleteStorageClass(selectedClusterId, deleteTarget.name);
+                  }
+                  toast.success(t('k8sResources.toast.deleted', { name: deleteTarget.name }));
+                  setDeleteTarget(null);
+                  void refetch();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                } finally {
+                  setDeleting(false);
+                }
+              }}
+            >
+              {t('k8sResources.deleteDialog.confirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

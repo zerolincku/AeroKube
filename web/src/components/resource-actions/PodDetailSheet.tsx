@@ -4,12 +4,9 @@ import {
   Check,
   Copy,
   Download,
-  Plug,
   RefreshCw,
   SquareTerminal,
   Terminal,
-  Trash2,
-  Unplug,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -19,12 +16,10 @@ import {
   type PodLogsResult,
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
-import { getAccessToken } from '@/auth/session';
 import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { StatusBadge } from '@/components/ui/status-badge';
@@ -43,34 +38,10 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { PodXtermTerminal } from './PodXtermTerminal';
+import { PodWebTerminalModal } from './PodWebTerminalModal';
 
 export type PodDetailTab = 'info' | 'logs' | 'terminal' | 'events' | 'yaml';
-
-// 清理终端控制序列，保证纯文本控制台输出整洁可读。
-// eslint-disable-next-line no-control-regex
-const ANSI_ESCAPE_RE = /\u001b(?:\[[0-9;?]*[ -/]*[@-~]|\][^\u0007]*(?:\u0007|\u001b\\))/g;
-
-function stripAnsi(input: string): string {
-  return input.replace(ANSI_ESCAPE_RE, '').replace(/\r/g, '');
-}
-
-function buildExecWebSocketURL(
-  clusterId: string,
-  namespace: string,
-  podName: string,
-  container: string,
-): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '');
-  const prefix = apiBase.startsWith('http')
-    ? apiBase.replace(/^http/, 'ws')
-    : `${protocol}//${window.location.host}${apiBase}`;
-  const params = new URLSearchParams();
-  if (container) params.set('container', container);
-  const token = getAccessToken();
-  if (token) params.set('token', token);
-  return `${prefix}/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/exec?${params.toString()}`;
-}
 
 export function PodDetailSheet({
   open,
@@ -133,16 +104,8 @@ function PodDetailBody({
   const [logsLoading, setLogsLoading] = useState(false);
   const [copiedLogs, setCopiedLogs] = useState(false);
   const [copiedYaml, setCopiedYaml] = useState(false);
+  const [modalTerminalContainer, setModalTerminalContainer] = useState<string | null>(null);
   const logsPreRef = useRef<HTMLPreElement | null>(null);
-
-  // Pod Web Terminal 状态
-  const wsRef = useRef<WebSocket | null>(null);
-  const termPreRef = useRef<HTMLPreElement | null>(null);
-  const [termStatus, setTermStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
-  const [termOutput, setTermOutput] = useState('');
-  const [termInput, setTermInput] = useState('');
-  const [termHistory, setTermHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
 
   useEffect(() => {
     let active = true;
@@ -228,77 +191,6 @@ function PodDetailBody({
       logsPreRef.current.scrollTop = logsPreRef.current.scrollHeight;
     }
   }, [logs?.content, followLogs]);
-
-  const disconnectTerminal = useCallback(() => {
-    if (wsRef.current) {
-      wsRef.current.close();
-      wsRef.current = null;
-    }
-    setTermStatus('disconnected');
-  }, []);
-
-  const connectTerminal = useCallback(() => {
-    if (!clusterId || !namespace || !podName) return;
-    disconnectTerminal();
-    setTermStatus('connecting');
-    const url = buildExecWebSocketURL(clusterId, namespace, podName, selectedContainer);
-    const ws = new WebSocket(url);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      setTermStatus('connected');
-      const target = `${podName}${selectedContainer ? ` (${selectedContainer})` : ''}`;
-      const line = t('pods.terminal.connectedMsg', { target });
-      setTermOutput((prev) => (prev ? `${prev}\n${line}\n` : `${line}\n`));
-      ws.send(JSON.stringify({ type: 'resize', cols: 120, rows: 32 }));
-    };
-
-    ws.onmessage = (event) => {
-      try {
-        const msg = JSON.parse(String(event.data)) as { type?: string; data?: string };
-        if (msg.type === 'output' && msg.data) {
-          setTermOutput((prev) => (prev + stripAnsi(msg.data ?? '')).slice(-60000));
-        } else if (msg.type === 'error' && msg.data) {
-          setTermOutput((prev) => `${prev}\n[error] ${msg.data}\n`);
-        } else if (msg.type === 'exit') {
-          setTermOutput((prev) => `${prev}\n${t('pods.terminal.closedMsg')}\n`);
-          setTermStatus('disconnected');
-        }
-      } catch {
-        setTermOutput((prev) => (prev + stripAnsi(String(event.data))).slice(-60000));
-      }
-    };
-
-    ws.onerror = () => {
-      setTermOutput((prev) => `${prev}\n${t('pods.terminal.errorMsg')}\n`);
-      setTermStatus('disconnected');
-    };
-
-    ws.onclose = () => {
-      if (wsRef.current === ws) {
-        wsRef.current = null;
-      }
-      setTermStatus('disconnected');
-    };
-  }, [clusterId, namespace, podName, selectedContainer, disconnectTerminal, t]);
-
-  useEffect(() => {
-    return () => {
-      disconnectTerminal();
-    };
-  }, [disconnectTerminal]);
-
-  useEffect(() => {
-    if (termPreRef.current) {
-      termPreRef.current.scrollTop = termPreRef.current.scrollHeight;
-    }
-  }, [termOutput]);
-
-  const sendTerminalData = (data: string) => {
-    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({ type: 'input', data }));
-    }
-  };
 
   const handleDownloadLogs = () => {
     if (!logs?.content) return;
@@ -416,17 +308,29 @@ function PodDetailBody({
                         <p className="text-[11px] text-destructive">{c.message}</p>
                       )}
                     </div>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setSelectedContainer(c.name);
-                        setTab('logs');
-                      }}
-                    >
-                      <Terminal className="mr-1.5 h-3.5 w-3.5" />
-                      {t('pods.actions.logs')}
-                    </Button>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          setSelectedContainer(c.name);
+                          setTab('logs');
+                        }}
+                      >
+                        <Terminal className="mr-1.5 h-3.5 w-3.5" />
+                        {t('pods.actions.logs')}
+                      </Button>
+                      {canWrite && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => setModalTerminalContainer(c.name)}
+                        >
+                          <SquareTerminal className="mr-1.5 h-3.5 w-3.5" />
+                          {t('pods.detail.tabTerminal')}
+                        </Button>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -554,129 +458,15 @@ function PodDetailBody({
           </TabsContent>
 
           {canWrite && (
-            <TabsContent value="terminal" className="space-y-3">
-              <div className="flex flex-wrap items-center gap-2.5 rounded-lg border bg-muted/20 p-3">
-                <div className="w-44">
-                  <Select
-                    value={selectedContainer}
-                    onValueChange={(v) => {
-                      setSelectedContainer(v);
-                      if (termStatus === 'connected') disconnectTerminal();
-                    }}
-                  >
-                    <SelectTrigger aria-label={t('pods.logs.container')} className="h-8 text-xs">
-                      <SelectValue placeholder={t('pods.logs.container')} />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {detail.containers.map((c) => (
-                        <SelectItem key={`${c.init ? 'init-' : ''}${c.name}`} value={c.name}>
-                          {c.name}
-                          {c.init ? ` (${t('pods.detail.initTag')})` : ''}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <StatusBadge
-                  status={termStatus === 'connected' ? 'running' : termStatus === 'connecting' ? 'pending' : 'unknown'}
-                  dot
-                  label={t(`pods.terminal.status.${termStatus}`)}
-                />
-
-                <div className="ml-auto flex items-center gap-2">
-                  {termStatus === 'connected' ? (
-                    <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() => sendTerminalData('\x03')}
-                      >
-                        Ctrl+C
-                      </Button>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={disconnectTerminal}
-                      >
-                        <Unplug className="mr-1.5 h-3.5 w-3.5" />
-                        {t('pods.terminal.disconnect')}
-                      </Button>
-                    </>
-                  ) : (
-                    <Button
-                      size="sm"
-                      disabled={termStatus === 'connecting'}
-                      onClick={connectTerminal}
-                    >
-                      <Plug className="mr-1.5 h-3.5 w-3.5" />
-                      {t('pods.terminal.connect')}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => setTermOutput('')}
-                  >
-                    <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                    {t('pods.terminal.clear')}
-                  </Button>
-                </div>
-              </div>
-
-              <pre
-                ref={termPreRef}
-                className="h-[380px] overflow-auto overscroll-contain rounded-lg border bg-zinc-950 p-3.5 font-mono text-xs leading-relaxed text-emerald-100 whitespace-pre-wrap break-all"
-              >
-                {termOutput || t('pods.terminal.placeholder')}
-              </pre>
-
-              <form
-                className="flex items-center gap-2"
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  if (termStatus !== 'connected') return;
-                  const cmd = termInput;
-                  sendTerminalData(`${cmd}\n`);
-                  if (cmd.trim()) {
-                    setTermHistory((prev) => [cmd, ...prev.slice(0, 49)]);
-                  }
-                  setHistoryIndex(-1);
-                  setTermInput('');
-                }}
-              >
-                <div className="relative flex-1">
-                  <SquareTerminal className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-                  <Input
-                    value={termInput}
-                    disabled={termStatus !== 'connected'}
-                    onChange={(e) => setTermInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowUp' && termHistory.length > 0) {
-                        e.preventDefault();
-                        const nextIdx = Math.min(historyIndex + 1, termHistory.length - 1);
-                        setHistoryIndex(nextIdx);
-                        setTermInput(termHistory[nextIdx] ?? '');
-                      } else if (e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        if (historyIndex <= 0) {
-                          setHistoryIndex(-1);
-                          setTermInput('');
-                        } else {
-                          const nextIdx = historyIndex - 1;
-                          setHistoryIndex(nextIdx);
-                          setTermInput(termHistory[nextIdx] ?? '');
-                        }
-                      }
-                    }}
-                    placeholder={t('pods.terminal.inputPlaceholder')}
-                    className="pl-9 font-mono text-xs"
-                  />
-                </div>
-                <Button type="submit" size="sm" disabled={termStatus !== 'connected'}>
-                  {t('pods.terminal.send')}
-                </Button>
-              </form>
+            <TabsContent value="terminal">
+              <PodXtermTerminal
+                clusterId={clusterId}
+                namespace={namespace}
+                podName={podName}
+                containers={detail.containers}
+                selectedContainer={selectedContainer}
+                onSelectContainer={setSelectedContainer}
+              />
             </TabsContent>
           )}
 
@@ -706,6 +496,18 @@ function PodDetailBody({
           </TabsContent>
         </Tabs>
       )}
+
+      <PodWebTerminalModal
+        open={modalTerminalContainer !== null}
+        clusterId={clusterId}
+        namespace={namespace}
+        podName={podName}
+        initialContainer={modalTerminalContainer ?? undefined}
+        initialContainers={detail?.containers}
+        onOpenChange={(open) => {
+          if (!open) setModalTerminalContainer(null);
+        }}
+      />
     </>
   );
 }

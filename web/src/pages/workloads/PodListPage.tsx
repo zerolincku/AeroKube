@@ -32,6 +32,7 @@ import {
   PodDetailSheet,
   type PodDetailTab,
 } from '@/components/resource-actions/PodDetailSheet';
+import { PodWebTerminalModal } from '@/components/resource-actions/PodWebTerminalModal';
 import { Badge } from '@/components/ui/badge';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
@@ -103,6 +104,7 @@ export default function PodListPage() {
     namespace: string;
     tab: PodDetailTab;
   } | null>(null);
+  const [terminalPod, setTerminalPod] = useState<PodItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
     name: string;
     namespace: string;
@@ -423,15 +425,7 @@ export default function PodListPage() {
                                     {t('pods.actions.logs')}
                                   </DropdownMenuItem>
                                   {canWrite && (
-                                    <DropdownMenuItem
-                                      onClick={() =>
-                                        setInspectPod({
-                                          name: pod.name,
-                                          namespace: pod.namespace,
-                                          tab: 'terminal',
-                                        })
-                                      }
-                                    >
+                                    <DropdownMenuItem onClick={() => setTerminalPod(pod)}>
                                       <SquareTerminal className="mr-2 h-4 w-4" />
                                       {t('pods.actions.terminal')}
                                     </DropdownMenuItem>
@@ -590,6 +584,17 @@ export default function PodListPage() {
         initialTab={inspectPod?.tab ?? 'info'}
         onOpenChange={(open) => {
           if (!open) setInspectPod(null);
+        }}
+      />
+
+      <PodWebTerminalModal
+        open={Boolean(terminalPod)}
+        clusterId={selectedClusterId}
+        namespace={terminalPod?.namespace ?? ''}
+        podName={terminalPod?.name ?? ''}
+        initialContainers={terminalPod?.containers}
+        onOpenChange={(open) => {
+          if (!open) setTerminalPod(null);
         }}
       />
 

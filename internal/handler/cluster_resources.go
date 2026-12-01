@@ -49,6 +49,21 @@ type wsExecInbound struct {
 	Rows uint16 `json:"rows"`
 }
 
+type wsSSHAuthFrame struct {
+	Type           string `json:"type"`
+	Host           string `json:"host"`
+	Port           int    `json:"port"`
+	Username       string `json:"username"`
+	AuthType       string `json:"auth_type"`
+	Password       string `json:"password"`
+	PrivateKey     string `json:"private_key"`
+	Passphrase     string `json:"passphrase"`
+	Remember       bool   `json:"remember"`
+	UseSavedSecret bool   `json:"use_saved_secret"`
+	Cols           uint16 `json:"cols"`
+	Rows           uint16 `json:"rows"`
+}
+
 type wsExecOutbound struct {
 	Type string `json:"type"`
 	Data string `json:"data"`
@@ -190,6 +205,33 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
+	clusters.DELETE("/:clusterId/namespaces/:name/workloads/:kind/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		kind := strings.TrimSpace(ctx.Param("kind"))
+		if err := h.service.DeleteWorkload(ctx.Request.Context(), clusterID, ns, kind, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
+	})
+
+	// 集群级统一多文档 YAML 创建/应用（支持 Dry-Run 预检）
+	clusters.POST("/:clusterId/apply-yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		var input model.ApplyYAMLInput
+		if !bindClusterJSON(ctx, &input, 1<<20) {
+			return
+		}
+		res, err := h.service.ApplyClusterYAML(ctx.Request.Context(), clusterID, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
 	// Pod 实例、容器日志与事件流
 	clusters.GET("/:clusterId/namespaces/:name/pods", perm("workloads.read"), func(ctx *gin.Context) {
 		clusterID, ns, ok := parseClusterAndNamespace(ctx)
@@ -238,6 +280,162 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		}
 		res, err := h.service.GetPodLogs(ctx.Request.Context(), clusterID, ns, podName, query)
 		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	// 节点 SSH 记忆配置查询与清除（仅返回非敏感元信息，绝不回显密码或私钥）
+	clusters.GET("/:clusterId/nodes/:nodeName/ssh/profile", perm("clusters.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
+		if nodeName == "" {
+			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
+			return
+		}
+		res, err := h.service.GetNodeSSHProfile(ctx.Request.Context(), clusterID, nodeName)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/nodes/:nodeName/ssh/profile", perm("clusters.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
+		if nodeName == "" {
+			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
+			return
+		}
+		if err := h.service.DeleteNodeSSHProfile(ctx.Request.Context(), clusterID, nodeName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
+	})
+
+	// 节点直连 WebSSH 终端（支持自定义主机 IP 与加密凭证记忆，凭证通过首帧传递不走 URL）
+	clusters.GET("/:clusterId/nodes/:nodeName/ssh", perm("clusters.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
+		if nodeName == "" {
+			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
+			return
+		}
+
+		conn, err := podExecUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+
+		var writeMu sync.Mutex
+		sendFrame := func(kind, data string) {
+			writeMu.Lock()
+			defer writeMu.Unlock()
+			_ = conn.WriteJSON(wsExecOutbound{Type: kind, Data: data})
+		}
+
+		// 首帧必须在 15s 内发送 SSH 认证信息
+		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
+		_, firstRaw, readErr := conn.ReadMessage()
+		if readErr != nil {
+			sendFrame("error", "等待 SSH 认证参数超时或连接已断开")
+			return
+		}
+		var authFrame wsSSHAuthFrame
+		if err := json.Unmarshal(firstRaw, &authFrame); err != nil || authFrame.Type != "auth" {
+			sendFrame("error", "无效的 SSH 认证握手消息")
+			return
+		}
+
+		sshCtx, cancel := context.WithCancel(ctx.Request.Context())
+		defer cancel()
+
+		stdinReader, stdinWriter := io.Pipe()
+		resizeCh := make(chan model.TerminalSize, 8)
+		outWriter := &wsOutputWriter{mu: &writeMu, conn: conn}
+
+		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		conn.SetPongHandler(func(string) error {
+			return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		})
+
+		pingTicker := time.NewTicker(wsPingInterval)
+		defer pingTicker.Stop()
+		go func() {
+			for {
+				select {
+				case <-sshCtx.Done():
+					return
+				case <-pingTicker.C:
+					writeMu.Lock()
+					err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+					writeMu.Unlock()
+					if err != nil {
+						cancel()
+						return
+					}
+				}
+			}
+		}()
+
+		go func() {
+			defer func() {
+				_ = stdinWriter.Close()
+				close(resizeCh)
+				cancel()
+			}()
+			for {
+				_, raw, err := conn.ReadMessage()
+				if err != nil {
+					return
+				}
+				var msg wsExecInbound
+				if err := json.Unmarshal(raw, &msg); err != nil {
+					_, _ = stdinWriter.Write(raw)
+					continue
+				}
+				switch msg.Type {
+				case "input":
+					if msg.Data != "" {
+						if _, err := stdinWriter.Write([]byte(msg.Data)); err != nil {
+							return
+						}
+					}
+				case "resize":
+					if msg.Cols > 0 && msg.Rows > 0 {
+						select {
+						case resizeCh <- model.TerminalSize{Cols: msg.Cols, Rows: msg.Rows}:
+						default:
+						}
+					}
+				}
+			}
+		}()
+
+		sshErr := h.service.SSHNode(sshCtx, clusterID, nodeName, model.NodeSSHInput{
+			Host:           authFrame.Host,
+			Port:           authFrame.Port,
+			Username:       authFrame.Username,
+			AuthType:       authFrame.AuthType,
+			Password:       authFrame.Password,
+			PrivateKey:     authFrame.PrivateKey,
+			Passphrase:     authFrame.Passphrase,
+			Remember:       authFrame.Remember,
+			UseSavedSecret: authFrame.UseSavedSecret,
+			Cols:           authFrame.Cols,
+			Rows:           authFrame.Rows,
+		}, stdinReader, outWriter, outWriter, resizeCh)
+
+		if sshErr != nil && sshCtx.Err() == nil {
+			sendFrame("error", sshErr.Error())
+		} else {
+			sendFrame("exit", "session closed")
+		}
 	})
 
 	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/exec", perm("workloads.write"), func(ctx *gin.Context) {
@@ -366,6 +564,31 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
+	clusters.PUT("/:clusterId/namespaces/:name/services/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		var input model.ResourceYAMLInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.ApplyServiceYAML(ctx.Request.Context(), clusterID, ns, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/namespaces/:name/services/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		if err := h.service.DeleteService(ctx.Request.Context(), clusterID, ns, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
+	})
+
 	clusters.GET("/:clusterId/namespaces/:name/configmaps", perm("resources.read"), func(ctx *gin.Context) {
 		clusterID, ns, ok := parseClusterAndNamespace(ctx)
 		if !ok {
@@ -387,6 +610,44 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		}
 		res, err := h.service.GetConfigMap(ctx.Request.Context(), clusterID, ns, resName)
 		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.PUT("/:clusterId/namespaces/:name/configmaps/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		var input model.ResourceYAMLInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.ApplyConfigMapYAML(ctx.Request.Context(), clusterID, ns, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.PUT("/:clusterId/namespaces/:name/configmaps/:resourceName/data", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		var input model.ResourceDataInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.UpdateConfigMapData(ctx.Request.Context(), clusterID, ns, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/namespaces/:name/configmaps/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		if err := h.service.DeleteConfigMap(ctx.Request.Context(), clusterID, ns, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
 	})
 
 	clusters.GET("/:clusterId/namespaces/:name/secrets", perm("resources.read"), func(ctx *gin.Context) {
@@ -421,6 +682,44 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
+	clusters.PUT("/:clusterId/namespaces/:name/secrets/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		var input model.ResourceYAMLInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.ApplySecretYAML(ctx.Request.Context(), clusterID, ns, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.PUT("/:clusterId/namespaces/:name/secrets/:resourceName/data", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		var input model.ResourceDataInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.UpdateSecretData(ctx.Request.Context(), clusterID, ns, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/namespaces/:name/secrets/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		if err := h.service.DeleteSecret(ctx.Request.Context(), clusterID, ns, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
+	})
+
 	// Ingress / PVC / StorageClass
 	clusters.GET("/:clusterId/namespaces/:name/ingresses", perm("resources.read"), func(ctx *gin.Context) {
 		clusterID, ns, ok := parseClusterAndNamespace(ctx)
@@ -445,6 +744,31 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
+	clusters.PUT("/:clusterId/namespaces/:name/ingresses/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		var input model.ResourceYAMLInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.ApplyIngressYAML(ctx.Request.Context(), clusterID, ns, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/namespaces/:name/ingresses/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		if err := h.service.DeleteIngress(ctx.Request.Context(), clusterID, ns, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
+	})
+
 	clusters.GET("/:clusterId/namespaces/:name/pvcs", perm("resources.read"), func(ctx *gin.Context) {
 		clusterID, ns, ok := parseClusterAndNamespace(ctx)
 		if !ok {
@@ -466,6 +790,31 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		}
 		res, err := h.service.GetPVC(ctx.Request.Context(), clusterID, ns, resName)
 		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.PUT("/:clusterId/namespaces/:name/pvcs/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		var input model.ResourceYAMLInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.ApplyPVCYAML(ctx.Request.Context(), clusterID, ns, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/namespaces/:name/pvcs/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
+		if !ok {
+			return
+		}
+		if err := h.service.DeletePVC(ctx.Request.Context(), clusterID, ns, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
 	})
 
 	clusters.GET("/:clusterId/storageclasses", perm("resources.read"), func(ctx *gin.Context) {
@@ -494,6 +843,41 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		}
 		res, err := h.service.GetStorageClass(ctx.Request.Context(), clusterID, resName)
 		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.PUT("/:clusterId/storageclasses/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		resName := strings.TrimSpace(ctx.Param("resourceName"))
+		if resName == "" || len(resName) > 253 {
+			response.Error(ctx, response.BadRequest("资源名称不合法", nil))
+			return
+		}
+		var input model.ResourceYAMLInput
+		if !bindClusterJSON(ctx, &input, 512<<10) {
+			return
+		}
+		res, err := h.service.ApplyStorageClassYAML(ctx.Request.Context(), clusterID, resName, input)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.DELETE("/:clusterId/storageclasses/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		resName := strings.TrimSpace(ctx.Param("resourceName"))
+		if resName == "" || len(resName) > 253 {
+			response.Error(ctx, response.BadRequest("资源名称不合法", nil))
+			return
+		}
+		if err := h.service.DeleteStorageClass(ctx.Request.Context(), clusterID, resName); err != nil {
+			response.Error(ctx, err)
+			return
+		}
+		response.Success(ctx, gin.H{"deleted": true})
 	})
 }
 

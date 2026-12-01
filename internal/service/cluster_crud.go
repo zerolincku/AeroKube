@@ -1,0 +1,443 @@
+package service
+
+import (
+	"context"
+	"fmt"
+	"time"
+
+	"aero-kube/internal/model"
+	"aero-kube/internal/response"
+	"aero-kube/pkg/kubeclient"
+)
+
+// DrainNode 执行节点安全排空（先 Cordon，再通过 Eviction API 逐一驱逐 Pod）并写入审计日志。
+func (s *ClusterService) DrainNode(ctx context.Context, clusterID, nodeName string, input model.NodeDrainInput) (model.NodeDrainResult, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.NodeDrainResult{}, err
+	}
+	res, err := kubeclient.DrainNode(ctx, client, nodeName, kubeclient.DrainNodeOptions{
+		IgnoreDaemonSets:   input.IgnoreDaemonSets,
+		DeleteEmptyDirData: input.DeleteEmptyDirData,
+		Force:              input.Force,
+		GracePeriodSeconds: input.GracePeriodSeconds,
+		TimeoutSeconds:     input.TimeoutSeconds,
+	})
+	if err != nil {
+		return model.NodeDrainResult{}, mapResourceErr(err)
+	}
+	failed := make([]model.NodeDrainPodFailure, 0, len(res.FailedPods))
+	for _, f := range res.FailedPods {
+		failed = append(failed, model.NodeDrainPodFailure{
+			Namespace: f.Namespace,
+			Name:      f.Name,
+			Reason:    f.Reason,
+		})
+	}
+	_ = s.store.RecordAudit(ctx, "clusters.node.drain", fmt.Sprintf("%s/%s", cluster.Code, nodeName), map[string]any{
+		"target_snapshot": map[string]any{
+			"cluster":       cluster.Code,
+			"node":          nodeName,
+			"evicted_count": len(res.EvictedPods),
+			"skipped_count": len(res.SkippedPods),
+			"failed_count":  len(res.FailedPods),
+		},
+	})
+	return model.NodeDrainResult{
+		Node:        res.Node,
+		Cordoned:    res.Cordoned,
+		EvictedPods: nonNilSlice(res.EvictedPods),
+		SkippedPods: nonNilSlice(res.SkippedPods),
+		FailedPods:  failed,
+	}, nil
+}
+
+// UpdateNodeMetadata 在线更新节点的 Labels 与 Taints 并写入审计日志。
+func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, nodeName string, input model.NodeMetadataInput) (model.ClusterNode, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.ClusterNode{}, err
+	}
+	var kubeTaints *[]kubeclient.NodeTaint
+	if input.Taints != nil {
+		list := make([]kubeclient.NodeTaint, 0, len(*input.Taints))
+		for _, t := range *input.Taints {
+			list = append(list, kubeclient.NodeTaint{Key: t.Key, Value: t.Value, Effect: t.Effect})
+		}
+		kubeTaints = &list
+	}
+	updated, err := kubeclient.UpdateNodeMetadata(ctx, client, nodeName, input.Labels, kubeTaints)
+	if err != nil {
+		return model.ClusterNode{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "clusters.node.update", fmt.Sprintf("%s/%s", cluster.Code, nodeName), map[string]any{
+		"target_snapshot": map[string]any{
+			"cluster":      cluster.Code,
+			"node":         nodeName,
+			"taints_count": len(updated.Taints),
+			"labels_count": len(updated.Labels),
+		},
+	})
+	taints := make([]model.NodeTaint, 0, len(updated.Taints))
+	for _, t := range updated.Taints {
+		taints = append(taints, model.NodeTaint{Key: t.Key, Value: t.Value, Effect: t.Effect})
+	}
+	return model.ClusterNode{
+		Name:                   updated.Name,
+		Roles:                  nonNilSlice(updated.Roles),
+		Status:                 updated.Status,
+		Unschedulable:          updated.Unschedulable,
+		Taints:                 taints,
+		InternalIP:             updated.InternalIP,
+		KubeletVersion:         updated.KubeletVersion,
+		ContainerRuntime:       updated.ContainerRuntime,
+		OSImage:                updated.OSImage,
+		KernelVersion:          updated.KernelVersion,
+		Architecture:           updated.Architecture,
+		PodCount:               updated.PodCount,
+		PodCapacity:            updated.PodCapacity,
+		CPUCapacityMilli:       updated.CPUCapacityMilli,
+		CPUAllocatableMilli:    updated.CPUAllocatableMilli,
+		CPURequestedMilli:      updated.CPURequestedMilli,
+		MemoryCapacityBytes:    updated.MemoryCapacityBytes,
+		MemoryAllocatableBytes: updated.MemoryAllocatableBytes,
+		MemoryRequestedBytes:   updated.MemoryRequestedBytes,
+		Labels:                 nonNilMap(updated.Labels),
+		CreatedAt:              updated.CreatedAt,
+	}, nil
+}
+
+// ApplyClusterYAML 通过 Server-Side Apply 执行多文档 YAML 创建/更新或 Dry-Run 预检。
+func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error) {
+	cluster, err := s.store.GetByID(ctx, clusterID)
+	if err != nil {
+		return model.ApplyYAMLResult{}, mapStoreErr(err)
+	}
+	if !cluster.Enabled || cluster.Status == "disabled" {
+		return model.ApplyYAMLResult{}, response.BadRequest("目标集群已停用，无法应用 YAML", nil)
+	}
+	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
+	if err != nil {
+		return model.ApplyYAMLResult{}, response.Internal("解密集群凭证失败", err)
+	}
+	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 30*time.Second)
+	if err != nil {
+		return model.ApplyYAMLResult{}, mapKubeconfigErr(err)
+	}
+
+	res, err := kubeclient.ApplyMultiDocYAML(ctx, restCfg, input.YAML, input.DefaultNamespace, input.DryRun)
+	if err != nil {
+		return model.ApplyYAMLResult{}, mapResourceErr(err)
+	}
+
+	items := make([]model.ApplyYAMLItemResult, 0, len(res.Items))
+	appliedRefs := make([]string, 0, len(res.Items))
+	for _, it := range res.Items {
+		items = append(items, model.ApplyYAMLItemResult{
+			APIVersion: it.APIVersion,
+			Kind:       it.Kind,
+			Namespace:  it.Namespace,
+			Name:       it.Name,
+			Action:     it.Action,
+		})
+		if it.Namespace != "" {
+			appliedRefs = append(appliedRefs, fmt.Sprintf("%s/%s/%s", it.Kind, it.Namespace, it.Name))
+		} else {
+			appliedRefs = append(appliedRefs, fmt.Sprintf("%s/%s", it.Kind, it.Name))
+		}
+	}
+
+	if !input.DryRun {
+		_ = s.store.RecordAudit(ctx, "resources.yaml.apply", cluster.Code, map[string]any{
+			"target_snapshot": map[string]any{
+				"cluster":   cluster.Code,
+				"resources": appliedRefs,
+			},
+		})
+	}
+
+	return model.ApplyYAMLResult{
+		DryRun: res.DryRun,
+		Items:  items,
+	}, nil
+}
+
+// DeleteWorkload 删除指定工作负载并记录审计日志。
+func (s *ClusterService) DeleteWorkload(ctx context.Context, clusterID, namespace, kindRaw, name string) error {
+	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
+	if err != nil {
+		return mapResourceErr(err)
+	}
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeleteWorkload(ctx, client, kind, namespace, name); err != nil {
+		return mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "workloads.delete", fmt.Sprintf("%s/%s/%s/%s", cluster.Code, namespace, kind, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": string(kind), "name": name},
+	})
+	return nil
+}
+
+// DeleteService 删除指定 Service 并记录审计。
+func (s *ClusterService) DeleteService(ctx context.Context, clusterID, namespace, name string) error {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeleteService(ctx, client, namespace, name); err != nil {
+		return mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/services/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Service", "name": name},
+	})
+	return nil
+}
+
+// DeleteIngress 删除指定 Ingress 并记录审计。
+func (s *ClusterService) DeleteIngress(ctx context.Context, clusterID, namespace, name string) error {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeleteIngress(ctx, client, namespace, name); err != nil {
+		return mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/ingresses/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Ingress", "name": name},
+	})
+	return nil
+}
+
+// DeleteConfigMap 删除指定 ConfigMap 并记录审计。
+func (s *ClusterService) DeleteConfigMap(ctx context.Context, clusterID, namespace, name string) error {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeleteConfigMap(ctx, client, namespace, name); err != nil {
+		return mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/configmaps/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "ConfigMap", "name": name},
+	})
+	return nil
+}
+
+// DeleteSecret 删除指定 Secret 并记录审计。
+func (s *ClusterService) DeleteSecret(ctx context.Context, clusterID, namespace, name string) error {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeleteSecret(ctx, client, namespace, name); err != nil {
+		return mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/secrets/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Secret", "name": name},
+	})
+	return nil
+}
+
+// DeletePVC 删除指定 PVC 并记录审计。
+func (s *ClusterService) DeletePVC(ctx context.Context, clusterID, namespace, name string) error {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeletePVC(ctx, client, namespace, name); err != nil {
+		return mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/pvcs/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "PVC", "name": name},
+	})
+	return nil
+}
+
+// DeleteStorageClass 删除指定 StorageClass 并记录审计。
+func (s *ClusterService) DeleteStorageClass(ctx context.Context, clusterID, name string) error {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeleteStorageClass(ctx, client, name); err != nil {
+		return mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/storageclasses/%s", cluster.Code, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "kind": "StorageClass", "name": name},
+	})
+	return nil
+}
+
+// ApplyServiceYAML 在线更新 Service YAML 并记录审计。
+func (s *ClusterService) ApplyServiceYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.ServiceDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.ServiceDetail{}, err
+	}
+	detail, err := kubeclient.ApplyServiceYAML(ctx, client, namespace, name, input.YAML)
+	if err != nil {
+		return model.ServiceDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/services/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Service", "name": name},
+	})
+	endpoints := make([]model.ServiceEndpointAddress, 0, len(detail.Endpoints))
+	for _, ep := range detail.Endpoints {
+		endpoints = append(endpoints, model.ServiceEndpointAddress{IP: ep.IP, NodeName: ep.NodeName, PodName: ep.PodName, Ready: ep.Ready})
+	}
+	return model.ServiceDetail{
+		ServiceItem:     toModelServiceItem(detail.ServiceSummary),
+		SessionAffinity: detail.SessionAffinity,
+		Annotations:     nonNilMap(detail.Annotations),
+		Endpoints:       endpoints,
+		YAML:            detail.YAML,
+	}, nil
+}
+
+// ApplyIngressYAML 在线更新 Ingress YAML 并记录审计。
+func (s *ClusterService) ApplyIngressYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.IngressDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.IngressDetail{}, err
+	}
+	detail, err := kubeclient.ApplyIngressYAML(ctx, client, namespace, name, input.YAML)
+	if err != nil {
+		return model.IngressDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/ingresses/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Ingress", "name": name},
+	})
+	return model.IngressDetail{
+		IngressItem: toModelIngressItem(detail.IngressSummary),
+		TLSHosts:    nonNilSlice(detail.TLSHosts),
+		Annotations: nonNilMap(detail.Annotations),
+		YAML:        detail.YAML,
+	}, nil
+}
+
+// ApplyConfigMapYAML 在线更新 ConfigMap YAML 并记录审计。
+func (s *ClusterService) ApplyConfigMapYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.ConfigMapDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.ConfigMapDetail{}, err
+	}
+	detail, err := kubeclient.ApplyConfigMapYAML(ctx, client, namespace, name, input.YAML)
+	if err != nil {
+		return model.ConfigMapDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/configmaps/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "ConfigMap", "name": name},
+	})
+	return model.ConfigMapDetail{
+		ConfigMapItem: toModelConfigMapItem(detail.ConfigMapSummary),
+		Annotations:   nonNilMap(detail.Annotations),
+		Data:          nonNilMap(detail.Data),
+		YAML:          detail.YAML,
+	}, nil
+}
+
+// UpdateConfigMapData 可视化更新 ConfigMap 键值对并记录审计。
+func (s *ClusterService) UpdateConfigMapData(ctx context.Context, clusterID, namespace, name string, input model.ResourceDataInput) (model.ConfigMapDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.ConfigMapDetail{}, err
+	}
+	detail, err := kubeclient.UpdateConfigMapData(ctx, client, namespace, name, input.Data)
+	if err != nil {
+		return model.ConfigMapDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.config.update", fmt.Sprintf("%s/%s/configmaps/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "ConfigMap", "name": name, "keys_count": len(detail.Data)},
+	})
+	return model.ConfigMapDetail{
+		ConfigMapItem: toModelConfigMapItem(detail.ConfigMapSummary),
+		Annotations:   nonNilMap(detail.Annotations),
+		Data:          nonNilMap(detail.Data),
+		YAML:          detail.YAML,
+	}, nil
+}
+
+// ApplySecretYAML 在线更新 Secret YAML 并记录审计。
+func (s *ClusterService) ApplySecretYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.SecretDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.SecretDetail{}, err
+	}
+	detail, err := kubeclient.ApplySecretYAML(ctx, client, namespace, name, input.YAML)
+	if err != nil {
+		return model.SecretDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/secrets/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Secret", "name": name},
+	})
+	return model.SecretDetail{
+		SecretItem:  toModelSecretItem(detail.SecretSummary),
+		Annotations: nonNilMap(detail.Annotations),
+		YAML:        detail.YAML,
+	}, nil
+}
+
+// UpdateSecretData 可视化更新 Secret 明文键值对并记录审计（不记录明文值）。
+func (s *ClusterService) UpdateSecretData(ctx context.Context, clusterID, namespace, name string, input model.ResourceDataInput) (model.SecretDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.SecretDetail{}, err
+	}
+	detail, err := kubeclient.UpdateSecretData(ctx, client, namespace, name, input.Data)
+	if err != nil {
+		return model.SecretDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.config.update", fmt.Sprintf("%s/%s/secrets/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Secret", "name": name, "keys_count": detail.DataCount},
+	})
+	return model.SecretDetail{
+		SecretItem:  toModelSecretItem(detail.SecretSummary),
+		Annotations: nonNilMap(detail.Annotations),
+		YAML:        detail.YAML,
+	}, nil
+}
+
+// ApplyPVCYAML 在线更新 PVC YAML 并记录审计。
+func (s *ClusterService) ApplyPVCYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.PVCDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.PVCDetail{}, err
+	}
+	detail, err := kubeclient.ApplyPVCYAML(ctx, client, namespace, name, input.YAML)
+	if err != nil {
+		return model.PVCDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/pvcs/%s", cluster.Code, namespace, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "PVC", "name": name},
+	})
+	return model.PVCDetail{
+		PVCItem:     toModelPVCItem(detail.PVCSummary),
+		Annotations: nonNilMap(detail.Annotations),
+		YAML:        detail.YAML,
+	}, nil
+}
+
+// ApplyStorageClassYAML 在线更新 StorageClass YAML 并记录审计。
+func (s *ClusterService) ApplyStorageClassYAML(ctx context.Context, clusterID, name string, input model.ResourceYAMLInput) (model.StorageClassDetail, error) {
+	cluster, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.StorageClassDetail{}, err
+	}
+	detail, err := kubeclient.ApplyStorageClassYAML(ctx, client, name, input.YAML)
+	if err != nil {
+		return model.StorageClassDetail{}, mapResourceErr(err)
+	}
+	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/storageclasses/%s", cluster.Code, name), map[string]any{
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "kind": "StorageClass", "name": name},
+	})
+	return model.StorageClassDetail{
+		StorageClassItem: toModelStorageClassItem(detail.StorageClassSummary),
+		Parameters:       nonNilMap(detail.Parameters),
+		MountOptions:     nonNilSlice(detail.MountOptions),
+		Annotations:      nonNilMap(detail.Annotations),
+		YAML:             detail.YAML,
+	}, nil
+}

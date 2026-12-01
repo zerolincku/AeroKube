@@ -1,0 +1,205 @@
+package sshclient
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"strconv"
+	"strings"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// TerminalSize 描述 SSH 伪终端窗口尺寸。
+type TerminalSize struct {
+	Cols uint16
+	Rows uint16
+}
+
+// Config 定义直连宿主机 SSH 会话参数。
+type Config struct {
+	Host       string
+	Port       int
+	Username   string
+	Password   string
+	PrivateKey string
+	Passphrase string
+	Cols       uint16
+	Rows       uint16
+	Timeout    time.Duration
+}
+
+// Validate 校验 SSH 连接参数完整性。
+func (c Config) Validate() error {
+	if strings.TrimSpace(c.Host) == "" {
+		return errors.New("SSH 目标主机地址不能为空")
+	}
+	if c.Port <= 0 || c.Port > 65535 {
+		return errors.New("SSH 端口必须在 1-65535 之间")
+	}
+	if strings.TrimSpace(c.Username) == "" {
+		return errors.New("SSH 用户名不能为空")
+	}
+	if c.Password == "" && strings.TrimSpace(c.PrivateKey) == "" {
+		return errors.New("请提供 SSH 密码或私钥凭证")
+	}
+	return nil
+}
+
+// BuildAuthMethods 按凭证类型构造 SSH 认证方式列表。
+func BuildAuthMethods(password, privateKey, passphrase string) ([]ssh.AuthMethod, error) {
+	methods := make([]ssh.AuthMethod, 0, 2)
+	if key := strings.TrimSpace(privateKey); key != "" {
+		var (
+			signer ssh.Signer
+			err    error
+		)
+		if passphrase != "" {
+			signer, err = ssh.ParsePrivateKeyWithPassphrase([]byte(key), []byte(passphrase))
+		} else {
+			signer, err = ssh.ParsePrivateKey([]byte(key))
+		}
+		if err != nil {
+			return nil, fmt.Errorf("解析 SSH 私钥失败: %w", err)
+		}
+		methods = append(methods, ssh.PublicKeys(signer))
+	}
+	if password != "" {
+		methods = append(methods,
+			ssh.Password(password),
+			ssh.KeyboardInteractive(func(_ string, _ string, questions []string, _ []bool) ([]string, error) {
+				answers := make([]string, len(questions))
+				for i := range questions {
+					answers[i] = password
+				}
+				return answers, nil
+			}),
+		)
+	}
+	if len(methods) == 0 {
+		return nil, errors.New("未提供有效的 SSH 认证方式")
+	}
+	return methods, nil
+}
+
+// StartShell 建立 SSH 连接并打开交互式 xterm-256color PTY 会话，直到会话结束或上下文取消。
+func StartShell(
+	ctx context.Context,
+	cfg Config,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	resizeCh <-chan TerminalSize,
+) error {
+	if cfg.Port == 0 {
+		cfg.Port = 22
+	}
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	authMethods, err := BuildAuthMethods(cfg.Password, cfg.PrivateKey, cfg.Passphrase)
+	if err != nil {
+		return err
+	}
+
+	timeout := cfg.Timeout
+	if timeout <= 0 {
+		timeout = 12 * time.Second
+	}
+
+	sshCfg := &ssh.ClientConfig{
+		User:            strings.TrimSpace(cfg.Username),
+		Auth:            authMethods,
+		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // 内网 K8s 节点动态重建频繁，交互终端采用免 known_hosts 模式
+		Timeout:         timeout,
+	}
+
+	addr := net.JoinHostPort(strings.TrimSpace(cfg.Host), strconv.Itoa(cfg.Port))
+	dialer := &net.Dialer{Timeout: timeout}
+	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
+	if err != nil {
+		return fmt.Errorf("连接节点 %s 失败: %w", addr, err)
+	}
+
+	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
+	if err != nil {
+		_ = rawConn.Close()
+		return fmt.Errorf("SSH 认证握手失败: %w", err)
+	}
+	client := ssh.NewClient(c, chans, reqs)
+	defer func() { _ = client.Close() }()
+
+	session, err := client.NewSession()
+	if err != nil {
+		return fmt.Errorf("创建 SSH 会话失败: %w", err)
+	}
+	defer func() { _ = session.Close() }()
+
+	cols := int(cfg.Cols)
+	rows := int(cfg.Rows)
+	if cols <= 0 {
+		cols = 120
+	}
+	if rows <= 0 {
+		rows = 32
+	}
+
+	modes := ssh.TerminalModes{
+		ssh.ECHO:          1,
+		ssh.TTY_OP_ISPEED: 14400,
+		ssh.TTY_OP_OSPEED: 14400,
+	}
+	if err := session.RequestPty("xterm-256color", rows, cols, modes); err != nil {
+		return fmt.Errorf("申请 PTY 失败: %w", err)
+	}
+
+	session.Stdin = stdin
+	session.Stdout = stdout
+	session.Stderr = stderr
+
+	if err := session.Shell(); err != nil {
+		return fmt.Errorf("启动远程 Shell 失败: %w", err)
+	}
+
+	done := make(chan struct{})
+	defer close(done)
+
+	// 监听上下文取消，主动关闭底层连接中断阻塞读取
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = session.Close()
+			_ = client.Close()
+		case <-done:
+		}
+	}()
+
+	// 监听终端窗口尺寸变化
+	if resizeCh != nil {
+		go func() {
+			for {
+				select {
+				case <-done:
+					return
+				case <-ctx.Done():
+					return
+				case sz, ok := <-resizeCh:
+					if !ok {
+						return
+					}
+					if sz.Cols > 0 && sz.Rows > 0 {
+						_ = session.WindowChange(int(sz.Rows), int(sz.Cols))
+					}
+				}
+			}
+		}()
+	}
+
+	if err := session.Wait(); err != nil && ctx.Err() == nil {
+		return err
+	}
+	return nil
+}
