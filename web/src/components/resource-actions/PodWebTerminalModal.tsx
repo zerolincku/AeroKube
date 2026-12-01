@@ -11,10 +11,9 @@ import {
   Unplug,
   X,
 } from 'lucide-react';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import type { Terminal } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { getAccessToken } from '@/auth/session';
 import {
   k8sResourcesApi,
   type PodContainerStatus,
@@ -26,24 +25,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-
-function buildExecWebSocketURL(
-  clusterId: string,
-  namespace: string,
-  podName: string,
-  container: string,
-): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '');
-  const prefix = apiBase.startsWith('http')
-    ? apiBase.replace(/^http/, 'ws')
-    : `${protocol}//${window.location.host}${apiBase}`;
-  const params = new URLSearchParams();
-  if (container) params.set('container', container);
-  const token = getAccessToken();
-  if (token) params.set('token', token);
-  return `${prefix}/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/exec?${params.toString()}`;
-}
+import {
+  buildTicketedWsURL,
+  createDarkXterm,
+  getTerminalStatusDotClass,
+  isMissingShellError,
+  POD_SHELL_OPTIONS,
+  type PodShellOption,
+  type TerminalConnectionStatus,
+} from './terminal-utils';
 
 export function PodWebTerminalModal({
   open,
@@ -98,6 +88,7 @@ function PodWebTerminalBody({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const connectSeqRef = useRef(0);
 
   const [containers, setContainers] = useState<PodContainerStatus[]>(initialContainers ?? []);
   const [selectedContainer, setSelectedContainer] = useState<string>(() => {
@@ -105,10 +96,11 @@ function PodWebTerminalBody({
     const list = initialContainers ?? [];
     return list.find((c) => !c.init)?.name || list[0]?.name || '';
   });
+  const [selectedShell, setSelectedShell] = useState<PodShellOption>('auto');
   const [readyToConnect, setReadyToConnect] = useState(
     Boolean(initialContainer || (initialContainers && initialContainers.length > 0)),
   );
-  const [status, setStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [status, setStatus] = useState<TerminalConnectionStatus>('disconnected');
   const [fullscreen, setFullscreen] = useState(false);
 
   // 若未传入容器列表，先拉取 Pod 详情以解析默认业务容器
@@ -164,6 +156,7 @@ function PodWebTerminalBody({
   }, []);
 
   const disconnect = useCallback(() => {
+    connectSeqRef.current += 1;
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
@@ -176,21 +169,7 @@ function PodWebTerminalBody({
     const el = containerRef.current;
     if (!el) return;
 
-    const term = new Terminal({
-      cursorBlink: true,
-      convertEol: true,
-      fontSize: 13.5,
-      lineHeight: 1.3,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-      theme: {
-        background: '#0b0d12',
-        foreground: '#e4e4e7',
-        cursor: '#34d399',
-        selectionBackground: '#3f3f46',
-      },
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
+    const { term, fit } = createDarkXterm();
     term.open(el);
     termRef.current = term;
     fitRef.current = fit;
@@ -224,10 +203,29 @@ function PodWebTerminalBody({
   }, [fullscreen, sendResize]);
 
   const connect = useCallback(
-    (targetContainer: string) => {
+    async (targetContainer: string, targetShell: PodShellOption) => {
       disconnect();
+      const seq = ++connectSeqRef.current;
       setStatus('connecting');
-      const url = buildExecWebSocketURL(clusterId, namespace, podName, targetContainer);
+
+      let url: string;
+      try {
+        url = await buildTicketedWsURL(
+          `/clusters/${encodeURIComponent(clusterId)}/namespaces/${encodeURIComponent(namespace)}/pods/${encodeURIComponent(podName)}/exec`,
+          {
+            container: targetContainer || undefined,
+            shell: targetShell === 'auto' ? undefined : targetShell,
+          },
+        );
+      } catch (err) {
+        if (connectSeqRef.current !== seq) return;
+        const msg = err instanceof Error ? err.message : t('pods.terminal.errorMsg');
+        termRef.current?.writeln(`\r\n\x1b[31m[error] ${msg}\x1b[0m`);
+        setStatus('disconnected');
+        return;
+      }
+
+      if (connectSeqRef.current !== seq) return;
       const ws = new WebSocket(url);
       wsRef.current = ws;
 
@@ -246,6 +244,9 @@ function PodWebTerminalBody({
             termRef.current?.write(msg.data);
           } else if (msg.type === 'error' && msg.data) {
             termRef.current?.writeln(`\r\n\x1b[31m[error] ${msg.data}\x1b[0m`);
+            if (isMissingShellError(msg.data)) {
+              termRef.current?.writeln(`\x1b[33m${t('pods.terminal.distrolessHint')}\x1b[0m`);
+            }
           } else if (msg.type === 'exit') {
             termRef.current?.writeln(`\r\n\x1b[33m${t('pods.terminal.closedMsg')}\x1b[0m`);
             setStatus('disconnected');
@@ -274,17 +275,12 @@ function PodWebTerminalBody({
   useEffect(() => {
     if (!readyToConnect) return;
     const id = window.setTimeout(() => {
-      connect(selectedContainer);
+      void connect(selectedContainer, selectedShell);
     }, 30);
     return () => window.clearTimeout(id);
-  }, [readyToConnect, selectedContainer, connect]);
+  }, [readyToConnect, selectedContainer, selectedShell, connect]);
 
-  const statusDotClass =
-    status === 'connected'
-      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
-      : status === 'connecting'
-      ? 'bg-amber-400 animate-pulse'
-      : 'bg-zinc-500';
+  const statusDotClass = getTerminalStatusDotClass(status);
 
   return (
     <div
@@ -333,6 +329,29 @@ function PodWebTerminalBody({
                 </Select>
               </div>
             )}
+            <div className="w-28 shrink-0">
+              <Select
+                value={selectedShell}
+                onValueChange={(next) => {
+                  termRef.current?.clear();
+                  setSelectedShell(next as PodShellOption);
+                }}
+              >
+                <SelectTrigger
+                  aria-label={t('pods.terminal.shell')}
+                  className="h-7 border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100"
+                >
+                  <SelectValue placeholder={t('pods.terminal.shell')} />
+                </SelectTrigger>
+                <SelectContent>
+                  {POD_SHELL_OPTIONS.map((opt) => (
+                    <SelectItem key={opt} value={opt}>
+                      {opt === 'auto' ? t('pods.terminal.shellAuto') : opt}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
             <span className="hidden rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300 sm:inline">
               {t(`pods.terminal.status.${status}`)}
             </span>
@@ -352,7 +371,7 @@ function PodWebTerminalBody({
               <button
                 type="button"
                 disabled={status === 'connecting'}
-                onClick={() => connect(selectedContainer)}
+                onClick={() => void connect(selectedContainer, selectedShell)}
                 className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
               >
                 {status === 'disconnected' ? (

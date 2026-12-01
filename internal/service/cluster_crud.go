@@ -107,14 +107,11 @@ func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, node
 	}, nil
 }
 
-// ApplyClusterYAML 通过 Server-Side Apply 执行多文档 YAML 创建/更新或 Dry-Run 预检。
+// ApplyClusterYAML 通过 Server-Side Apply 执行多文档 YAML 创建/更新或 Dry-Run 预检（复用集群级 Discovery 缓存）。
 func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error) {
-	cluster, err := s.store.GetByID(ctx, clusterID)
+	cluster, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
-		return model.ApplyYAMLResult{}, mapStoreErr(err)
-	}
-	if !cluster.Enabled || cluster.Status == "disabled" {
-		return model.ApplyYAMLResult{}, response.BadRequest("目标集群已停用，无法应用 YAML", nil)
+		return model.ApplyYAMLResult{}, err
 	}
 	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
 	if err != nil {
@@ -125,7 +122,7 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 		return model.ApplyYAMLResult{}, mapKubeconfigErr(err)
 	}
 
-	res, err := kubeclient.ApplyMultiDocYAML(ctx, restCfg, input.YAML, input.DefaultNamespace, input.DryRun)
+	res, err := handle.ApplyMultiDocYAML(ctx, restCfg, input.YAML, input.DefaultNamespace, input.DryRun)
 	if err != nil {
 		return model.ApplyYAMLResult{}, mapResourceErr(err)
 	}

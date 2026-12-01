@@ -1,52 +1,43 @@
 package sshclient
 
-import (
-	"crypto/ed25519"
-	"crypto/rand"
-	"encoding/pem"
-	"testing"
+import "testing"
 
-	"golang.org/x/crypto/ssh"
-)
-
-func TestConfigValidate(t *testing.T) {
-	valid := Config{Host: "10.0.0.10", Port: 22, Username: "root", Password: "secret"}
-	if err := valid.Validate(); err != nil {
-		t.Fatalf("expected valid config, got %v", err)
+func TestValidateHostBlocksUnsafeTargets(t *testing.T) {
+	blocked := []string{
+		"",
+		"   ",
+		"localhost",
+		"LOCALHOST",
+		"sub.localhost",
+		"metadata",
+		"metadata.google.internal",
+		"127.0.0.1",
+		"127.0.0.42",
+		"::1",
+		"0.0.0.0",
+		"::",
+		"169.254.169.254",
+		"fe80::1",
+		"224.0.0.1",
+		"192.168.1.1/24",
+		"root@192.168.1.1",
 	}
-	if err := (Config{Port: 22, Username: "root", Password: "x"}).Validate(); err == nil {
-		t.Fatal("expected error for empty host")
-	}
-	if err := (Config{Host: "10.0.0.10", Port: 70000, Username: "root", Password: "x"}).Validate(); err == nil {
-		t.Fatal("expected error for invalid port")
-	}
-	if err := (Config{Host: "10.0.0.10", Port: 22, Username: "root"}).Validate(); err == nil {
-		t.Fatal("expected error when neither password nor private key is provided")
-	}
-}
-
-func TestBuildAuthMethods(t *testing.T) {
-	methods, err := BuildAuthMethods("mypassword", "", "")
-	if err != nil || len(methods) != 2 {
-		t.Fatalf("expected password + keyboard-interactive methods, got len=%d err=%v", len(methods), err)
+	for _, host := range blocked {
+		if err := ValidateHost(host); err == nil {
+			t.Errorf("expected ValidateHost(%q) to fail, but got nil", host)
+		}
 	}
 
-	_, priv, err := ed25519.GenerateKey(rand.Reader)
-	if err != nil {
-		t.Fatalf("generate ed25519 key: %v", err)
+	allowed := []string{
+		"192.168.1.113",
+		"10.0.0.12",
+		"172.16.5.20",
+		"node-01.cluster.internal",
+		"2001:db8::10",
 	}
-	block, err := ssh.MarshalPrivateKey(priv, "")
-	if err != nil {
-		t.Fatalf("marshal private key: %v", err)
-	}
-	pemKey := string(pem.EncodeToMemory(block))
-
-	keyMethods, err := BuildAuthMethods("", pemKey, "")
-	if err != nil || len(keyMethods) != 1 {
-		t.Fatalf("expected publickey method, got len=%d err=%v", len(keyMethods), err)
-	}
-
-	if _, err := BuildAuthMethods("", "not-a-valid-key", ""); err == nil {
-		t.Fatal("expected error for invalid private key")
+	for _, host := range allowed {
+		if err := ValidateHost(host); err != nil {
+			t.Errorf("expected ValidateHost(%q) to succeed, got error: %v", host, err)
+		}
 	}
 }

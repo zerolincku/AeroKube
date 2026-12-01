@@ -135,6 +135,24 @@ func (s *ClusterService) ApplyWorkloadYAML(ctx context.Context, clusterID, names
 	}, nil
 }
 
+// resolvePodExecShell 将前端传入的 shell 参数映射到白名单命令，防止任意命令注入。
+func resolvePodExecShell(shell string) ([]string, error) {
+	switch strings.TrimSpace(shell) {
+	case "", "auto":
+		return nil, nil
+	case "/bin/bash":
+		return []string{"/bin/bash"}, nil
+	case "/bin/sh":
+		return []string{"/bin/sh"}, nil
+	case "/bin/ash":
+		return []string{"/bin/ash"}, nil
+	case "/bin/zsh":
+		return []string{"/bin/zsh"}, nil
+	default:
+		return nil, response.BadRequest("不支持的终端 Shell 类型，仅允许 auto、/bin/bash、/bin/sh、/bin/ash、/bin/zsh", nil)
+	}
+}
+
 // ExecPod 在指定 Pod 容器内启动交互式终端会话，并在进入时写入审计日志。
 func (s *ClusterService) ExecPod(
 	ctx context.Context,
@@ -142,11 +160,16 @@ func (s *ClusterService) ExecPod(
 	namespace string,
 	podName string,
 	container string,
+	shell string,
 	stdin io.Reader,
 	stdout io.Writer,
 	stderr io.Writer,
 	resizeCh <-chan model.TerminalSize,
 ) error {
+	command, err := resolvePodExecShell(shell)
+	if err != nil {
+		return err
+	}
 	cluster, err := s.store.GetByID(ctx, clusterID)
 	if err != nil {
 		return mapStoreErr(err)
@@ -173,6 +196,7 @@ func (s *ClusterService) ExecPod(
 			"namespace": namespace,
 			"pod":       podName,
 			"container": container,
+			"shell":     shell,
 		},
 	})
 
@@ -199,7 +223,7 @@ func (s *ClusterService) ExecPod(
 		}()
 	}
 
-	if err := kubeclient.ExecPod(ctx, restCfg, client, namespace, podName, container, nil, stdin, stdout, stderr, kubeResize); err != nil {
+	if err := kubeclient.ExecPod(ctx, restCfg, client, namespace, podName, container, command, stdin, stdout, stderr, kubeResize); err != nil {
 		return mapResourceErr(err)
 	}
 	return nil

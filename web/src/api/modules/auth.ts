@@ -17,6 +17,15 @@ export const identityUser = (identity: Identity): AuthUser => ({
   role: identity.roles.map((role) => role.name).join(', '),
   status: identity.user.enabled ? 'Active' : 'Inactive',
 });
+export async function issueWsTicket(): Promise<string> {
+  const res = await apiClient.post<{ ticket: string; expires_in: number }>(
+    '/auth/ws-ticket',
+    undefined,
+    { skipGlobalError: true },
+  );
+  return res.ticket;
+}
+
 export async function loginWithPassword(payload: LoginPayload): Promise<AuthSession> {
   const session = await apiClient.post<{ access_token: string }>('/auth/login', payload, {
     skipAuth: true,

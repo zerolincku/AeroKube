@@ -926,6 +926,9 @@ export const en = {
                 errorMsg: '[error] WebSocket connection error',
                 fullscreen: 'Fullscreen terminal',
                 exitFullscreen: 'Exit fullscreen',
+                shell: 'Shell',
+                shellAuto: 'Auto',
+                distrolessHint: 'Hint: This container may be a distroless/scratch image without /bin/sh or /bin/bash. Try switching Shell above or inspect via Logs/ephemeral debug container.',
                 status: {
                     connected: 'Connected',
                     connecting: 'Connecting',

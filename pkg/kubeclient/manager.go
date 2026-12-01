@@ -1,6 +1,7 @@
 package kubeclient
 
 import (
+	"context"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -46,7 +47,20 @@ type ClusterHandle struct {
 	apiServerURL          string
 	client                kubernetes.Interface
 	cache                 *ClusterCache
+	applyCache            discoveryApplyCache
 	lastAccessUnixNano    atomic.Int64
+}
+
+// ApplyMultiDocYAML 复用该集群带 5 分钟 TTL 的 Discovery RESTMapper 与 Dynamic Client 执行多文档 YAML 预检/应用。
+func (h *ClusterHandle) ApplyMultiDocYAML(
+	ctx context.Context,
+	restCfg *rest.Config,
+	rawYAML string,
+	defaultNamespace string,
+	dryRun bool,
+) (ApplyYAMLResult, error) {
+	h.touch()
+	return h.applyCache.Apply(ctx, restCfg, rawYAML, defaultNamespace, dryRun)
 }
 
 func (h *ClusterHandle) touch() {

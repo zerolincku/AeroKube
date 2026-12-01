@@ -47,10 +47,12 @@ func (a *App) registerRoutes(r *gin.Engine) {
 				}
 			})
 		}
-		auth := middleware.RBACAuth(deps.rbacService)
+		wsTickets := middleware.NewWSTicketStore(30 * time.Second)
+		auth := middleware.RBACAuthWithWSTickets(deps.rbacService, wsTickets)
 		perm := func(permission string) gin.HandlerFunc {
 			return middleware.RBACPermission(deps.rbacService, permission)
 		}
+		api.POST("/auth/ws-ticket", auth, middleware.IssueWSTicketHandler(wsTickets))
 		deps.rbacHandler.Register(api, auth)
 		deps.clusterHandler.Register(api, auth, perm)
 	}

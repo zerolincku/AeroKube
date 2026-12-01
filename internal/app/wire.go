@@ -1,6 +1,8 @@
 package app
 
 import (
+	"strings"
+
 	"aero-kube/internal/handler"
 	"aero-kube/internal/repository"
 	"aero-kube/internal/service"
@@ -23,9 +25,10 @@ func (a *App) wire() dependencies {
 			MaxSessions: a.cfg.Auth.MaxSessions,
 		}
 		clusterOpts = service.ClusterOptions{
-			EncryptionKey:  a.cfg.Cluster.EncryptionKey,
-			SyncInterval:   a.cfg.Cluster.SyncInterval,
-			RequestTimeout: a.cfg.Cluster.RequestTimeout,
+			EncryptionKey:        a.cfg.Cluster.EncryptionKey,
+			RequireEncryptionKey: strings.EqualFold(a.cfg.Server.Mode, "release"),
+			SyncInterval:         a.cfg.Cluster.SyncInterval,
+			RequestTimeout:       a.cfg.Cluster.RequestTimeout,
 		}
 	}
 	if a.bgPool != nil {
@@ -35,7 +38,10 @@ func (a *App) wire() dependencies {
 	}
 
 	rbacService := service.NewRBACService(repository.NewRBACRepository(a.pool), policy)
-	clusterService, _ := service.NewClusterService(repository.NewClusterRepository(a.pool), clusterOpts)
+	clusterService, err := service.NewClusterService(repository.NewClusterRepository(a.pool), clusterOpts)
+	if err != nil {
+		panic(err)
+	}
 	if clusterService != nil {
 		a.registerCloser(clusterService.Close)
 		if a.appCtx != nil && a.pool != nil {

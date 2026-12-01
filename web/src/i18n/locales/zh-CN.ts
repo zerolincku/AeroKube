@@ -926,6 +926,9 @@ export const zhCN = {
                 errorMsg: '[错误] WebSocket 连接异常',
                 fullscreen: '全屏终端',
                 exitFullscreen: '退出全屏',
+                shell: 'Shell',
+                shellAuto: '自动探测',
+                distrolessHint: '提示：目标容器可能为 distroless / scratch 极简镜像（不含 /bin/sh 或 /bin/bash），可尝试在顶栏切换 Shell 或使用日志/临时调试容器排查。',
                 status: {
                     connected: '已连接',
                     connecting: '连接中',

@@ -42,11 +42,12 @@ type ClusterStore interface {
 
 // ClusterOptions 配置集群管理服务的密钥、超时与后台巡检间隔。
 type ClusterOptions struct {
-	EncryptionKey  string
-	SyncInterval   time.Duration
-	RequestTimeout time.Duration
-	Locker         lock.DistributedLock
-	ClientManager  *kubeclient.Manager
+	EncryptionKey        string
+	RequireEncryptionKey bool
+	SyncInterval         time.Duration
+	RequestTimeout       time.Duration
+	Locker               lock.DistributedLock
+	ClientManager        *kubeclient.Manager
 }
 
 // ClusterService 提供多集群纳管、后台健康巡检以及集群原生命名空间编排逻辑。
@@ -62,6 +63,9 @@ type ClusterService struct {
 func NewClusterService(store ClusterStore, opts ClusterOptions) (*ClusterService, error) {
 	rawKey := strings.TrimSpace(opts.EncryptionKey)
 	if rawKey == "" {
+		if opts.RequireEncryptionKey {
+			return nil, errors.New("cluster.encryption_key must be configured in release mode")
+		}
 		slog.Warn("cluster.encryption_key is empty; falling back to development key")
 		rawKey = devFallbackEncryptionKey
 	}

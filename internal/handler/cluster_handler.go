@@ -58,7 +58,7 @@ type ClusterPlatformService interface {
 	GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error)
 	DeletePod(ctx context.Context, clusterID, namespace, podName string) error
 	GetPodLogs(ctx context.Context, clusterID, namespace, podName string, query model.PodLogsQuery) (model.PodLogsResult, error)
-	ExecPod(ctx context.Context, clusterID, namespace, podName, container string, stdin io.Reader, stdout, stderr io.Writer, resizeCh <-chan model.TerminalSize) error
+	ExecPod(ctx context.Context, clusterID, namespace, podName, container, shell string, stdin io.Reader, stdout, stderr io.Writer, resizeCh <-chan model.TerminalSize) error
 	ListEvents(ctx context.Context, clusterID, namespace string, query model.EventQuery) (model.RBACPage[model.K8sEventItem], error)
 
 	ListServices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceItem], error)

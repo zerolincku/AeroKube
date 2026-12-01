@@ -339,17 +339,43 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			_ = conn.WriteJSON(wsExecOutbound{Type: kind, Data: data})
 		}
 
-		// 首帧必须在 15s 内发送 SSH 认证信息
+		// 首帧握手容错循环：在 15s 超时内忽略先于 auth 到达的 resize 等控制帧，直到收到 auth 帧
 		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
-		_, firstRaw, readErr := conn.ReadMessage()
-		if readErr != nil {
-			sendFrame("error", "等待 SSH 认证参数超时或连接已断开")
-			return
-		}
-		var authFrame wsSSHAuthFrame
-		if err := json.Unmarshal(firstRaw, &authFrame); err != nil || authFrame.Type != "auth" {
-			sendFrame("error", "无效的 SSH 认证握手消息")
-			return
+		var (
+			authFrame   wsSSHAuthFrame
+			pendingCols uint16
+			pendingRows uint16
+		)
+		for {
+			_, raw, readErr := conn.ReadMessage()
+			if readErr != nil {
+				sendFrame("error", "等待 SSH 认证参数超时或连接已断开")
+				return
+			}
+			var probe wsSSHAuthFrame
+			if err := json.Unmarshal(raw, &probe); err != nil {
+				sendFrame("error", "无效的 SSH 认证握手消息")
+				return
+			}
+			if probe.Type == "resize" {
+				if probe.Cols > 0 && probe.Rows > 0 {
+					pendingCols = probe.Cols
+					pendingRows = probe.Rows
+				}
+				continue
+			}
+			if probe.Type != "auth" {
+				sendFrame("error", "无效的 SSH 认证握手消息")
+				return
+			}
+			authFrame = probe
+			if authFrame.Cols == 0 && pendingCols > 0 {
+				authFrame.Cols = pendingCols
+			}
+			if authFrame.Rows == 0 && pendingRows > 0 {
+				authFrame.Rows = pendingRows
+			}
+			break
 		}
 
 		sshCtx, cancel := context.WithCancel(ctx.Request.Context())
@@ -444,6 +470,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			return
 		}
 		container := strings.TrimSpace(ctx.Query("container"))
+		shell := strings.TrimSpace(ctx.Query("shell"))
 		conn, err := podExecUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
 		if err != nil {
 			return
@@ -516,7 +543,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			}
 		}()
 
-		execErr := h.service.ExecPod(execCtx, clusterID, ns, podName, container, stdinReader, outWriter, outWriter, resizeCh)
+		execErr := h.service.ExecPod(execCtx, clusterID, ns, podName, container, shell, stdinReader, outWriter, outWriter, resizeCh)
 		writeMu.Lock()
 		if execErr != nil && execCtx.Err() == nil {
 			_ = conn.WriteJSON(wsExecOutbound{Type: "error", Data: execErr.Error()})

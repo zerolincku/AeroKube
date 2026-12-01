@@ -15,10 +15,9 @@ import {
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import { Terminal } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
+import type { Terminal } from '@xterm/xterm';
+import type { FitAddon } from '@xterm/addon-fit';
 import '@xterm/xterm/css/xterm.css';
-import { getAccessToken } from '@/auth/session';
 import {
   clustersApi,
   type ClusterNode,
@@ -28,20 +27,14 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  buildTicketedWsURL,
+  createDarkXterm,
+  getTerminalStatusDotClass,
+  type TerminalConnectionStatus,
+} from './terminal-utils';
 
 const SAVED_SECRET_MASK = '************';
-
-function buildNodeSshWebSocketURL(clusterId: string, nodeName: string): string {
-  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/$/, '');
-  const prefix = apiBase.startsWith('http')
-    ? apiBase.replace(/^http/, 'ws')
-    : `${protocol}//${window.location.host}${apiBase}`;
-  const params = new URLSearchParams();
-  const token = getAccessToken();
-  if (token) params.set('token', token);
-  return `${prefix}/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/ssh?${params.toString()}`;
-}
 
 export function NodeWebSshSheet({
   open,
@@ -82,6 +75,7 @@ function NodeWebSshModal({
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
   const authSentRef = useRef(false);
+  const connectSeqRef = useRef(0);
 
   const [host, setHost] = useState(node.internal_ip || '');
   const [port, setPort] = useState('22');
@@ -94,7 +88,7 @@ function NodeWebSshModal({
   const [savedProfile, setSavedProfile] = useState<NodeSSHProfile | null>(null);
   const [clearingSaved, setClearingSaved] = useState(false);
 
-  const [status, setStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [status, setStatus] = useState<TerminalConnectionStatus>('disconnected');
   const [showAuthPanel, setShowAuthPanel] = useState(true);
   const [authError, setAuthError] = useState('');
   const [fullscreen, setFullscreen] = useState(false);
@@ -152,6 +146,7 @@ function NodeWebSshModal({
   }, []);
 
   const disconnect = useCallback(() => {
+    connectSeqRef.current += 1;
     authSentRef.current = false;
     if (wsRef.current) {
       wsRef.current.close();
@@ -180,21 +175,7 @@ function NodeWebSshModal({
     const el = containerRef.current;
     if (!el) return;
 
-    const term = new Terminal({
-      cursorBlink: true,
-      convertEol: true,
-      fontSize: 13.5,
-      lineHeight: 1.3,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-      theme: {
-        background: '#0b0d12',
-        foreground: '#e4e4e7',
-        cursor: '#34d399',
-        selectionBackground: '#3f3f46',
-      },
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
+    const { term, fit } = createDarkXterm();
     term.open(el);
     termRef.current = term;
     fitRef.current = fit;
@@ -243,14 +224,29 @@ function NodeWebSshModal({
     (hasSavedMatchingSecret ||
       (authType === 'password' ? password !== '' : privateKey.trim() !== ''));
 
-  const handleConnect = () => {
+  const handleConnect = async () => {
     if (!canConnect) return;
     disconnect();
+    const seq = ++connectSeqRef.current;
     setAuthError('');
     setShowAuthPanel(false);
     setStatus('connecting');
 
-    const url = buildNodeSshWebSocketURL(clusterId, node.name);
+    let url: string;
+    try {
+      url = await buildTicketedWsURL(
+        `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(node.name)}/ssh`,
+      );
+    } catch (err) {
+      if (connectSeqRef.current !== seq) return;
+      const msg = err instanceof Error ? err.message : t('pods.terminal.errorMsg');
+      termRef.current?.writeln(`\r\n\x1b[31m[error] ${msg}\x1b[0m`);
+      setAuthError(msg);
+      setStatus('disconnected');
+      return;
+    }
+
+    if (connectSeqRef.current !== seq) return;
     const ws = new WebSocket(url);
     wsRef.current = ws;
 
@@ -351,12 +347,7 @@ function NodeWebSshModal({
     }
   };
 
-  const statusDotClass =
-    status === 'connected'
-      ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.65)]'
-      : status === 'connecting'
-      ? 'bg-amber-400 animate-pulse'
-      : 'bg-zinc-500';
+  const statusDotClass = getTerminalStatusDotClass(status);
 
   const displayHost = host.trim() || node.internal_ip;
 

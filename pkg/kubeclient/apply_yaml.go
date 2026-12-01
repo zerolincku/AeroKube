@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"io"
 	"strings"
+	"sync"
+	"time"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -68,6 +70,69 @@ func ParseMultiDocYAML(rawYAML string) ([]*unstructured.Unstructured, error) {
 		return nil, fmt.Errorf("%w: no valid Kubernetes resource documents found", ErrInvalidYAMLPayload)
 	}
 	return objs, nil
+}
+
+const discoveryCacheTTL = 5 * time.Minute
+
+type discoveryApplyCache struct {
+	mu        sync.Mutex
+	dynClient dynamic.Interface
+	mapper    apimeta.RESTMapper
+	expiresAt time.Time
+}
+
+func (c *discoveryApplyCache) getOrBuild(restCfg *rest.Config, forceRefresh bool) (dynamic.Interface, apimeta.RESTMapper, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !forceRefresh && c.dynClient != nil && c.mapper != nil && time.Now().Before(c.expiresAt) {
+		return c.dynClient, c.mapper, nil
+	}
+	discoClient, err := discovery.NewDiscoveryClientForConfig(restCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	groupResources, err := restmapper.GetAPIGroupResources(discoClient)
+	if err != nil {
+		return nil, nil, err
+	}
+	mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
+	dynClient, err := dynamic.NewForConfig(restCfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	c.dynClient = dynClient
+	c.mapper = mapper
+	c.expiresAt = time.Now().Add(discoveryCacheTTL)
+	return dynClient, mapper, nil
+}
+
+// Apply 使用缓存的 RESTMapper 与 Dynamic Client 执行 Apply；遇到新安装的 CRD 未命中时自动刷新一次缓存并重试。
+func (c *discoveryApplyCache) Apply(
+	ctx context.Context,
+	restCfg *rest.Config,
+	rawYAML string,
+	defaultNamespace string,
+	dryRun bool,
+) (ApplyYAMLResult, error) {
+	if restCfg == nil {
+		return ApplyYAMLResult{}, errors.New("kubernetes rest config is nil")
+	}
+	objs, err := ParseMultiDocYAML(rawYAML)
+	if err != nil {
+		return ApplyYAMLResult{}, err
+	}
+	dynClient, mapper, err := c.getOrBuild(restCfg, false)
+	if err != nil {
+		return ApplyYAMLResult{}, err
+	}
+	res, err := applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun)
+	if err != nil && apimeta.IsNoMatchError(err) {
+		dynClient, mapper, refreshErr := c.getOrBuild(restCfg, true)
+		if refreshErr == nil {
+			return applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun)
+		}
+	}
+	return res, err
 }
 
 // ApplyMultiDocYAML 使用 Kubernetes Server-Side Apply 执行多文档 YAML 创建/更新或 Dry-Run 预检。

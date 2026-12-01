@@ -32,10 +32,32 @@ type Config struct {
 	Timeout    time.Duration
 }
 
+// ValidateHost 校验 SSH 目标主机地址，阻止回环、云元数据服务与非法地址，降低 SSRF 风险。
+func ValidateHost(host string) error {
+	host = strings.TrimSpace(host)
+	if host == "" {
+		return errors.New("SSH 目标主机地址不能为空")
+	}
+	if strings.ContainsAny(host, " \t\r\n/@\\") {
+		return errors.New("SSH 目标主机地址格式非法")
+	}
+	lower := strings.ToLower(host)
+	if lower == "localhost" || strings.HasSuffix(lower, ".localhost") ||
+		lower == "metadata" || lower == "metadata.google.internal" {
+		return fmt.Errorf("出于安全策略禁止 SSH 连接目标地址 %q", host)
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+			return fmt.Errorf("出于安全策略禁止 SSH 连接保留/回环/元数据网段地址 %q", host)
+		}
+	}
+	return nil
+}
+
 // Validate 校验 SSH 连接参数完整性。
 func (c Config) Validate() error {
-	if strings.TrimSpace(c.Host) == "" {
-		return errors.New("SSH 目标主机地址不能为空")
+	if err := ValidateHost(c.Host); err != nil {
+		return err
 	}
 	if c.Port <= 0 || c.Port > 65535 {
 		return errors.New("SSH 端口必须在 1-65535 之间")
