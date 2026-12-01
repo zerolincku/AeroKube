@@ -106,13 +106,14 @@ func (h *ClusterHandle) Close() {
 
 // Manager 维护按 (clusterID, version) 缓存的多集群客户端与 Per-Cluster Informer 句柄池。
 type Manager struct {
-	mu          sync.RWMutex
-	timeout     time.Duration
-	idleTTL     time.Duration
-	syncTimeout time.Duration
-	resync      time.Duration
-	builder     ClientBuilder
-	entries     map[string]*ClusterHandle
+	mu                sync.RWMutex
+	timeout           time.Duration
+	idleTTL           time.Duration
+	syncTimeout       time.Duration
+	resync            time.Duration
+	builder           ClientBuilder
+	useDefaultBuilder bool
+	entries           map[string]*ClusterHandle
 
 	stopReaper chan struct{}
 	closeOnce  sync.Once
@@ -131,7 +132,8 @@ func NewManagerWithOptions(timeout time.Duration, builder ClientBuilder, opts Ma
 	if timeout <= 0 {
 		timeout = 10 * time.Second
 	}
-	if builder == nil {
+	useDefault := builder == nil
+	if useDefault {
 		builder = DefaultClientBuilder
 	}
 	syncTimeout := opts.SyncTimeout
@@ -139,13 +141,14 @@ func NewManagerWithOptions(timeout time.Duration, builder ClientBuilder, opts Ma
 		syncTimeout = defaultInformerSyncTimeout
 	}
 	m := &Manager{
-		timeout:     timeout,
-		idleTTL:     opts.IdleTTL,
-		syncTimeout: syncTimeout,
-		resync:      opts.Resync,
-		builder:     builder,
-		entries:     make(map[string]*ClusterHandle),
-		stopReaper:  make(chan struct{}),
+		timeout:           timeout,
+		idleTTL:           opts.IdleTTL,
+		syncTimeout:       syncTimeout,
+		resync:            opts.Resync,
+		builder:           builder,
+		useDefaultBuilder: useDefault,
+		entries:           make(map[string]*ClusterHandle),
+		stopReaper:        make(chan struct{}),
 	}
 	if m.idleTTL > 0 {
 		go m.reapIdleLoop()
@@ -177,6 +180,13 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 	if err != nil {
 		return nil, err
 	}
+	// Informer Watch 为长连接，生产默认客户端必须使用 timeout=0，避免每 10s 被强制断连重连。
+	watchClient := client
+	if m.useDefaultBuilder {
+		if wc, _, watchErr := DefaultClientBuilder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, 0); watchErr == nil && wc != nil {
+			watchClient = wc
+		}
+	}
 
 	next := &ClusterHandle{
 		clusterID:             clusterID,
@@ -185,7 +195,7 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 		insecureSkipTLSVerify: insecureSkipTLSVerify,
 		apiServerURL:          serverURL,
 		client:                client,
-		cache:                 NewClusterCache(client, m.resync, m.syncTimeout),
+		cache:                 NewClusterCache(watchClient, m.resync, m.syncTimeout),
 	}
 	next.touch()
 

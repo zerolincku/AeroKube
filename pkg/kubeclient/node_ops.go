@@ -64,12 +64,7 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 	drainCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// 1. 先执行 Cordon，防止驱逐过程中继续调度新 Pod
-	if _, err := SetNodeUnschedulable(drainCtx, client, nodeName, true); err != nil {
-		return DrainNodeResult{}, err
-	}
-
-	// 2. 拉取调度在该节点上的全部 Pod
+	// 1. 先拉取调度在该节点上的全部 Pod 并完成安全预检（预检拦截时不应误封锁生产节点）
 	podList, err := client.CoreV1().Pods(metav1.NamespaceAll).List(drainCtx, metav1.ListOptions{
 		FieldSelector: "spec.nodeName=" + nodeName,
 	})
@@ -121,16 +116,21 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 	}
 
 	if len(daemonSetBlock) > 0 {
-		return DrainNodeResult{Node: nodeName, Cordoned: true},
+		return DrainNodeResult{Node: nodeName, Cordoned: false},
 			fmt.Errorf("%w: DaemonSet-managed pods found (%s); enable ignore_daemonsets to skip them", ErrDrainBlocked, strings.Join(daemonSetBlock, ", "))
 	}
 	if len(unmanagedBlock) > 0 {
-		return DrainNodeResult{Node: nodeName, Cordoned: true},
+		return DrainNodeResult{Node: nodeName, Cordoned: false},
 			fmt.Errorf("%w: standalone pods without controller found (%s); enable force to evict", ErrDrainBlocked, strings.Join(unmanagedBlock, ", "))
 	}
 	if len(emptyDirBlock) > 0 {
-		return DrainNodeResult{Node: nodeName, Cordoned: true},
+		return DrainNodeResult{Node: nodeName, Cordoned: false},
 			fmt.Errorf("%w: pods using emptyDir local storage found (%s); enable delete_emptydir_data to proceed", ErrDrainBlocked, strings.Join(emptyDirBlock, ", "))
+	}
+
+	// 2. 预检通过后执行 Cordon，防止驱逐过程中继续调度新 Pod
+	if _, err := SetNodeUnschedulable(drainCtx, client, nodeName, true); err != nil {
+		return DrainNodeResult{}, err
 	}
 
 	evicted := make([]string, 0, len(toEvict))
@@ -144,6 +144,14 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 
 	for _, pod := range toEvict {
 		ref := pod.Namespace + "/" + pod.Name
+		if drainCtx.Err() != nil {
+			failed = append(failed, DrainPodFailure{
+				Namespace: pod.Namespace,
+				Name:      pod.Name,
+				Reason:    "drain timeout exceeded",
+			})
+			continue
+		}
 		eviction := &policyv1.Eviction{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      pod.Name,
@@ -151,7 +159,25 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 			},
 			DeleteOptions: delOpts,
 		}
-		evictErr := client.PolicyV1().Evictions(pod.Namespace).Evict(drainCtx, eviction)
+		var evictErr error
+		for attempt := 0; attempt < 4; attempt++ {
+			evictErr = client.PolicyV1().Evictions(pod.Namespace).Evict(drainCtx, eviction)
+			if evictErr == nil || apierrors.IsNotFound(evictErr) || !apierrors.IsTooManyRequests(evictErr) {
+				break
+			}
+			// PDB 429 临时受阻时按退避重试（对齐 kubectl drain 行为）
+			backoff := time.Duration(attempt+1) * time.Second
+			timer := time.NewTimer(backoff)
+			select {
+			case <-drainCtx.Done():
+				timer.Stop()
+				evictErr = drainCtx.Err()
+			case <-timer.C:
+			}
+			if drainCtx.Err() != nil {
+				break
+			}
+		}
 		if evictErr == nil || apierrors.IsNotFound(evictErr) {
 			evicted = append(evicted, ref)
 			continue
@@ -185,6 +211,14 @@ func hasEmptyDirVolume(pod *corev1.Pod) bool {
 		}
 	}
 	return false
+}
+
+func isProtectedNodeLabel(key string) bool {
+	return strings.HasPrefix(key, "kubernetes.io/") ||
+		strings.HasPrefix(key, "beta.kubernetes.io/") ||
+		strings.HasPrefix(key, "topology.kubernetes.io/") ||
+		strings.HasPrefix(key, "node-role.kubernetes.io/") ||
+		strings.HasPrefix(key, "node.kubernetes.io/")
 }
 
 // UpdateNodeMetadata 更新节点的 Labels 与 Taints（使用 RetryOnConflict 避免与 kubelet 心跳冲突）。
@@ -225,7 +259,13 @@ func UpdateNodeMetadata(ctx context.Context, client kubernetes.Interface, nodeNa
 		}
 		updated := node.DeepCopy()
 		if labelsMap != nil {
-			clean := make(map[string]string, len(*labelsMap))
+			clean := make(map[string]string, len(*labelsMap)+len(node.Labels))
+			// 保护 Kubernetes 系统与拓扑标签，防止前端仅提交自定义标签时误清空节点调度元信息
+			for k, v := range node.Labels {
+				if isProtectedNodeLabel(k) {
+					clean[k] = v
+				}
+			}
 			for k, v := range *labelsMap {
 				k = strings.TrimSpace(k)
 				if k == "" {
@@ -236,7 +276,21 @@ func UpdateNodeMetadata(ctx context.Context, client kubernetes.Interface, nodeNa
 			updated.Labels = clean
 		}
 		if taints != nil {
-			updated.Spec.Taints = k8sTaints
+			// 保护 Kubernetes 控制器管理的系统污点（如 node.kubernetes.io/unschedulable / not-ready）
+			mergedTaints := make([]corev1.Taint, 0, len(k8sTaints)+len(node.Spec.Taints))
+			submittedKeys := make(map[string]struct{}, len(k8sTaints))
+			for _, t := range k8sTaints {
+				submittedKeys[t.Key+"|"+string(t.Effect)] = struct{}{}
+				mergedTaints = append(mergedTaints, t)
+			}
+			for _, existing := range node.Spec.Taints {
+				if strings.HasPrefix(existing.Key, "node.kubernetes.io/") {
+					if _, exists := submittedKeys[existing.Key+"|"+string(existing.Effect)]; !exists {
+						mergedTaints = append(mergedTaints, existing)
+					}
+				}
+			}
+			updated.Spec.Taints = mergedTaints
 		}
 		res, err := client.CoreV1().Nodes().Update(ctx, updated, metav1.UpdateOptions{})
 		if err != nil {

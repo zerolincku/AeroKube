@@ -2,17 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   ArrowLeft,
-  Check,
-  Copy,
   Eye,
   FileCode2,
-  Pencil,
   Puzzle,
   RefreshCw,
-  Save,
   Search,
   Trash2,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -26,6 +21,7 @@ import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
+import { YamlEditorWithDiff } from '@/components/resource-actions/YamlEditorWithDiff';
 import {
   ClusterNamespaceSelector,
   NoActiveClusterCard,
@@ -93,67 +89,55 @@ function CustomObjectDetailSheet({
   const { t } = useTranslation();
   const [detail, setDetail] = useState<CustomObjectDetail | null>(null);
   const [loading, setLoading] = useState(false);
-  const [editing, setEditing] = useState(false);
-  const [yamlDraft, setYamlDraft] = useState('');
-  const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
-
-  const loadDetail = useCallback(async () => {
-    if (!open || !clusterId || !crd || !target) return;
-    setLoading(true);
-    try {
-      const res = await k8sResourcesApi.getCustomObject(clusterId, crd.name, target.name, {
-        namespace: target.namespace || undefined,
-        version: version || undefined,
-      });
-      setDetail(res);
-      setYamlDraft(res.yaml);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : t('common.error'));
-    } finally {
-      setLoading(false);
-    }
-  }, [open, clusterId, crd, version, target, t]);
 
   useEffect(() => {
+    if (!open || !clusterId || !crd || !target) {
+      queueMicrotask(() => setDetail(null));
+      return;
+    }
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
-      if (open) {
-        setEditing(false);
-        void loadDetail();
-      } else {
-        setDetail(null);
-      }
+      setLoading(true);
+      k8sResourcesApi
+        .getCustomObject(clusterId, crd.name, target.name, {
+          namespace: target.namespace || undefined,
+          version: version || undefined,
+        })
+        .then((res) => {
+          if (active) setDetail(res);
+        })
+        .catch((err) => {
+          if (active) toast.error(err instanceof Error ? err.message : t('common.error'));
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
     });
     return () => {
       active = false;
     };
-  }, [open, loadDetail]);
+  }, [open, clusterId, crd, version, target, t]);
 
-  const handleSave = async () => {
+  const handleSave = async (nextYaml: string) => {
     if (!crd || !target) return;
-    setSaving(true);
     try {
       const updated = await k8sResourcesApi.applyCustomObjectYAML(
         clusterId,
         crd.name,
         target.name,
-        yamlDraft,
+        nextYaml,
         {
           namespace: target.namespace || undefined,
           version: version || undefined,
         },
       );
       setDetail(updated);
-      setYamlDraft(updated.yaml);
-      setEditing(false);
       toast.success(t('crds.toast.updated', { name: target.name }));
       onSaved();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('common.error'));
-    } finally {
-      setSaving(false);
+      throw err;
     }
   };
 
@@ -198,69 +182,13 @@ function CustomObjectDetailSheet({
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-medium">
-                <FileCode2 className="h-4 w-4 text-muted-foreground" />
-                <span>YAML</span>
-              </div>
-              <div className="flex items-center gap-2">
-                {!editing ? (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={async () => {
-                        await navigator.clipboard.writeText(detail.yaml);
-                        setCopied(true);
-                        toast.success(t('crds.actions.yamlCopied'));
-                        window.setTimeout(() => setCopied(false), 1500);
-                      }}
-                    >
-                      {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
-                      {t('crds.actions.copyYaml')}
-                    </Button>
-                    {canWrite && (
-                      <Button size="sm" onClick={() => setEditing(true)}>
-                        <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                        {t('crds.actions.editYaml')}
-                      </Button>
-                    )}
-                  </>
-                ) : (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={saving}
-                      onClick={() => {
-                        setYamlDraft(detail.yaml);
-                        setEditing(false);
-                      }}
-                    >
-                      <X className="mr-1.5 h-3.5 w-3.5" />
-                      {t('common.actions.cancel')}
-                    </Button>
-                    <Button size="sm" disabled={saving} onClick={() => void handleSave()}>
-                      <Save className="mr-1.5 h-3.5 w-3.5" />
-                      {saving ? t('crds.actions.saving') : t('crds.actions.save')}
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-
-            {editing ? (
-              <textarea
-                value={yamlDraft}
-                onChange={(e) => setYamlDraft(e.target.value)}
-                spellCheck={false}
-                className="min-h-[460px] w-full rounded-lg border bg-zinc-950 p-3.5 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none focus:ring-2 focus:ring-primary"
-              />
-            ) : (
-              <pre className="max-h-[500px] overflow-auto rounded-lg border bg-zinc-950 p-3.5 font-mono text-xs leading-relaxed text-zinc-100 whitespace-pre-wrap break-all">
-                {detail.yaml}
-              </pre>
-            )}
+            <YamlEditorWithDiff
+              key={`${target?.namespace ?? ''}:${target?.name ?? ''}:${detail.yaml.length}`}
+              yaml={detail.yaml}
+              canEdit={canWrite}
+              resourceLabel={target ? `${crd?.kind ?? 'CR'}/${target.name}` : undefined}
+              onSave={handleSave}
+            />
           </div>
         )}
       </SheetContent>

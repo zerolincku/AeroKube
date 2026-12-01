@@ -96,6 +96,9 @@ type ClusterPlatformService interface {
 	GetCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.CustomObjectDetail, error)
 	ApplyCustomObjectYAML(ctx context.Context, clusterID, crdName, version, namespace, objectName string, input model.ResourceYAMLInput) (model.CustomObjectDetail, error)
 	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
+
+	GetNodeMetrics(ctx context.Context, clusterID string) (model.NodeMetricsSnapshot, error)
+	GetPodMetrics(ctx context.Context, clusterID, namespace string) (model.PodMetricsSnapshot, error)
 }
 
 // PermissionGuard 构造指定权限码的路由守卫中间件。

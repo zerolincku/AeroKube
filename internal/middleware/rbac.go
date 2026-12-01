@@ -26,7 +26,8 @@ func RBACAuth(authorizer RBACAuthorizer) gin.HandlerFunc {
 func RBACAuthWithWSTickets(authorizer RBACAuthorizer, tickets *WSTicketStore) gin.HandlerFunc {
 	return func(ctx *gin.Context) {
 		ctx.Header("Cache-Control", "no-store")
-		isWS := strings.EqualFold(ctx.GetHeader("Upgrade"), "websocket")
+		isWS := ctx.Request.Method == http.MethodGet &&
+			strings.EqualFold(ctx.GetHeader("Upgrade"), "websocket")
 
 		if isWS && tickets != nil {
 			if ticket := strings.TrimSpace(ctx.Query("ticket")); ticket != "" {

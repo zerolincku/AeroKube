@@ -1,6 +1,6 @@
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Eye, FileCode2, LockKeyhole, Network, Search, Trash2 } from 'lucide-react';
+import { Eye, FileCode2, LockKeyhole, Network, Search, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   k8sResourcesApi,
@@ -13,6 +13,7 @@ import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
+import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
 import {
   ClusterNamespaceSelector,
   NoActiveClusterCard,
@@ -71,6 +72,7 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
   const [pageSize, setPageSize] = useState(20);
   const [inspectTarget, setInspectTarget] = useState<InspectResourceTarget | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<InspectResourceTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -142,10 +144,16 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
               refreshing={loading}
             />
             {canWrite && selectedClusterId && (
-              <Button size="sm" onClick={() => setApplyOpen(true)}>
-                <FileCode2 className="mr-1.5 h-4 w-4" />
-                {t('k8sResources.applyYaml.button')}
-              </Button>
+              <>
+                <Button size="sm" variant="outline" onClick={() => setApplyOpen(true)}>
+                  <FileCode2 className="mr-1.5 h-4 w-4" />
+                  {t('k8sResources.applyYaml.button')}
+                </Button>
+                <Button size="sm" onClick={() => setWizardOpen(true)}>
+                  <Sparkles className="mr-1.5 h-4 w-4" />
+                  {t('k8sResources.wizard.button')}
+                </Button>
+              </>
             )}
           </div>
         )}
@@ -561,6 +569,22 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
         defaultNamespace={selectedNamespace}
         onOpenChange={setApplyOpen}
         onApplied={() => void loadData()}
+      />
+
+      <ResourceCreateWizardDialog
+        open={wizardOpen}
+        clusterId={selectedClusterId}
+        defaultNamespace={selectedNamespace}
+        namespaces={namespaces.map((ns) => ns.name)}
+        initialKind={
+          resourceType === 'services'
+            ? 'Service'
+            : resourceType === 'configmaps'
+            ? 'ConfigMap'
+            : 'Secret'
+        }
+        onOpenChange={setWizardOpen}
+        onCreated={() => void loadData()}
       />
 
       <Dialog

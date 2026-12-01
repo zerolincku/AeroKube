@@ -241,6 +241,8 @@ func (s *ClusterService) ExecPod(
 		},
 	})
 
+	resizeCtx, cancelResize := context.WithCancel(ctx)
+	defer cancelResize()
 	var kubeResize chan kubeclient.TerminalSize
 	if resizeCh != nil {
 		kubeResize = make(chan kubeclient.TerminalSize, 8)
@@ -248,7 +250,7 @@ func (s *ClusterService) ExecPod(
 			defer close(kubeResize)
 			for {
 				select {
-				case <-ctx.Done():
+				case <-resizeCtx.Done():
 					return
 				case sz, ok := <-resizeCh:
 					if !ok {
@@ -256,7 +258,7 @@ func (s *ClusterService) ExecPod(
 					}
 					select {
 					case kubeResize <- kubeclient.TerminalSize{Cols: sz.Cols, Rows: sz.Rows}:
-					case <-ctx.Done():
+					case <-resizeCtx.Done():
 						return
 					}
 				}
@@ -386,7 +388,7 @@ func (s *ClusterService) SSHNode(
 		}
 	}
 
-	if password == "" && strings.TrimSpace(privateKey) == "" && (input.UseSavedSecret || hasExisting) && hasExisting && existingRec.SecretEncrypted != "" {
+	if password == "" && strings.TrimSpace(privateKey) == "" && input.UseSavedSecret && hasExisting && existingRec.SecretEncrypted != "" {
 		rawSecret, b64Err := base64.StdEncoding.DecodeString(existingRec.SecretEncrypted)
 		if b64Err != nil {
 			return response.Internal("解码已保存 SSH 凭证失败", b64Err)
@@ -462,6 +464,8 @@ func (s *ClusterService) SSHNode(
 		},
 	})
 
+	resizeCtx, cancelResize := context.WithCancel(ctx)
+	defer cancelResize()
 	var sshResize chan sshclient.TerminalSize
 	if resizeCh != nil {
 		sshResize = make(chan sshclient.TerminalSize, 8)
@@ -469,7 +473,7 @@ func (s *ClusterService) SSHNode(
 			defer close(sshResize)
 			for {
 				select {
-				case <-ctx.Done():
+				case <-resizeCtx.Done():
 					return
 				case sz, ok := <-resizeCh:
 					if !ok {
@@ -477,7 +481,7 @@ func (s *ClusterService) SSHNode(
 					}
 					select {
 					case sshResize <- sshclient.TerminalSize{Cols: sz.Cols, Rows: sz.Rows}:
-					case <-ctx.Done():
+					case <-resizeCtx.Done():
 						return
 					}
 				}

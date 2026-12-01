@@ -59,15 +59,28 @@ make sqlc                  # Regenerate sqlc code from db/queries/*.sql
 - [Frontend Developer Manual (ZH)](./docs/ai/前端开发规范与手册.md)
 - [RBAC API & Operations (ZH)](./docs/RBAC接口与运维.md)
 
-## Core API Index (Clusters & Native Namespaces)
+## Core API Index
 
-See [http/clusters.http](./http/clusters.http) and [http/rbac.http](./http/rbac.http):
+See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.http), [http/workloads.http](./http/workloads.http), and [http/resources.http](./http/resources.http):
 
-- `POST /api/v1/clusters/test-connection`
-- `GET /api/v1/clusters` · `POST /api/v1/clusters`
-- `GET /api/v1/clusters/:clusterId` · `PATCH /api/v1/clusters/:clusterId` · `DELETE /api/v1/clusters/:clusterId`
-- `PUT /api/v1/clusters/:clusterId/credential` · `POST /api/v1/clusters/:clusterId/sync`
-- `GET /api/v1/clusters/:clusterId/nodes`
-- `GET /api/v1/clusters/:clusterId/namespaces` · `POST /api/v1/clusters/:clusterId/namespaces`
-- `GET /api/v1/clusters/:clusterId/namespaces/:name` · `PATCH /api/v1/clusters/:clusterId/namespaces/:name` · `DELETE /api/v1/clusters/:clusterId/namespaces/:name`
-- `PUT /api/v1/clusters/:clusterId/namespaces/:name/quota`
+- **Clusters, Nodes & Live Metrics** (`clusters.read` / `clusters.write`)
+  - `POST /api/v1/clusters/test-connection`
+  - `GET / POST /api/v1/clusters` · `GET / PATCH / DELETE /api/v1/clusters/:clusterId`
+  - `PUT /api/v1/clusters/:clusterId/credential` · `POST /api/v1/clusters/:clusterId/sync`
+  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/metrics/nodes`
+  - `PUT /api/v1/clusters/:clusterId/nodes/:nodeName/cordon` · `POST .../drain` · `PATCH .../metadata`
+  - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `WS GET .../ssh`
+  - `POST /api/v1/auth/ws-ticket` (one-time WebSocket ticket for Node WebSSH, Pod Exec, Pod Live Logs)
+- **Native Namespaces & Quotas** (`namespaces.read` / `namespaces.write`)
+  - `GET / POST /api/v1/clusters/:clusterId/namespaces`
+  - `GET / PATCH / DELETE /api/v1/clusters/:clusterId/namespaces/:name` · `PUT .../quota`
+- **Workloads, Pods, Diagnostics & Apply YAML** (`workloads.read` / `workloads.write`)
+  - `POST /api/v1/clusters/:clusterId/apply-yaml` (multi-document dry-run & apply, also powers the visual creation wizard)
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / PUT .../yaml / DELETE .../:resourceName`
+  - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / DELETE .../:podName` · `GET .../metrics/pods`
+  - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../events`
+- **Network, Config, Storage & CRDs** (`resources.read` / `resources.secrets.read` / `workloads.write`)
+  - `services` / `ingresses` / `pvcs` / `storageclasses`: list, detail, apply YAML, delete
+  - `configmaps` / `secrets`: list, detail, `PUT .../data`, apply YAML, delete; Secrets support masked read & audited `POST .../reveal`
+  - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / PUT .../yaml / DELETE .../:objectName`

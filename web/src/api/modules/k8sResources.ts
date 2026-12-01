@@ -58,7 +58,7 @@ export interface WorkloadDetail extends WorkloadItem {
 
 export interface DeploymentRevisionItem {
   revision: number;
-  replicaset: string;
+  replica_set: string;
   images: string[];
   replicas: number;
   ready: number;
@@ -311,6 +311,39 @@ export interface CustomObjectItem {
 export interface CustomObjectDetail extends CustomObjectItem {
   annotations: Record<string, string>;
   yaml: string;
+}
+
+export interface NodeUsageMetric {
+  name: string;
+  cpu_milli: number;
+  memory_bytes: number;
+  timestamp: string;
+  window?: string;
+}
+
+export interface NodeMetricsSnapshot {
+  available: boolean;
+  items: Record<string, NodeUsageMetric>;
+}
+
+export interface ContainerUsageMetric {
+  name: string;
+  cpu_milli: number;
+  memory_bytes: number;
+}
+
+export interface PodUsageMetric {
+  name: string;
+  namespace: string;
+  cpu_milli: number;
+  memory_bytes: number;
+  containers: ContainerUsageMetric[];
+  timestamp: string;
+}
+
+export interface PodMetricsSnapshot {
+  available: boolean;
+  items: Record<string, PodUsageMetric>;
 }
 
 function nsBase(clusterId: string, namespace: string) {
@@ -713,4 +746,14 @@ export const k8sResourcesApi = {
       `/clusters/${clusterId}/crds/${encodeURIComponent(crdName)}/objects/${encodeURIComponent(objectName)}`,
       { params, skipGlobalError: true },
     ),
+
+  getNodeMetrics: (clusterId: string) =>
+    apiClient.get<NodeMetricsSnapshot>(`/clusters/${clusterId}/metrics/nodes`, {
+      skipGlobalError: true,
+    }),
+
+  getPodMetrics: (clusterId: string, namespace: string) =>
+    apiClient.get<PodMetricsSnapshot>(`${nsBase(clusterId, namespace)}/metrics/pods`, {
+      skipGlobalError: true,
+    }),
 };

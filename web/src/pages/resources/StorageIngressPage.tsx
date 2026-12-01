@@ -2,20 +2,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  Check,
-  Copy,
   Eye,
   FileCode2,
   Globe,
   HardDriveDownload,
   Layers3,
   Lock,
-  Pencil,
   RefreshCw,
-  Save,
   Search,
+  Sparkles,
   Trash2,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -33,6 +29,8 @@ import { ROUTE_PATHS } from '@/config/paths';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
+import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
+import { YamlEditorWithDiff } from '@/components/resource-actions/YamlEditorWithDiff';
 import {
   ClusterNamespaceSelector,
   NoActiveClusterCard,
@@ -103,11 +101,7 @@ function ExtendedResourceDetailSheet({
 }) {
   const { t } = useTranslation();
   const [yamlText, setYamlText] = useState('');
-  const [yamlDraft, setYamlDraft] = useState('');
-  const [editing, setEditing] = useState(false);
-  const [applying, setApplying] = useState(false);
   const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
 
   useEffect(() => {
     if (!open || !clusterId || !target) return;
@@ -115,7 +109,6 @@ function ExtendedResourceDetailSheet({
     queueMicrotask(() => {
       if (!active) return;
       setLoading(true);
-      setEditing(false);
       const req: Promise<IngressDetail | PVCDetail | StorageClassDetail> =
         target.kind === 'ingresses'
           ? k8sResourcesApi.getIngress(clusterId, target.namespace ?? '', target.name)
@@ -126,13 +119,11 @@ function ExtendedResourceDetailSheet({
         .then((res) => {
           if (active) {
             setYamlText(res.yaml);
-            setYamlDraft(res.yaml);
           }
         })
         .catch(() => {
           if (active) {
             setYamlText('');
-            setYamlDraft('');
           }
         })
         .finally(() => {
@@ -156,112 +147,47 @@ function ExtendedResourceDetailSheet({
         {loading ? (
           <div className="py-12 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>
         ) : (
-          <div className="mt-4 space-y-3">
-            <div className="flex flex-wrap justify-end gap-2">
-              {!editing ? (
-                <>
-                  {canWrite && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!yamlText}
-                      onClick={() => {
-                        setYamlDraft(yamlText);
-                        setEditing(true);
-                      }}
-                    >
-                      <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                      {t('workloads.detail.editYaml')}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(yamlText);
-                      setCopied(true);
-                      toast.success(t('namespaces.detail.copied'));
-                      window.setTimeout(() => setCopied(false), 1500);
-                    }}
-                  >
-                    {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
-                    {t('namespaces.detail.copyYaml')}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={applying}
-                    onClick={() => {
-                      setEditing(false);
-                      setYamlDraft(yamlText);
-                    }}
-                  >
-                    <X className="mr-1.5 h-3.5 w-3.5" />
-                    {t('workloads.detail.cancelEdit')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={applying || yamlDraft === yamlText}
-                    onClick={async () => {
-                      if (!target) return;
-                      setApplying(true);
-                      try {
-                        let updated: IngressDetail | PVCDetail | StorageClassDetail;
-                        if (target.kind === 'ingresses') {
-                          updated = await k8sResourcesApi.applyIngressYAML(
-                            clusterId,
-                            target.namespace ?? '',
-                            target.name,
-                            yamlDraft,
-                          );
-                        } else if (target.kind === 'pvcs') {
-                          updated = await k8sResourcesApi.applyPVCYAML(
-                            clusterId,
-                            target.namespace ?? '',
-                            target.name,
-                            yamlDraft,
-                          );
-                        } else {
-                          updated = await k8sResourcesApi.applyStorageClassYAML(
-                            clusterId,
-                            target.name,
-                            yamlDraft,
-                          );
-                        }
-                        setYamlText(updated.yaml);
-                        setYamlDraft(updated.yaml);
-                        setEditing(false);
-                        toast.success(t('workloads.detail.yamlApplied', { name: target.name }));
-                        onUpdated?.();
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : t('common.error'));
-                      } finally {
-                        setApplying(false);
-                      }
-                    }}
-                  >
-                    <Save className="mr-1.5 h-3.5 w-3.5" />
-                    {t('workloads.detail.applyYaml')}
-                  </Button>
-                </>
-              )}
-            </div>
-            {editing ? (
-              <textarea
-                aria-label="YAML"
-                value={yamlDraft}
-                onChange={(e) => setYamlDraft(e.target.value)}
-                spellCheck={false}
-                className="h-[68vh] w-full resize-y rounded-lg border bg-background p-4 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            ) : (
-              <pre className="max-h-[70vh] overflow-auto rounded-lg border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
-                {yamlText}
-              </pre>
-            )}
+          <div className="mt-4">
+            <YamlEditorWithDiff
+              key={`${target?.kind ?? ''}:${target?.namespace ?? ''}:${target?.name ?? ''}:${yamlText.length}`}
+              yaml={yamlText}
+              canEdit={canWrite}
+              resourceLabel={target ? `${target.kind}/${target.name}` : undefined}
+              minHeight={520}
+              onSave={async (nextYaml) => {
+                if (!target) return;
+                try {
+                  let updated: IngressDetail | PVCDetail | StorageClassDetail;
+                  if (target.kind === 'ingresses') {
+                    updated = await k8sResourcesApi.applyIngressYAML(
+                      clusterId,
+                      target.namespace ?? '',
+                      target.name,
+                      nextYaml,
+                    );
+                  } else if (target.kind === 'pvcs') {
+                    updated = await k8sResourcesApi.applyPVCYAML(
+                      clusterId,
+                      target.namespace ?? '',
+                      target.name,
+                      nextYaml,
+                    );
+                  } else {
+                    updated = await k8sResourcesApi.applyStorageClassYAML(
+                      clusterId,
+                      target.name,
+                      nextYaml,
+                    );
+                  }
+                  setYamlText(updated.yaml);
+                  toast.success(t('workloads.detail.yamlApplied', { name: target.name }));
+                  onUpdated?.();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                  throw err;
+                }
+              }}
+            />
           </div>
         )}
       </SheetContent>
@@ -291,6 +217,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
   const [pageSize, setPageSize] = useState(20);
   const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<InspectTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
 
@@ -385,10 +312,22 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
               />
             )}
             {canWrite && selectedClusterId && (
-              <Button size="sm" onClick={() => setApplyOpen(true)}>
-                <FileCode2 className="mr-1.5 h-4 w-4" />
-                {t('k8sResources.applyYaml.button')}
-              </Button>
+              <>
+                <Button
+                  size="sm"
+                  variant={resourceType === 'ingresses' ? 'outline' : 'default'}
+                  onClick={() => setApplyOpen(true)}
+                >
+                  <FileCode2 className="mr-1.5 h-4 w-4" />
+                  {t('k8sResources.applyYaml.button')}
+                </Button>
+                {resourceType === 'ingresses' && (
+                  <Button size="sm" onClick={() => setWizardOpen(true)}>
+                    <Sparkles className="mr-1.5 h-4 w-4" />
+                    {t('k8sResources.wizard.button')}
+                  </Button>
+                )}
+              </>
             )}
           </div>
         )}
@@ -782,6 +721,16 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         defaultNamespace={selectedNamespace}
         onOpenChange={setApplyOpen}
         onApplied={() => void refetch()}
+      />
+
+      <ResourceCreateWizardDialog
+        open={wizardOpen}
+        clusterId={selectedClusterId}
+        defaultNamespace={selectedNamespace}
+        namespaces={namespaces.map((ns) => ns.name)}
+        initialKind="Ingress"
+        onOpenChange={setWizardOpen}
+        onCreated={() => void refetch()}
       />
 
       <Dialog

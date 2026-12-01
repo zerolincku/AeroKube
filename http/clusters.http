@@ -40,9 +40,93 @@ Authorization: Bearer {{token}}
 POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/sync
 Authorization: Bearer {{token}}
 
+### 5.1 Patch cluster metadata
+PATCH {{baseUrl}}/api/v1/clusters/{{clusterId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "OrbStack 本地开发集群",
+  "description": "更新后的集群描述",
+  "version": {{clusterVersion}}
+}
+
+### 5.2 Rotate cluster credential
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/credential
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "kubeconfig": "{{kubeconfigContent}}",
+  "insecure_skip_tls_verify": false,
+  "version": {{clusterVersion}}
+}
+
 ### 6. List cluster nodes
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes
 Authorization: Bearer {{token}}
+
+### 6.1 Get real-time node metrics (Metrics Server)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/metrics/nodes
+Authorization: Bearer {{token}}
+
+### 6.2 Cordon / Uncordon node
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/cordon
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "unschedulable": true
+}
+
+### 6.3 Drain node
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/drain
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "ignore_daemonsets": true,
+  "delete_emptydir_data": false,
+  "force": false,
+  "grace_period_seconds": 30,
+  "timeout_seconds": 120
+}
+
+### 6.4 Update node labels and taints
+PATCH {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/metadata
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "labels": {
+    "workload-tier": "general"
+  },
+  "taints": [
+    {
+      "key": "dedicated",
+      "value": "gpu",
+      "effect": "NoSchedule"
+    }
+  ]
+}
+
+### 6.5 Get saved node SSH profile
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/profile
+Authorization: Bearer {{token}}
+
+### 6.6 Delete saved node SSH profile
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/profile
+Authorization: Bearer {{token}}
+
+### 6.7 Issue one-time WebSocket ticket (for Node WebSSH, Pod Exec, Pod Live Logs)
+# WebSocket URL examples:
+#   ws://{{host}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh?ticket={{wsTicket}}
+#   ws://{{host}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/exec?container=app&shell=/bin/sh&ticket={{wsTicket}}
+#   ws://{{host}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/logs/stream?container=app&tail_lines=200&timestamps=true&ticket={{wsTicket}}
+POST {{baseUrl}}/api/v1/auth/ws-ticket
+Authorization: Bearer {{token}}
+
+> {% client.global.set("wsTicket", response.body.ticket); %}
 
 ### 7. List cluster native namespaces
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces?page=1&page_size=20&hide_system=false

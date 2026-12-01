@@ -1,0 +1,108 @@
+### AeroKube Workloads, Pods, Logs, Events & Apply-YAML API Examples
+### Set {{baseUrl}}, {{token}}, {{clusterId}}, {{namespace}} in your local HTTP client environment.
+
+### 1. Apply multi-document YAML (Dry-Run preflight)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/apply-yaml
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "default_namespace": "default",
+  "dry_run": true,
+  "yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: demo-nginx\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: demo-nginx\n  template:\n    metadata:\n      labels:\n        app: demo-nginx\n    spec:\n      containers:\n        - name: nginx\n          image: nginx:1.27-alpine\n          ports:\n            - containerPort: 80\n"
+}
+
+### 2. Apply multi-document YAML (Execute)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/apply-yaml
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "default_namespace": "default",
+  "dry_run": false,
+  "yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: demo-nginx\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: demo-nginx\n  template:\n    metadata:\n      labels:\n        app: demo-nginx\n    spec:\n      containers:\n        - name: nginx\n          image: nginx:1.27-alpine\n          ports:\n            - containerPort: 80\n"
+}
+
+### 3. List workloads (kind: deployments | statefulsets | daemonsets | jobs | cronjobs; namespace: _all or concrete namespace)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 4. Get workload detail & clean YAML
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx
+Authorization: Bearer {{token}}
+
+### 5. Scale Deployment / StatefulSet
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/scale
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "replicas": 2
+}
+
+### 6. Rolling restart Deployment / StatefulSet / DaemonSet
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/restart
+Authorization: Bearer {{token}}
+
+### 7. Suspend or resume Deployment / CronJob / Job
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/suspend
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "suspended": false
+}
+
+### 8. List Deployment rollout revisions
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/revisions
+Authorization: Bearer {{token}}
+
+### 9. Rollback Deployment (revision <= 0 rolls back to previous revision)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/rollback
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "revision": 0
+}
+
+### 10. Trigger CronJob manually
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/cronjobs/demo-cron/trigger
+Authorization: Bearer {{token}}
+
+### 11. Update workload via YAML
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/yaml
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: demo-nginx\n  namespace: default\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: demo-nginx\n  template:\n    metadata:\n      labels:\n        app: demo-nginx\n    spec:\n      containers:\n        - name: nginx\n          image: nginx:1.27-alpine\n"
+}
+
+### 12. Delete workload
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx
+Authorization: Bearer {{token}}
+
+### 13. List Pods (namespace: _all or concrete namespace)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/pods?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 14. Get real-time Pod metrics (Metrics Server)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/metrics/pods
+Authorization: Bearer {{token}}
+
+### 15. Get Pod detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}
+Authorization: Bearer {{token}}
+
+### 16. Get Pod logs (HTTP snapshot)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/logs?container=nginx&tail_lines=200&timestamps=true
+Authorization: Bearer {{token}}
+
+### 17. Delete Pod
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}
+Authorization: Bearer {{token}}
+
+### 18. List Kubernetes Events
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/events?page=1&page_size=50
+Authorization: Bearer {{token}}

@@ -111,7 +111,7 @@ pkg/outbox/             事务性 Outbox 消息发布器
 pkg/queue/              PGMQ / RabbitMQ 消息队列与 Topic 广播抽象
 web/                    AeroKube React 云管前端控制台
 docs/ai/                前后端 AI 协作与工程开发规范手册
-http/                   HTTP 接口联调示例（rbac.http）
+http/                   HTTP 接口联调示例（rbac.http / clusters.http / workloads.http / resources.http / health.http）
 ```
 
 ## 开发规范文档
@@ -121,24 +121,30 @@ http/                   HTTP 接口联调示例（rbac.http）
 - [前端开发规范与手册](./docs/ai/前端开发规范与手册.md)
 - [RBAC 接口与运维说明](./docs/RBAC接口与运维.md)
 
-## 核心 API 索引（一期：多集群与原生命名空间）
+## 核心 API 索引
 
-完整请求示例见 [http/clusters.http](./http/clusters.http) 与 [http/rbac.http](./http/rbac.http)：
+完整请求示例见 [http/rbac.http](./http/rbac.http)、[http/clusters.http](./http/clusters.http)、[http/workloads.http](./http/workloads.http) 与 [http/resources.http](./http/resources.http)：
 
-- **集群纳管与节点查询**（`clusters.read` / `clusters.write`）
+- **集群纳管、节点运维与实时指标**（`clusters.read` / `clusters.write`）
   - `POST /api/v1/clusters/test-connection`：KubeConfig 安全校验与连通性预检
-  - `GET /api/v1/clusters`：集群分页查询与全局容量统计
-  - `POST /api/v1/clusters`：直连模式接入新集群（AES-256-GCM 凭证加密存储）
-  - `GET /api/v1/clusters/:clusterId`：集群详情与水位快照
-  - `PATCH /api/v1/clusters/:clusterId`：更新集群信息或启停巡检
-  - `PUT /api/v1/clusters/:clusterId/credential`：轮换集群连接凭证
-  - `POST /api/v1/clusters/:clusterId/sync`：手动触发即时同步
-  - `DELETE /api/v1/clusters/:clusterId`：软删除解除纳管
-  - `GET /api/v1/clusters/:clusterId/nodes`：实时查询集群节点列表与资源水位
+  - `GET /api/v1/clusters` · `POST /api/v1/clusters`：集群分页查询、全局容量统计与直连导入（AES-256-GCM 凭证加密）
+  - `GET /api/v1/clusters/:clusterId` · `PATCH /api/v1/clusters/:clusterId` · `DELETE /api/v1/clusters/:clusterId`：集群详情、更新与软删除
+  - `PUT /api/v1/clusters/:clusterId/credential` · `POST /api/v1/clusters/:clusterId/sync`：凭证轮换与手动同步
+  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/metrics/nodes`：节点列表与 Metrics Server 实时水位
+  - `PUT /api/v1/clusters/:clusterId/nodes/:nodeName/cordon` · `POST .../drain` · `PATCH .../metadata`：节点封锁/恢复、驱逐与标签/污点管理
+  - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `WS GET .../ssh`：节点 SSH 配置管理与 WebSSH 终端
+  - `POST /api/v1/auth/ws-ticket`：签发一次性 WebSocket 鉴权票据（用于节点 WebSSH、Pod Exec、Pod 实时日志流）
 - **集群原生 Namespace 与配额管理**（`namespaces.read` / `namespaces.write`）
-  - `GET /api/v1/clusters/:clusterId/namespaces`：查询原生命名空间列表与实时配额使用率
-  - `POST /api/v1/clusters/:clusterId/namespaces`：创建原生命名空间（支持同步配置 ResourceQuota）
-  - `GET /api/v1/clusters/:clusterId/namespaces/:name`：查看命名空间详情、配额与干净 YAML
-  - `PATCH /api/v1/clusters/:clusterId/namespaces/:name`：更新中文别名、备注与 Labels
+  - `GET / POST /api/v1/clusters/:clusterId/namespaces`：查询原生命名空间与配额使用率、创建命名空间
+  - `GET / PATCH / DELETE /api/v1/clusters/:clusterId/namespaces/:name`：命名空间详情/YAML、别名/Labels 维护与安全删除
   - `PUT /api/v1/clusters/:clusterId/namespaces/:name/quota`：维护受管 ResourceQuota 与 LimitRange
-  - `DELETE /api/v1/clusters/:clusterId/namespaces/:name`：删除非系统保护命名空间
+- **工作负载、Pod 诊断与 Apply YAML**（`workloads.read` / `workloads.write`）
+  - `POST /api/v1/clusters/:clusterId/apply-yaml`：多文档 YAML 预检（`dry_run`）与集群级应用（同时支撑可视化表单创建向导）
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / PUT .../yaml / DELETE .../:resourceName`：Deployment / StatefulSet / DaemonSet / Job / CronJob 查询、编辑与删除
+  - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`：扩缩容、滚动重启、CronJob 触发、暂停恢复与 Deployment 版本回滚
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / DELETE .../:podName` · `GET .../metrics/pods`：Pod 列表、详情、删除与实时指标
+  - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../events`：Pod 日志、实时日志流、Web Terminal 与事件查询
+- **网络、配置、存储与 CRD 扩展**（`resources.read` / `resources.secrets.read` / `workloads.write`）
+  - `services` / `ingresses` / `pvcs` / `storageclasses`：列表、详情、YAML 更新与删除
+  - `configmaps` / `secrets`：列表、详情、KV 数据更新（`PUT .../data`）、YAML 更新与删除；Secret 支持脱敏查看与显式审计解密（`POST .../reveal`）
+  - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / PUT .../yaml / DELETE .../:objectName`：CRD 与 CustomObject 浏览及 CRUD

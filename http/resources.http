@@ -1,0 +1,123 @@
+### AeroKube Services, ConfigMaps, Secrets, Ingresses, Storage & CRD API Examples
+### Set {{baseUrl}}, {{token}}, {{clusterId}} in your local HTTP client environment.
+
+### 1. List Services
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/services?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 2. Get Service detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/services/demo-nginx
+Authorization: Bearer {{token}}
+
+### 3. Update Service YAML
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/services/demo-nginx/yaml
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: demo-nginx\n  namespace: default\nspec:\n  type: ClusterIP\n  selector:\n    app: demo-nginx\n  ports:\n    - port: 80\n      targetPort: 80\n"
+}
+
+### 4. Delete Service
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/services/demo-nginx
+Authorization: Bearer {{token}}
+
+### 5. List ConfigMaps
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/configmaps?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 6. Get ConfigMap detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/configmaps/demo-config
+Authorization: Bearer {{token}}
+
+### 7. Update ConfigMap key-value data
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/configmaps/demo-config/data
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "data": {
+    "APP_ENV": "production",
+    "LOG_LEVEL": "info"
+  }
+}
+
+### 8. Delete ConfigMap
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/configmaps/demo-config
+Authorization: Bearer {{token}}
+
+### 9. List Secrets
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/secrets?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 10. Get Secret detail (masked)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/secrets/demo-secret
+Authorization: Bearer {{token}}
+
+### 11. Reveal Secret plaintext values (requires resources.secrets.read & emits audit log)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/secrets/demo-secret/reveal
+Authorization: Bearer {{token}}
+
+### 12. Update Secret key-value data
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/secrets/demo-secret/data
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "data": {
+    "DB_USER": "app",
+    "DB_PASS": "change-me"
+  }
+}
+
+### 13. Delete Secret
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/secrets/demo-secret
+Authorization: Bearer {{token}}
+
+### 14. List Ingresses
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/ingresses?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 15. Get Ingress detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/ingresses/demo-ingress
+Authorization: Bearer {{token}}
+
+### 16. Delete Ingress
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/ingresses/demo-ingress
+Authorization: Bearer {{token}}
+
+### 17. List PersistentVolumeClaims (PVCs)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pvcs?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 18. Get PVC detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pvcs/demo-data
+Authorization: Bearer {{token}}
+
+### 19. Delete PVC
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pvcs/demo-data
+Authorization: Bearer {{token}}
+
+### 20. List StorageClasses
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/storageclasses?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 21. Get StorageClass detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/storageclasses/local-path
+Authorization: Bearer {{token}}
+
+### 22. List CustomResourceDefinitions (CRDs)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/crds?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 23. List CustomObjects for a CRD
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/crds/{{crdName}}/objects?namespace=_all&page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 24. Get CustomObject detail
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/crds/{{crdName}}/objects/{{objectName}}?namespace=default
+Authorization: Bearer {{token}}
+
+### 25. Delete CustomObject
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/crds/{{crdName}}/objects/{{objectName}}?namespace=default
+Authorization: Bearer {{token}}

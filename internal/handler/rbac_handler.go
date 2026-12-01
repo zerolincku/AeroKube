@@ -149,8 +149,12 @@ func (handler *RBACHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc)
 	secured := api.Group("", auth)
 	handler.registerSelfService(secured)
 	secured.POST("/auth/logout", func(ctx *gin.Context) {
-		token := strings.Fields(ctx.GetHeader("Authorization"))[1]
-		rbacResult(ctx, gin.H{"logged_out": true}, handler.service.Logout(ctx.Request.Context(), token))
+		parts := strings.Fields(ctx.GetHeader("Authorization"))
+		if len(parts) < 2 {
+			response.Error(ctx, response.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要 Bearer 身份凭证", nil))
+			return
+		}
+		rbacResult(ctx, gin.H{"logged_out": true}, handler.service.Logout(ctx.Request.Context(), parts[1]))
 	})
 	secured.GET("/auth/me", func(ctx *gin.Context) {
 		result, err := handler.service.Me(ctx.Request.Context())

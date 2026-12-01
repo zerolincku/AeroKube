@@ -211,10 +211,16 @@ func applyUnstructuredObjects(
 		gvk := obj.GroupVersionKind()
 		mapping, err := mapper.RESTMapping(schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}, gvk.Version)
 		if err != nil {
-			return ApplyYAMLResult{DryRun: dryRun, Items: items}, fmt.Errorf("%w: unknown resource %s/%s: %v", ErrInvalidYAMLPayload, gvk.GroupVersion().String(), gvk.Kind, err)
+			return ApplyYAMLResult{DryRun: dryRun, Items: items}, fmt.Errorf("%w: unknown resource %s/%s: %w", ErrInvalidYAMLPayload, gvk.GroupVersion().String(), gvk.Kind, err)
 		}
 
+		// 清理从实时集群复制的只读/冲突字段，避免 Server-Side Apply 触发 UID / resourceVersion / status 报错
 		obj.SetManagedFields(nil)
+		obj.SetResourceVersion("")
+		obj.SetUID("")
+		obj.SetCreationTimestamp(metav1.Time{})
+		obj.SetGeneration(0)
+		unstructured.RemoveNestedField(obj.Object, "status")
 		var dr dynamic.ResourceInterface
 		ns := strings.TrimSpace(obj.GetNamespace())
 		if mapping.Scope.Name() == apimeta.RESTScopeNameNamespace {

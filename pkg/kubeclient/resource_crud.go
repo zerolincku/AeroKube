@@ -165,6 +165,7 @@ func ApplyConfigMapYAML(ctx context.Context, client kubernetes.Interface, namesp
 }
 
 // ApplySecretYAML 严格校验并更新 Secret YAML。
+// 若提交的 YAML 基于脱敏预览编辑（包含 "***REDACTED***" 占位符），自动保留集群中原 Secret 字节，避免覆盖生产密钥。
 func ApplySecretYAML(ctx context.Context, client kubernetes.Interface, namespace, name, rawYAML string) (SecretDetail, error) {
 	if err := ValidateNamespaceName(namespace); err != nil {
 		return SecretDetail{}, err
@@ -179,9 +180,35 @@ func ApplySecretYAML(ctx context.Context, client kubernetes.Interface, namespace
 	}
 	obj.Namespace = namespace
 	obj.ManagedFields = nil
-	if obj.ResourceVersion == "" {
-		if cur, err := client.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
+
+	cur, getErr := client.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
+	if getErr == nil && cur != nil {
+		if obj.ResourceVersion == "" {
 			obj.ResourceVersion = cur.ResourceVersion
+		}
+		if len(obj.StringData) > 0 {
+			for k, v := range obj.StringData {
+				if v == secretRedactedValue {
+					if orig, ok := cur.Data[k]; ok {
+						if obj.Data == nil {
+							obj.Data = make(map[string][]byte)
+						}
+						obj.Data[k] = append([]byte(nil), orig...)
+						delete(obj.StringData, k)
+					}
+				}
+			}
+		}
+		if obj.Annotations != nil && obj.Annotations["kubectl.kubernetes.io/last-applied-configuration"] == secretRedactedValue {
+			if cur.Annotations != nil {
+				if origAnn, ok := cur.Annotations["kubectl.kubernetes.io/last-applied-configuration"]; ok {
+					obj.Annotations["kubectl.kubernetes.io/last-applied-configuration"] = origAnn
+				} else {
+					delete(obj.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+				}
+			} else {
+				delete(obj.Annotations, "kubectl.kubernetes.io/last-applied-configuration")
+			}
 		}
 	}
 	if _, err := client.CoreV1().Secrets(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
@@ -284,6 +311,12 @@ func UpdateSecretData(ctx context.Context, client kubernetes.Interface, namespac
 		for k, v := range data {
 			k = strings.TrimSpace(k)
 			if k == "" {
+				continue
+			}
+			// 保护二进制或脱敏占位符，避免可视化编辑把原二进制密钥覆盖成占位文本
+			if orig, exists := sec.Data[k]; exists &&
+				(v == secretRedactedValue || (strings.HasPrefix(v, "<binary ") && strings.HasSuffix(v, " bytes>"))) {
+				nextData[k] = append([]byte(nil), orig...)
 				continue
 			}
 			nextData[k] = []byte(v)

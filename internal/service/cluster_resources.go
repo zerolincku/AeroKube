@@ -541,6 +541,9 @@ func (s *ClusterService) RevealSecretValues(ctx context.Context, clusterID, name
 
 func paginateItems[T any](filtered []T, reqPage, reqPageSize, defaultSize int) model.RBACPage[T] {
 	pageNum := max(reqPage, 1)
+	if pageNum > 1_000_000 {
+		pageNum = 1_000_000
+	}
 	pageSize := reqPageSize
 	if pageSize <= 0 {
 		pageSize = defaultSize
@@ -548,7 +551,11 @@ func paginateItems[T any](filtered []T, reqPage, reqPageSize, defaultSize int) m
 		pageSize = 200
 	}
 	total := len(filtered)
-	start := min((pageNum-1)*pageSize, total)
+	offset := int64(pageNum-1) * int64(pageSize)
+	start := total
+	if offset >= 0 && offset < int64(total) {
+		start = int(offset)
+	}
 	end := min(start+pageSize, total)
 	return model.RBACPage[T]{
 		Items:    filtered[start:end],

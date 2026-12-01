@@ -350,16 +350,17 @@ func (s *ClusterService) Patch(ctx context.Context, id string, input model.Clust
 	if input.Labels != nil {
 		updated.Labels = cleanStringMap(*input.Labels)
 	}
+	needInvalidate := false
 	if input.ProxyURL != nil {
 		proxy := strings.TrimSpace(*input.ProxyURL)
 		if proxy != updated.ProxyURL {
 			updated.ProxyURL = proxy
-			s.clients.Invalidate(id)
+			needInvalidate = true
 		}
 	}
 	if input.InsecureSkipTLSVerify != nil && *input.InsecureSkipTLSVerify != updated.InsecureSkipTLSVerify {
 		updated.InsecureSkipTLSVerify = *input.InsecureSkipTLSVerify
-		s.clients.Invalidate(id)
+		needInvalidate = true
 	}
 	reEnabled := false
 	if input.Enabled != nil && *input.Enabled != current.Enabled {
@@ -367,7 +368,7 @@ func (s *ClusterService) Patch(ctx context.Context, id string, input model.Clust
 		if !updated.Enabled {
 			updated.Status = "disabled"
 			updated.StatusMessage = "集群已停用巡检与操作"
-			s.clients.Invalidate(id)
+			needInvalidate = true
 		} else {
 			updated.Status = "unknown"
 			updated.StatusMessage = ""
@@ -398,6 +399,9 @@ func (s *ClusterService) Patch(ctx context.Context, id string, input model.Clust
 	saved, err := s.store.UpdateMetadata(ctx, updated, input.Version, audit)
 	if err != nil {
 		return model.Cluster{}, mapStoreErr(err)
+	}
+	if needInvalidate {
+		s.clients.Invalidate(id)
 	}
 	if reEnabled {
 		if synced, syncErr := s.syncClusterRecord(ctx, saved); syncErr == nil {
@@ -653,6 +657,9 @@ func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, q
 	}
 
 	pageNum := max(query.Page, 1)
+	if pageNum > 1_000_000 {
+		pageNum = 1_000_000
+	}
 	pageSize := query.PageSize
 	if pageSize <= 0 {
 		pageSize = 20
@@ -661,7 +668,11 @@ func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, q
 	}
 
 	total := len(filtered)
-	start := min((pageNum-1)*pageSize, total)
+	offset := int64(pageNum-1) * int64(pageSize)
+	start := total
+	if offset >= 0 && offset < int64(total) {
+		start = int(offset)
+	}
 	end := min(start+pageSize, total)
 
 	page.Items = filtered[start:end]

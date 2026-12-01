@@ -8,6 +8,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { LabelWithTooltip } from '@/components/ui/info-tooltip';
 import { Progress } from '@/components/ui/progress';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 
 const ENV_BADGE_CLASSES: Record<ClusterEnvironment, string> = {
   prod: 'border-rose-200 bg-rose-50 text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300',
@@ -231,5 +232,99 @@ export function ClusterOnboardingCard({
         })}
       </div>
     </div>
+  );
+}
+
+/**
+ * 节点 CPU / 内存水位条（单进度条 + 次级请求量文本 + 鼠标悬浮详细说明卡片）。
+ */
+export function NodeResourceUsageBar({
+  kind,
+  liveValue,
+  requestedValue,
+  allocatableValue,
+  capacityValue,
+}: {
+  kind: 'cpu' | 'memory';
+  liveValue?: number | null;
+  requestedValue: number;
+  allocatableValue: number;
+  capacityValue?: number;
+}) {
+  const { t } = useTranslation();
+  const formatVal = kind === 'cpu' ? formatCPUMilli : formatBytes;
+  const hasLive = liveValue !== undefined && liveValue !== null;
+  const reqPct = calcUsagePercent(requestedValue, allocatableValue);
+  const livePct = hasLive ? calcUsagePercent(liveValue, allocatableValue) : null;
+  const barPct = hasLive && livePct !== null ? livePct : reqPct;
+  const primaryText = hasLive ? formatVal(liveValue) : formatVal(requestedValue);
+
+  return (
+    <TooltipProvider delayDuration={150}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <div className="cursor-help space-y-1">
+            <div className="flex items-baseline justify-between gap-2 font-mono text-xs">
+              <span className={hasLive ? 'font-medium text-foreground' : ''}>
+                {primaryText}
+                <span className="text-muted-foreground"> / {formatVal(allocatableValue)}</span>
+              </span>
+              <span
+                className={cn(
+                  'text-[11px] tabular-nums',
+                  hasLive ? 'font-medium text-foreground' : 'text-muted-foreground',
+                )}
+              >
+                {barPct}%
+              </span>
+            </div>
+            <Progress
+              value={barPct}
+              variant={progressVariantForPercent(barPct)}
+              className="h-1.5"
+            />
+            {hasLive && (
+              <div className="font-mono text-[11px] text-muted-foreground">
+                {t('metrics.reqLabel')} {formatVal(requestedValue)} ({reqPct}%)
+              </div>
+            )}
+          </div>
+        </TooltipTrigger>
+        <TooltipContent side="top" align="start" className="w-64 space-y-1.5 p-3 text-xs">
+          <div className="font-semibold">
+            {kind === 'cpu' ? t('metrics.tooltip.cpuTitle') : t('metrics.tooltip.memTitle')}
+          </div>
+          <div className="space-y-1 font-mono text-[11px]">
+            {hasLive && livePct !== null && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="opacity-80">{t('metrics.tooltip.liveUsage')}</span>
+                <span className="font-semibold">
+                  {formatVal(liveValue)} ({livePct}%)
+                </span>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-3">
+              <span className="opacity-80">{t('metrics.tooltip.requested')}</span>
+              <span>
+                {formatVal(requestedValue)} ({reqPct}%)
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-3">
+              <span className="opacity-80">{t('metrics.tooltip.allocatable')}</span>
+              <span>{formatVal(allocatableValue)}</span>
+            </div>
+            {capacityValue !== undefined && capacityValue > 0 && capacityValue !== allocatableValue && (
+              <div className="flex items-center justify-between gap-3">
+                <span className="opacity-80">{t('metrics.tooltip.capacity')}</span>
+                <span>{formatVal(capacityValue)}</span>
+              </div>
+            )}
+          </div>
+          <div className="border-t border-background/20 pt-1.5 text-[11px] leading-snug opacity-80">
+            {hasLive ? t('metrics.tooltip.liveHint') : t('metrics.tooltip.reqOnlyHint')}
+          </div>
+        </TooltipContent>
+      </Tooltip>
+    </TooltipProvider>
   );
 }

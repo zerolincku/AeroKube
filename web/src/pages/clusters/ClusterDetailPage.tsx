@@ -8,12 +8,16 @@ import {
   type Cluster,
   type ClusterNode,
 } from '@/api/modules/clusters';
+import {
+  k8sResourcesApi,
+  type NodeMetricsSnapshot,
+} from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
-import { ClusterEnvBadge } from '@/components/clusters/cluster-ui';
+import { ClusterEnvBadge, NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -48,6 +52,7 @@ interface ClusterDetailBundle {
   cluster: Cluster;
   allClusters: Cluster[];
   nodes: ClusterNode[];
+  nodeMetrics: NodeMetricsSnapshot;
 }
 
 export default function ClusterDetailPage() {
@@ -69,17 +74,22 @@ export default function ClusterDetailPage() {
       clustersApi.list({ page: 1, page_size: 100 }),
     ]);
     let nodeItems: ClusterNode[] = [];
+    let nodeMetrics: NodeMetricsSnapshot = { available: false, items: {} };
     if (detail.enabled) {
-      try {
-        nodeItems = await clustersApi.listNodes(clusterId);
-      } catch {
-        nodeItems = [];
-      }
+      const [nodesRes, metricsRes] = await Promise.all([
+        clustersApi.listNodes(clusterId).catch(() => [] as ClusterNode[]),
+        k8sResourcesApi
+          .getNodeMetrics(clusterId)
+          .catch(() => ({ available: false, items: {} }) as NodeMetricsSnapshot),
+      ]);
+      nodeItems = nodesRes;
+      nodeMetrics = metricsRes;
     }
     return {
       cluster: detail,
       allClusters: listRes.items,
       nodes: nodeItems,
+      nodeMetrics,
     };
   }, [clusterId]);
 
@@ -90,6 +100,7 @@ export default function ClusterDetailPage() {
   const cluster = data?.cluster ?? null;
   const allClusters = data?.allClusters ?? [];
   const nodes = data?.nodes ?? [];
+  const nodeMetrics = data?.nodeMetrics;
 
   const handleSync = async () => {
     if (!cluster) return;
@@ -412,8 +423,7 @@ export default function ClusterDetailPage() {
                       </TableRow>
                     ) : (
                       nodes.map((node) => {
-                        const nCpuPct = calcUsagePercent(node.cpu_requested_milli, node.cpu_allocatable_milli);
-                        const nMemPct = calcUsagePercent(node.memory_requested_bytes, node.memory_allocatable_bytes);
+                        const liveMetric = nodeMetrics?.available ? nodeMetrics.items[node.name] : undefined;
                         return (
                           <TableRow key={node.name}>
                             <TableCell>
@@ -458,23 +468,23 @@ export default function ClusterDetailPage() {
                             <TableCell className="text-xs">
                               {node.pod_count} / {node.pod_capacity}
                             </TableCell>
-                            <TableCell className="w-40">
-                              <div className="space-y-1 text-xs">
-                                <div className="flex justify-between">
-                                  <span>{formatCPUMilli(node.cpu_requested_milli)}</span>
-                                  <span className="text-muted-foreground">{nCpuPct}%</span>
-                                </div>
-                                <Progress value={nCpuPct} className="h-1.5" />
-                              </div>
+                            <TableCell className="w-48">
+                              <NodeResourceUsageBar
+                                kind="cpu"
+                                liveValue={liveMetric?.cpu_milli}
+                                requestedValue={node.cpu_requested_milli}
+                                allocatableValue={node.cpu_allocatable_milli}
+                                capacityValue={node.cpu_capacity_milli}
+                              />
                             </TableCell>
-                            <TableCell className="w-40">
-                              <div className="space-y-1 text-xs">
-                                <div className="flex justify-between">
-                                  <span>{formatBytes(node.memory_requested_bytes)}</span>
-                                  <span className="text-muted-foreground">{nMemPct}%</span>
-                                </div>
-                                <Progress value={nMemPct} className="h-1.5" />
-                              </div>
+                            <TableCell className="w-48">
+                              <NodeResourceUsageBar
+                                kind="memory"
+                                liveValue={liveMetric?.memory_bytes}
+                                requestedValue={node.memory_requested_bytes}
+                                allocatableValue={node.memory_allocatable_bytes}
+                                capacityValue={node.memory_capacity_bytes}
+                              />
                             </TableCell>
                           </TableRow>
                         );

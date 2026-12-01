@@ -445,3 +445,41 @@ type CustomObjectDetail struct {
 	Annotations map[string]string `json:"annotations"`
 	YAML        string            `json:"yaml"`
 }
+
+// NodeUsageMetric 表示单个节点的实时 CPU 与内存用量。
+type NodeUsageMetric struct {
+	Name        string    `json:"name"`
+	CPUMilli    int64     `json:"cpu_milli"`
+	MemoryBytes int64     `json:"memory_bytes"`
+	Timestamp   time.Time `json:"timestamp"`
+	Window      string    `json:"window,omitempty"`
+}
+
+// NodeMetricsSnapshot 汇总集群节点实时指标（Metrics Server 未安装时 Available=false）。
+type NodeMetricsSnapshot struct {
+	Available bool                       `json:"available"`
+	Items     map[string]NodeUsageMetric `json:"items"`
+}
+
+// ContainerUsageMetric 表示单个容器的实时 CPU 与内存用量。
+type ContainerUsageMetric struct {
+	Name        string `json:"name"`
+	CPUMilli    int64  `json:"cpu_milli"`
+	MemoryBytes int64  `json:"memory_bytes"`
+}
+
+// PodUsageMetric 表示单个 Pod 的实时 CPU 与内存聚合用量。
+type PodUsageMetric struct {
+	Name        string                 `json:"name"`
+	Namespace   string                 `json:"namespace"`
+	CPUMilli    int64                  `json:"cpu_milli"`
+	MemoryBytes int64                  `json:"memory_bytes"`
+	Containers  []ContainerUsageMetric `json:"containers"`
+	Timestamp   time.Time              `json:"timestamp"`
+}
+
+// PodMetricsSnapshot 汇总命名空间（或 _all）Pod 实时指标，Key 为 "namespace/name"。
+type PodMetricsSnapshot struct {
+	Available bool                      `json:"available"`
+	Items     map[string]PodUsageMetric `json:"items"`
+}

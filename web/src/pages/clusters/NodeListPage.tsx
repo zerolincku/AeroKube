@@ -22,17 +22,16 @@ import {
   type NodeDrainResult,
   type NodeTaint,
 } from '@/api/modules/clusters';
+import {
+  k8sResourcesApi,
+  type NodeMetricsSnapshot,
+} from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
-import {
-  calcUsagePercent,
-  formatBytes,
-  formatCPUMilli,
-  progressVariantForPercent,
-} from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
+import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
 import { NodeWebSshSheet } from '@/components/resource-actions/NodeWebSshSheet';
 import { ALL_NAMESPACES, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
 import { useFetchData } from '@/hooks/use-fetch-data';
@@ -43,7 +42,6 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
-import { Progress } from '@/components/ui/progress';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { EmptyState } from '@/components/ui/empty-state';
 import {
@@ -114,8 +112,19 @@ export default function NodeListPage() {
   };
 
   const fetchNodes = useCallback(async () => {
-    if (!selectedClusterId) return [] as ClusterNode[];
-    return clustersApi.listNodes(selectedClusterId);
+    if (!selectedClusterId) {
+      return {
+        nodes: [] as ClusterNode[],
+        metrics: { available: false, items: {} } as NodeMetricsSnapshot,
+      };
+    }
+    const [nodeList, metricsSnap] = await Promise.all([
+      clustersApi.listNodes(selectedClusterId),
+      k8sResourcesApi
+        .getNodeMetrics(selectedClusterId)
+        .catch(() => ({ available: false, items: {} }) as NodeMetricsSnapshot),
+    ]);
+    return { nodes: nodeList, metrics: metricsSnap };
   }, [selectedClusterId]);
 
   const {
@@ -127,8 +136,10 @@ export default function NodeListPage() {
     requestKey: `nodes:${selectedClusterId}`,
   });
 
+  const nodeMetrics = nodesData?.metrics;
+
   const filtered = useMemo(() => {
-    const list = nodesData ?? [];
+    const list = nodesData?.nodes ?? [];
     const q = search.trim().toLowerCase();
     if (!q) return list;
     return list.filter(
@@ -235,14 +246,7 @@ export default function NodeListPage() {
                     </TableRow>
                   ) : (
                     filtered.map((node) => {
-                      const cpuPct = calcUsagePercent(
-                        node.cpu_requested_milli,
-                        node.cpu_allocatable_milli,
-                      );
-                      const memPct = calcUsagePercent(
-                        node.memory_requested_bytes,
-                        node.memory_allocatable_bytes,
-                      );
+                      const liveMetric = nodeMetrics?.available ? nodeMetrics.items[node.name] : undefined;
                       const taints = node.taints ?? [];
                       return (
                         <TableRow key={node.name}>
@@ -323,30 +327,22 @@ export default function NodeListPage() {
                             )}
                           </TableCell>
                           <TableCell>
-                            <div className="space-y-1">
-                              <div className="flex justify-between font-mono text-[11px]">
-                                <span>{formatCPUMilli(node.cpu_requested_milli)}</span>
-                                <span className="text-muted-foreground">{cpuPct}%</span>
-                              </div>
-                              <Progress
-                                value={cpuPct}
-                                variant={progressVariantForPercent(cpuPct)}
-                                className="h-1.5"
-                              />
-                            </div>
+                            <NodeResourceUsageBar
+                              kind="cpu"
+                              liveValue={liveMetric?.cpu_milli}
+                              requestedValue={node.cpu_requested_milli}
+                              allocatableValue={node.cpu_allocatable_milli}
+                              capacityValue={node.cpu_capacity_milli}
+                            />
                           </TableCell>
                           <TableCell>
-                            <div className="space-y-1">
-                              <div className="flex justify-between font-mono text-[11px]">
-                                <span>{formatBytes(node.memory_requested_bytes)}</span>
-                                <span className="text-muted-foreground">{memPct}%</span>
-                              </div>
-                              <Progress
-                                value={memPct}
-                                variant={progressVariantForPercent(memPct)}
-                                className="h-1.5"
-                              />
-                            </div>
+                            <NodeResourceUsageBar
+                              kind="memory"
+                              liveValue={liveMetric?.memory_bytes}
+                              requestedValue={node.memory_requested_bytes}
+                              allocatableValue={node.memory_allocatable_bytes}
+                              capacityValue={node.memory_capacity_bytes}
+                            />
                           </TableCell>
                           <TableCell className="pr-4 text-right">
                             <DropdownMenu>

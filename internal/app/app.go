@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"sync"
 
 	"aero-kube/internal/config"
@@ -213,7 +214,7 @@ func (a *App) Router() *gin.Engine {
 		})
 	}
 	r.NoMethod(func(c *gin.Context) {
-		response.Error(c, response.NotFound("接口不存在"))
+		response.Error(c, response.New(http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "不支持的请求方法", nil))
 	})
 	return r
 }

@@ -1,7 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Check,
   Copy,
   Eye,
   EyeOff,
@@ -10,7 +9,6 @@ import {
   Plus,
   Save,
   Trash2,
-  X,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -35,6 +33,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { YamlEditorWithDiff } from './YamlEditorWithDiff';
 
 export type InspectResourceTarget =
   | { kind: 'service'; name: string; namespace: string }
@@ -96,17 +95,13 @@ function ResourceDetailBody({
   const [revealedAll, setRevealedAll] = useState(false);
   const [revealing, setRevealing] = useState(false);
   const [loading, setLoading] = useState(true);
-  const [copiedYaml, setCopiedYaml] = useState(false);
 
   // 可视化 KV 编辑器状态（ConfigMap / Secret）
   const [editingKV, setEditingKV] = useState(false);
   const [kvRows, setKvRows] = useState<Array<{ key: string; value: string }>>([]);
   const [savingKV, setSavingKV] = useState(false);
 
-  // YAML 在线编辑状态
-  const [editingYaml, setEditingYaml] = useState(false);
-  const [yamlDraft, setYamlDraft] = useState('');
-  const [applyingYaml, setApplyingYaml] = useState(false);
+  // YAML 在线编辑由 YamlEditorWithDiff 统一接管
 
   useEffect(() => {
     let active = true;
@@ -627,115 +622,48 @@ function ResourceDetailBody({
           </TabsContent>
 
           <TabsContent value="yaml" className="space-y-3">
-            <div className="flex flex-wrap justify-end gap-2">
-              {!editingYaml ? (
-                <>
-                  {canWrite && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={!yamlContent}
-                      onClick={() => {
-                        setYamlDraft(yamlContent || '');
-                        setEditingYaml(true);
-                      }}
-                    >
-                      <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                      {t('workloads.detail.editYaml')}
-                    </Button>
-                  )}
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={!yamlContent}
-                    onClick={async () => {
-                      if (!yamlContent) return;
-                      await navigator.clipboard.writeText(yamlContent);
-                      setCopiedYaml(true);
-                      toast.success(t('namespaces.detail.copied'));
-                      window.setTimeout(() => setCopiedYaml(false), 1500);
-                    }}
-                  >
-                    {copiedYaml ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
-                    {t('namespaces.detail.copyYaml')}
-                  </Button>
-                </>
-              ) : (
-                <>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    disabled={applyingYaml}
-                    onClick={() => {
-                      setEditingYaml(false);
-                      setYamlDraft(yamlContent || '');
-                    }}
-                  >
-                    <X className="mr-1.5 h-3.5 w-3.5" />
-                    {t('workloads.detail.cancelEdit')}
-                  </Button>
-                  <Button
-                    size="sm"
-                    disabled={applyingYaml || yamlDraft === (yamlContent || '')}
-                    onClick={async () => {
-                      setApplyingYaml(true);
-                      try {
-                        if (target.kind === 'service') {
-                          const res = await k8sResourcesApi.applyServiceYAML(
-                            clusterId,
-                            namespace,
-                            target.name,
-                            yamlDraft,
-                          );
-                          setService(res);
-                        } else if (target.kind === 'configmap') {
-                          const res = await k8sResourcesApi.applyConfigMapYAML(
-                            clusterId,
-                            namespace,
-                            target.name,
-                            yamlDraft,
-                          );
-                          setConfigMap(res);
-                        } else {
-                          const res = await k8sResourcesApi.applySecretYAML(
-                            clusterId,
-                            namespace,
-                            target.name,
-                            yamlDraft,
-                          );
-                          setSecret(res);
-                          setRevealedAll(false);
-                          setRevealedEntries({});
-                        }
-                        setEditingYaml(false);
-                        toast.success(t('workloads.detail.yamlApplied', { name: target.name }));
-                        onUpdated?.();
-                      } catch (err) {
-                        toast.error(err instanceof Error ? err.message : t('common.error'));
-                      } finally {
-                        setApplyingYaml(false);
-                      }
-                    }}
-                  >
-                    <Save className="mr-1.5 h-3.5 w-3.5" />
-                    {t('workloads.detail.applyYaml')}
-                  </Button>
-                </>
-              )}
-            </div>
-            {editingYaml ? (
-              <textarea
-                aria-label={t('k8sResources.detail.tabYaml')}
-                value={yamlDraft}
-                onChange={(e) => setYamlDraft(e.target.value)}
-                spellCheck={false}
-                className="h-[480px] w-full resize-y rounded-lg border bg-background p-3.5 font-mono text-xs leading-relaxed focus:outline-none focus:ring-2 focus:ring-ring"
-              />
-            ) : (
-              <pre className="max-h-[480px] overflow-auto overscroll-contain rounded-lg border bg-muted/40 p-3.5 font-mono text-xs leading-relaxed">
-                {yamlContent || ''}
-              </pre>
-            )}
+            <YamlEditorWithDiff
+              key={`${target.kind}:${namespace}:${target.name}:${(yamlContent || '').length}`}
+              yaml={yamlContent || ''}
+              canEdit={canWrite}
+              resourceLabel={`${target.kind}/${target.name}`}
+              onSave={async (nextYaml) => {
+                try {
+                  if (target.kind === 'service') {
+                    const res = await k8sResourcesApi.applyServiceYAML(
+                      clusterId,
+                      namespace,
+                      target.name,
+                      nextYaml,
+                    );
+                    setService(res);
+                  } else if (target.kind === 'configmap') {
+                    const res = await k8sResourcesApi.applyConfigMapYAML(
+                      clusterId,
+                      namespace,
+                      target.name,
+                      nextYaml,
+                    );
+                    setConfigMap(res);
+                  } else {
+                    const res = await k8sResourcesApi.applySecretYAML(
+                      clusterId,
+                      namespace,
+                      target.name,
+                      nextYaml,
+                    );
+                    setSecret(res);
+                    setRevealedAll(false);
+                    setRevealedEntries({});
+                  }
+                  toast.success(t('workloads.detail.yamlApplied', { name: target.name }));
+                  onUpdated?.();
+                } catch (err) {
+                  toast.error(err instanceof Error ? err.message : t('common.error'));
+                  throw err;
+                }
+              }}
+            />
           </TabsContent>
         </Tabs>
       )}

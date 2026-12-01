@@ -68,7 +68,9 @@ func ParseAndValidateKubeconfig(raw []byte, proxyURL string, insecureSkipTLSVeri
 		restCfg.Proxy = http.ProxyURL(parsedProxy)
 	}
 
-	if timeout <= 0 {
+	// timeout == 0 表示显式禁用整请求超时（用于 Informer Watch / Pod Logs Stream / Exec 长连接）；
+	// 仅在 timeout < 0 时回落默认 10 秒短请求超时。
+	if timeout < 0 {
 		timeout = 10 * time.Second
 	}
 	restCfg.Timeout = timeout

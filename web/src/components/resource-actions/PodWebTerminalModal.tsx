@@ -230,6 +230,7 @@ function PodWebTerminalBody({
       wsRef.current = ws;
 
       ws.onopen = () => {
+        if (connectSeqRef.current !== seq) return;
         setStatus('connected');
         const target = `${podName}${targetContainer ? ` (${targetContainer})` : ''}`;
         termRef.current?.writeln(`\x1b[32m${t('pods.terminal.connectedMsg', { target })}\x1b[0m`);
@@ -238,6 +239,7 @@ function PodWebTerminalBody({
       };
 
       ws.onmessage = (event) => {
+        if (connectSeqRef.current !== seq) return;
         try {
           const msg = JSON.parse(String(event.data)) as { type?: string; data?: string };
           if (msg.type === 'output' && msg.data) {
@@ -257,6 +259,7 @@ function PodWebTerminalBody({
       };
 
       ws.onerror = () => {
+        if (connectSeqRef.current !== seq) return;
         termRef.current?.writeln(`\r\n\x1b[31m${t('pods.terminal.errorMsg')}\x1b[0m`);
         setStatus('disconnected');
       };
@@ -265,6 +268,7 @@ function PodWebTerminalBody({
         if (wsRef.current === ws) {
           wsRef.current = null;
         }
+        if (connectSeqRef.current !== seq) return;
         setStatus('disconnected');
       };
     },
@@ -352,19 +356,19 @@ function PodWebTerminalBody({
                 </SelectContent>
               </Select>
             </div>
-            <span className="hidden rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300 sm:inline">
+            <span className="hidden shrink-0 whitespace-nowrap rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300 sm:inline">
               {t(`pods.terminal.status.${status}`)}
             </span>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             {status === 'connected' ? (
               <button
                 type="button"
                 onClick={disconnect}
-                className="inline-flex h-7 items-center gap-1.5 rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
+                className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
               >
-                <Unplug className="h-3.5 w-3.5" />
+                <Unplug className="h-3.5 w-3.5 shrink-0" />
                 <span className="hidden sm:inline">{t('pods.terminal.disconnect')}</span>
               </button>
             ) : (
@@ -372,12 +376,12 @@ function PodWebTerminalBody({
                 type="button"
                 disabled={status === 'connecting'}
                 onClick={() => void connect(selectedContainer, selectedShell)}
-                className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
+                className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50"
               >
                 {status === 'disconnected' ? (
-                  <RotateCw className="h-3.5 w-3.5" />
+                  <RotateCw className="h-3.5 w-3.5 shrink-0" />
                 ) : (
-                  <Plug className="h-3.5 w-3.5" />
+                  <Plug className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span>{t('pods.terminal.connect')}</span>
               </button>

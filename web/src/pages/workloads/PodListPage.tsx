@@ -17,10 +17,11 @@ import {
   k8sResourcesApi,
   type K8sEventItem,
   type PodItem,
+  type PodMetricsSnapshot,
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
-import { formatDateTime } from '@/lib/format';
+import { formatBytes, formatCPUMilli, formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import {
   ClusterNamespaceSelector,
@@ -71,6 +72,12 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
 export default function PodListPage() {
@@ -113,19 +120,23 @@ export default function PodListPage() {
   const [deleting, setDeleting] = useState(false);
 
   const fetchPodOrEvents = useCallback(async () => {
+    const emptyMetrics: PodMetricsSnapshot = { available: false, items: {} };
     if (!selectedClusterId || !selectedNamespace) {
-      return { pods: [] as PodItem[], events: [] as K8sEventItem[], total: 0 };
+      return { pods: [] as PodItem[], events: [] as K8sEventItem[], total: 0, podMetrics: emptyMetrics };
     }
     if (view === 'pods') {
-      const res = await k8sResourcesApi.listPods(selectedClusterId, selectedNamespace, {
-        page,
-        page_size: pageSize,
-        search: search.trim() || undefined,
-        status: statusFilter === 'all' ? undefined : statusFilter,
-        node: nodeFilter || undefined,
-        label_selector: labelSelector || undefined,
-      });
-      return { pods: res.items, events: [] as K8sEventItem[], total: res.total };
+      const [res, metricsRes] = await Promise.all([
+        k8sResourcesApi.listPods(selectedClusterId, selectedNamespace, {
+          page,
+          page_size: pageSize,
+          search: search.trim() || undefined,
+          status: statusFilter === 'all' ? undefined : statusFilter,
+          node: nodeFilter || undefined,
+          label_selector: labelSelector || undefined,
+        }),
+        k8sResourcesApi.getPodMetrics(selectedClusterId, selectedNamespace).catch(() => emptyMetrics),
+      ]);
+      return { pods: res.items, events: [] as K8sEventItem[], total: res.total, podMetrics: metricsRes };
     }
     const res = await k8sResourcesApi.listEvents(selectedClusterId, selectedNamespace, {
       page,
@@ -133,7 +144,7 @@ export default function PodListPage() {
       type: eventTypeFilter === 'all' ? undefined : eventTypeFilter,
       search: search.trim() || undefined,
     });
-    return { pods: [] as PodItem[], events: res.items, total: res.total };
+    return { pods: [] as PodItem[], events: res.items, total: res.total, podMetrics: emptyMetrics };
   }, [
     selectedClusterId,
     selectedNamespace,
@@ -159,6 +170,8 @@ export default function PodListPage() {
   const pods = pageData?.pods ?? [];
   const events = pageData?.events ?? [];
   const total = pageData?.total ?? 0;
+  const podMetrics = pageData?.podMetrics;
+  const showPodMetrics = Boolean(podMetrics?.available);
 
   return (
     <div className="ui-page-stack">
@@ -328,22 +341,28 @@ export default function PodListPage() {
                       <TableHead className="w-[12%]">{t('pods.columns.status')}</TableHead>
                       <TableHead className="w-[8%]">{t('pods.columns.ready')}</TableHead>
                       <TableHead className="w-[6%]">{t('pods.columns.restarts')}</TableHead>
+                      {showPodMetrics && (
+                        <TableHead className="w-[12%]">{t('metrics.cpuMemColumn')}</TableHead>
+                      )}
                       <TableHead className="w-[11%]">{t('pods.columns.podIP')}</TableHead>
-                      <TableHead className="w-[12%]">{t('pods.columns.node')}</TableHead>
-                      <TableHead className="w-[13%]">{t('pods.columns.createdAt')}</TableHead>
+                      <TableHead className="w-[11%]">{t('pods.columns.node')}</TableHead>
+                      <TableHead className="w-[12%]">{t('pods.columns.createdAt')}</TableHead>
                       <TableHead className="w-[6%] pr-4 text-right">{t('pods.columns.actions')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {loading ? (
                       <TableRow>
-                        <TableCell colSpan={9} className="h-24 text-center text-muted-foreground">
+                        <TableCell colSpan={showPodMetrics ? 10 : 9} className="h-24 text-center text-muted-foreground">
                           {t('rbac.loading')}
                         </TableCell>
                       </TableRow>
                     ) : (
                       pods.map((pod) => {
                         const statusKey = pod.status.toLowerCase();
+                        const liveMetric = showPodMetrics
+                          ? podMetrics?.items[`${pod.namespace}/${pod.name}`]
+                          : undefined;
                         return (
                           <TableRow key={`${pod.namespace}/${pod.name}`}>
                             <TableCell>
@@ -389,6 +408,65 @@ export default function PodListPage() {
                                 {pod.restarts}
                               </span>
                             </TableCell>
+                            {showPodMetrics && (
+                              <TableCell className="font-mono text-[11px]">
+                                {liveMetric ? (
+                                  <TooltipProvider delayDuration={150}>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <div className="inline-block cursor-help space-y-0.5">
+                                          <div className="text-emerald-600 dark:text-emerald-400">
+                                            {formatCPUMilli(liveMetric.cpu_milli)}
+                                          </div>
+                                          <div className="text-muted-foreground">
+                                            {formatBytes(liveMetric.memory_bytes)}
+                                          </div>
+                                        </div>
+                                      </TooltipTrigger>
+                                      <TooltipContent side="top" align="start" className="w-64 space-y-2 p-3 text-xs">
+                                        <div className="font-semibold">{t('metrics.tooltip.podTitle')}</div>
+                                        <div className="space-y-1 font-mono text-[11px]">
+                                          <div className="flex items-center justify-between gap-3">
+                                            <span className="opacity-80">CPU</span>
+                                            <span className="font-semibold">{formatCPUMilli(liveMetric.cpu_milli)}</span>
+                                          </div>
+                                          <div className="flex items-center justify-between gap-3">
+                                            <span className="opacity-80">Memory</span>
+                                            <span className="font-semibold">{formatBytes(liveMetric.memory_bytes)}</span>
+                                          </div>
+                                        </div>
+                                        {liveMetric.containers && liveMetric.containers.length > 0 && (
+                                          <div className="space-y-1 border-t border-background/20 pt-1.5">
+                                            <div className="text-[11px] font-medium opacity-80">
+                                              {t('metrics.tooltip.podContainers')}
+                                            </div>
+                                            <div className="space-y-1 font-mono text-[11px]">
+                                              {liveMetric.containers.map((c) => (
+                                                <div key={c.name} className="flex items-center justify-between gap-2">
+                                                  <span className="truncate opacity-85">{c.name}</span>
+                                                  <span className="shrink-0">
+                                                    {formatCPUMilli(c.cpu_milli)} · {formatBytes(c.memory_bytes)}
+                                                  </span>
+                                                </div>
+                                              ))}
+                                            </div>
+                                          </div>
+                                        )}
+                                        {liveMetric.timestamp && (
+                                          <div className="border-t border-background/20 pt-1.5 text-[10px] opacity-75">
+                                            {t('metrics.tooltip.sampledAt', {
+                                              time: formatDateTime(liveMetric.timestamp),
+                                            })}
+                                          </div>
+                                        )}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  </TooltipProvider>
+                                ) : (
+                                  <span className="text-muted-foreground">—</span>
+                                )}
+                              </TableCell>
+                            )}
                             <TableCell className="truncate font-mono text-xs text-muted-foreground">
                               {pod.pod_ip || '—'}
                             </TableCell>

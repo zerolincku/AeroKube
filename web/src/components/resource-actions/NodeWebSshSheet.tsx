@@ -300,6 +300,7 @@ function NodeWebSshModal({
     };
 
     ws.onmessage = (event) => {
+      if (connectSeqRef.current !== seq) return;
       try {
         const msg = JSON.parse(String(event.data)) as { type?: string; data?: string };
         if (msg.type === 'output' && msg.data) {
@@ -318,6 +319,7 @@ function NodeWebSshModal({
     };
 
     ws.onerror = () => {
+      if (connectSeqRef.current !== seq) return;
       termRef.current?.writeln(`\r\n\x1b[31m${t('pods.terminal.errorMsg')}\x1b[0m`);
       setAuthError(t('pods.terminal.errorMsg'));
       setStatus('disconnected');
@@ -327,6 +329,7 @@ function NodeWebSshModal({
       if (wsRef.current === ws) {
         wsRef.current = null;
       }
+      if (connectSeqRef.current !== seq) return;
       setStatus('disconnected');
     };
   };
@@ -377,30 +380,30 @@ function NodeWebSshModal({
                 {displayHost}:{port || '22'}
               </span>
             )}
-            <span className="rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-zinc-800 px-2 py-0.5 text-[11px] text-zinc-300">
               {t(`pods.terminal.status.${status}`)}
             </span>
           </div>
 
-          <div className="flex items-center gap-1">
+          <div className="flex shrink-0 items-center gap-1">
             {!showAuthPanel && (
               <>
                 {status === 'connected' ? (
                   <button
                     type="button"
                     onClick={disconnect}
-                    className="inline-flex h-7 items-center gap-1.5 rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
+                    className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
                   >
-                    <Unplug className="h-3.5 w-3.5" />
+                    <Unplug className="h-3.5 w-3.5 shrink-0" />
                     <span className="hidden sm:inline">{t('pods.terminal.disconnect')}</span>
                   </button>
                 ) : (
                   <button
                     type="button"
                     onClick={() => setShowAuthPanel(true)}
-                    className="inline-flex h-7 items-center gap-1.5 rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500"
+                    className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500"
                   >
-                    <RotateCw className="h-3.5 w-3.5" />
+                    <RotateCw className="h-3.5 w-3.5 shrink-0" />
                     <span>{t('pods.terminal.connect')}</span>
                   </button>
                 )}

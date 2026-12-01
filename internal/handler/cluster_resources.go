@@ -80,6 +80,7 @@ func (w *wsOutputWriter) Write(p []byte) (int, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	_ = w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 	if err := w.conn.WriteJSON(wsExecOutbound{Type: "output", Data: string(p)}); err != nil {
 		return 0, err
 	}
@@ -331,11 +332,13 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		conn.SetReadLimit(256 << 10)
 
 		var writeMu sync.Mutex
 		sendFrame := func(kind, data string) {
 			writeMu.Lock()
 			defer writeMu.Unlock()
+			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			_ = conn.WriteJSON(wsExecOutbound{Type: kind, Data: data})
 		}
 
@@ -380,8 +383,10 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 
 		sshCtx, cancel := context.WithCancel(ctx.Request.Context())
 		defer cancel()
+		conn.SetReadLimit(64 << 10)
 
 		stdinReader, stdinWriter := io.Pipe()
+		defer func() { _ = stdinReader.Close() }()
 		resizeCh := make(chan model.TerminalSize, 8)
 		outWriter := &wsOutputWriter{mu: &writeMu, conn: conn}
 
@@ -479,6 +484,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		conn.SetReadLimit(4 << 10)
 
 		streamCtx, cancel := context.WithCancel(ctx.Request.Context())
 		defer cancel()
@@ -546,11 +552,13 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			return
 		}
 		defer func() { _ = conn.Close() }()
+		conn.SetReadLimit(64 << 10)
 
 		execCtx, cancel := context.WithCancel(ctx.Request.Context())
 		defer cancel()
 
 		stdinReader, stdinWriter := io.Pipe()
+		defer func() { _ = stdinReader.Close() }()
 		resizeCh := make(chan model.TerminalSize, 8)
 		var writeMu sync.Mutex
 		outWriter := &wsOutputWriter{mu: &writeMu, conn: conn}
@@ -1067,6 +1075,25 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 			return
 		}
 		response.Success(ctx, gin.H{"deleted": true})
+	})
+
+	// 实时资源监控指标（Metrics Server: metrics.k8s.io/v1beta1，未安装时优雅降级）
+	clusters.GET("/:clusterId/metrics/nodes", perm("clusters.read"), func(ctx *gin.Context) {
+		clusterID, ok := parseClusterUUID(ctx)
+		if !ok {
+			return
+		}
+		res, err := h.service.GetNodeMetrics(ctx.Request.Context(), clusterID)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
+	clusters.GET("/:clusterId/namespaces/:name/metrics/pods", perm("workloads.read"), func(ctx *gin.Context) {
+		clusterID, ns, ok := parseClusterAndNamespace(ctx)
+		if !ok {
+			return
+		}
+		res, err := h.service.GetPodMetrics(ctx.Request.Context(), clusterID, ns)
+		writeResult(ctx, http.StatusOK, res, err)
 	})
 }
 

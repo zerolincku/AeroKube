@@ -117,6 +117,7 @@ export function PodLogStreamViewer({
   }, []);
 
   const fetchSnapshot = useCallback(async () => {
+    const seq = ++streamSeqRef.current;
     setLoading(true);
     setStreamError('');
     try {
@@ -126,15 +127,23 @@ export function PodLogStreamViewer({
         timestamps,
         previous,
       });
+      if (streamSeqRef.current !== seq) return;
       setLines(splitLogLines(res.content));
       setTruncated(Boolean(res.truncated));
       if (!selectedContainer && res.container) {
         onSelectContainer(res.container);
       }
+    } catch (err) {
+      if (streamSeqRef.current !== seq) return;
+      setLines([]);
+      setTruncated(false);
+      setStreamError(err instanceof Error ? err.message : t('common.error'));
     } finally {
-      setLoading(false);
+      if (streamSeqRef.current === seq) {
+        setLoading(false);
+      }
     }
-  }, [clusterId, namespace, podName, selectedContainer, tailLines, timestamps, previous, onSelectContainer]);
+  }, [clusterId, namespace, podName, selectedContainer, tailLines, timestamps, previous, onSelectContainer, t]);
 
   // 根据 followLogs 开关自动切换：快照拉取 vs WebSocket 实时日志流
   useEffect(() => {

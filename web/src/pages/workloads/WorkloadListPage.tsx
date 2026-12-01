@@ -16,6 +16,7 @@ import {
   RotateCw,
   Scaling,
   Search,
+  Sparkles,
   Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -38,6 +39,8 @@ import { useFetchData } from '@/hooks/use-fetch-data';
 import { WorkloadDetailSheet } from '@/components/resource-actions/WorkloadDetailSheet';
 import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
+import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
+import type { WizardResourceKind } from '@/lib/k8s-resource-wizard';
 import { Badge } from '@/components/ui/badge';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
@@ -88,6 +91,14 @@ import {
 } from '@/components/ui/table';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
+const WORKLOAD_KIND_TO_WIZARD: Record<WorkloadKind, WizardResourceKind> = {
+  deployments: 'Deployment',
+  statefulsets: 'StatefulSet',
+  daemonsets: 'DaemonSet',
+  jobs: 'Job',
+  cronjobs: 'CronJob',
+};
+
 function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
@@ -113,6 +124,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const [detailTarget, setDetailTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [logPodTarget, setLogPodTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
+  const [wizardOpen, setWizardOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<WorkloadItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [scaleTarget, setScaleTarget] = useState<WorkloadItem | null>(null);
@@ -259,10 +271,16 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
               refreshing={loading}
             />
             {canWrite && selectedClusterId && (
-              <Button size="sm" onClick={() => setApplyOpen(true)}>
-                <FileCode2 className="mr-1.5 h-4 w-4" />
-                {t('k8sResources.applyYaml.button')}
-              </Button>
+              <>
+                <Button size="sm" variant="outline" onClick={() => setApplyOpen(true)}>
+                  <FileCode2 className="mr-1.5 h-4 w-4" />
+                  {t('k8sResources.applyYaml.button')}
+                </Button>
+                <Button size="sm" onClick={() => setWizardOpen(true)}>
+                  <Sparkles className="mr-1.5 h-4 w-4" />
+                  {t('k8sResources.wizard.button')}
+                </Button>
+              </>
             )}
           </div>
         )}
@@ -602,6 +620,16 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
         defaultNamespace={selectedNamespace}
         onOpenChange={setApplyOpen}
         onApplied={() => void loadWorkloads()}
+      />
+
+      <ResourceCreateWizardDialog
+        open={wizardOpen}
+        clusterId={selectedClusterId}
+        defaultNamespace={selectedNamespace}
+        namespaces={namespaces.map((ns) => ns.name)}
+        initialKind={WORKLOAD_KIND_TO_WIZARD[kind]}
+        onOpenChange={setWizardOpen}
+        onCreated={() => void loadWorkloads()}
       />
 
       <Dialog

@@ -279,13 +279,29 @@ func StreamPodLogs(
 		}
 	}()
 
+	const maxStreamLineBytes = 256 * 1024
 	reader := bufio.NewReaderSize(stream, 32*1024)
+	var lineBuf []byte
 	for {
-		line, readErr := reader.ReadString('\n')
-		if len(line) > 0 {
-			if err := onLine(line); err != nil {
+		chunk, readErr := reader.ReadSlice('\n')
+		if len(chunk) > 0 {
+			if len(lineBuf) < maxStreamLineBytes {
+				remain := maxStreamLineBytes - len(lineBuf)
+				if len(chunk) > remain {
+					lineBuf = append(lineBuf, chunk[:remain]...)
+				} else {
+					lineBuf = append(lineBuf, chunk...)
+				}
+			}
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			continue
+		}
+		if len(lineBuf) > 0 {
+			if err := onLine(string(lineBuf)); err != nil {
 				return err
 			}
+			lineBuf = lineBuf[:0]
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) || ctx.Err() != nil {
