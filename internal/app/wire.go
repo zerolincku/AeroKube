@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"aero-kube/internal/handler"
+	"aero-kube/internal/mcpserver"
 	"aero-kube/internal/repository"
 	"aero-kube/internal/service"
 	"aero-kube/internal/worker"
@@ -19,6 +20,7 @@ type dependencies struct {
 	clusterService *service.ClusterService
 	taskHandler    *handler.TaskHandler
 	taskService    *service.TaskService
+	mcpServer      *mcpserver.Server
 }
 
 func (a *App) wire() dependencies {
@@ -86,5 +88,6 @@ func (a *App) wire() dependencies {
 		clusterService: clusterService,
 		taskHandler:    handler.NewTaskHandler(taskService),
 		taskService:    taskService,
+		mcpServer:      mcpserver.New(rbacService, clusterService),
 	}
 }

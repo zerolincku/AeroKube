@@ -1,0 +1,78 @@
+### 1. 平台 MCP 端点握手 (主控制面 :8090)
+POST {{baseUrl}}/api/v1/mcp
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize"
+}
+
+### 2. 列出当前用户有权限看到的平台 MCP 工具
+POST {{baseUrl}}/api/v1/mcp
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "jsonrpc": "2.0",
+  "id": 2,
+  "method": "tools/list"
+}
+
+### 3. 查询 AI 服务运行态（独立 ai-agent :8091）
+GET http://127.0.0.1:8091/api/v1/ai/runtime
+Authorization: Bearer {{token}}
+
+### 4. 新增 OpenAI 兼容模型配置（需 ai.config.write）
+POST http://127.0.0.1:8091/api/v1/ai/config/models
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "DeepSeek-V3",
+  "base_url": "https://api.deepseek.com/v1",
+  "model_name": "deepseek-chat",
+  "api_key": "sk-replace-me",
+  "temperature": 0.2,
+  "max_tokens": 4096,
+  "is_default": true,
+  "enabled": true
+}
+
+### 5. 更新 AI 安全策略上限（需 ai.config.write）
+PUT http://127.0.0.1:8091/api/v1/ai/config/policy
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "default_mode": "approval",
+  "max_allowed_mode": "full",
+  "prod_max_mode": "approval",
+  "require_approval_for_destructive": true,
+  "max_steps_per_run": 15,
+  "max_writes_per_run": 5,
+  "approval_ttl_seconds": 900
+}
+
+### 6. 创建 AI 会话
+POST http://127.0.0.1:8091/api/v1/ai/sessions
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "execution_mode": "approval"
+}
+
+### 7. 发起后台异步运维 Run
+POST http://127.0.0.1:8091/api/v1/ai/sessions/{{sessionId}}/runs
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "message": "检查当前集群有哪些异常状态的 Pod，并给出根因分析"
+}
+
+### 8. 按 AI 执行来源筛选审计日志（主控制面）
+GET {{baseUrl}}/api/v1/rbac/audit-logs?execution_source=ai&page=1&page_size=20
+Authorization: Bearer {{token}}

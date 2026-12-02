@@ -260,3 +260,90 @@ func (s *ClusterService) DownloadPodFile(ctx context.Context, clusterID, namespa
 	})
 	return path.Base(cleaned), nil
 }
+
+// ExecNodeSSHCommand 使用已保存的节点 SSH 凭证在宿主机执行单条非交互命令（受 nodes.ssh 权限保护并记录审计）。
+func (s *ClusterService) ExecNodeSSHCommand(ctx context.Context, clusterID, nodeName, command string, timeoutSeconds int) (model.RemoteCommandResult, error) {
+	cluster, cfg, err := s.resolveSavedNodeSSHConfig(ctx, clusterID, nodeName)
+	if err != nil {
+		return model.RemoteCommandResult{}, err
+	}
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 60
+	}
+	if timeoutSeconds > 300 {
+		timeoutSeconds = 300
+	}
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
+
+	res, execErr := sshclient.ExecCommand(execCtx, cfg, command)
+	if execErr != nil {
+		_ = s.store.RecordAudit(ctx, "clusters.node.ssh.exec", fmt.Sprintf("%s/%s", cluster.Code, nodeName), map[string]any{
+			"cluster_id": cluster.ID,
+			"node_name":  nodeName,
+			"host":       cfg.Host,
+			"username":   cfg.Username,
+			"command":    command,
+			"error":      execErr.Error(),
+		})
+		return model.RemoteCommandResult{}, response.BadRequest("节点 SSH 命令执行失败: "+execErr.Error(), nil)
+	}
+	_ = s.store.RecordAudit(ctx, "clusters.node.ssh.exec", fmt.Sprintf("%s/%s", cluster.Code, nodeName), map[string]any{
+		"cluster_id": cluster.ID,
+		"node_name":  nodeName,
+		"host":       cfg.Host,
+		"username":   cfg.Username,
+		"command":    command,
+		"exit_code":  res.ExitCode,
+	})
+	return model.RemoteCommandResult{
+		Target:    fmt.Sprintf("%s@%s:%d (%s)", cfg.Username, cfg.Host, cfg.Port, nodeName),
+		Command:   command,
+		ExitCode:  res.ExitCode,
+		Stdout:    res.Stdout,
+		Stderr:    res.Stderr,
+		Truncated: res.Truncated,
+	}, nil
+}
+
+// ExecPodCommand 在指定 Pod 容器内执行单条非交互命令（受 pods.exec 权限保护并记录审计）。
+func (s *ClusterService) ExecPodCommand(ctx context.Context, clusterID, namespace, podName, container, command string, timeoutSeconds int) (model.RemoteCommandResult, error) {
+	cluster, restCfg, client, err := s.resolvePodExecClient(ctx, clusterID, namespace)
+	if err != nil {
+		return model.RemoteCommandResult{}, err
+	}
+	if timeoutSeconds <= 0 {
+		timeoutSeconds = 60
+	}
+	if timeoutSeconds > 300 {
+		timeoutSeconds = 300
+	}
+	execCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSeconds)*time.Second)
+	defer cancel()
+
+	resolvedContainer, stdout, stderr, truncated, execErr := kubeclient.ExecPodCommand(execCtx, restCfg, client, namespace, podName, container, command)
+	exitCode := 0
+	if execErr != nil {
+		exitCode = 1
+		if stderr == "" {
+			stderr = execErr.Error()
+		}
+	}
+	_ = s.store.RecordAudit(ctx, "pods.exec.command", fmt.Sprintf("%s/%s/%s", cluster.Code, namespace, podName), map[string]any{
+		"cluster_id": cluster.ID,
+		"namespace":  namespace,
+		"pod_name":   podName,
+		"container":  resolvedContainer,
+		"command":    command,
+		"exit_code":  exitCode,
+	})
+	return model.RemoteCommandResult{
+		Target:    fmt.Sprintf("%s/%s", namespace, podName),
+		Container: resolvedContainer,
+		Command:   command,
+		ExitCode:  exitCode,
+		Stdout:    stdout,
+		Stderr:    stderr,
+		Truncated: truncated,
+	}, nil
+}

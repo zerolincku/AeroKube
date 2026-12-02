@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"aero-kube/internal/model"
@@ -348,15 +349,21 @@ func (repo *RBACRepository) audit(ctx context.Context, actor, action, target str
 	if err := repo.auditIdentities(ctx, actor, action, target, data, snapshot); err != nil {
 		return err
 	}
+	executionSource := model.ExecutionSourceFromContext(ctx)
+	if aiMeta, ok := model.AIContextFromContext(ctx); ok && aiMeta.Source != "" && aiMeta.Source != model.ExecutionSourceHuman {
+		if rawAI, marshalErr := json.Marshal(aiMeta); marshalErr == nil {
+			data["ai"] = rawAI
+		}
+	}
 	payload, err := json.Marshal(data)
 	if err != nil {
 		return err
 	}
-	_, err = repo.db.Exec(ctx, "INSERT INTO rbac_audit_logs(actor_id,action,target_id,request_id,details,created_at) VALUES(NULLIF($1,'')::uuid,$2,$3,$4,$5,statement_timestamp())", actor, action, target, model.RequestIDFromContext(ctx), payload)
+	_, err = repo.db.Exec(ctx, "INSERT INTO rbac_audit_logs(actor_id,action,target_id,execution_source,request_id,details,created_at) VALUES(NULLIF($1,'')::uuid,$2,$3,$4,$5,$6,statement_timestamp())", actor, action, target, executionSource, model.RequestIDFromContext(ctx), payload)
 	return err
 }
 
-// Audits 按操作或目标标识分页查询审计记录。
+// Audits 按操作、目标标识或执行来源分页查询审计记录。
 func (repo *RBACRepository) Audits(ctx context.Context, query model.RBACQuery) (model.RBACPage[model.RBACAudit], error) {
 	page := model.RBACPage[model.RBACAudit]{Items: []model.RBACAudit{}, Page: query.Page, PageSize: query.PageSize}
 	filter := ` FROM rbac_audit_logs WHERE ($1='' OR EXISTS (
@@ -365,19 +372,20 @@ func (repo *RBACRepository) Audits(ctx context.Context, query model.RBACQuery) (
 		WHERE strpos(lower(field.value), lower($1))>0
 	)) AND (NULLIF($2,'')::uuid IS NULL OR actor_id=NULLIF($2,'')::uuid)
 	AND ($3='' OR action=$3) AND ($4='' OR target_id=$4)
-	AND ($5::timestamptz IS NULL OR created_at >= $5) AND ($6::timestamptz IS NULL OR created_at < $6)`
-	args := []any{query.Search, query.ActorID, query.Action, query.TargetID, query.From, query.To}
+	AND ($5='' OR execution_source=$5)
+	AND ($6::timestamptz IS NULL OR created_at >= $6) AND ($7::timestamptz IS NULL OR created_at < $7)`
+	args := []any{query.Search, query.ActorID, query.Action, query.TargetID, strings.TrimSpace(query.ExecutionSource), query.From, query.To}
 	if err := repo.db.QueryRow(ctx, "SELECT count(*)"+filter, args...).Scan(&page.Total); err != nil {
 		return page, err
 	}
-	rows, err := repo.db.Query(ctx, "SELECT id,actor_id::text,action,target_id,request_id,created_at,details"+filter+" ORDER BY id DESC LIMIT $7 OFFSET $8", append(args, query.PageSize, (query.Page-1)*query.PageSize)...)
+	rows, err := repo.db.Query(ctx, "SELECT id,actor_id::text,action,target_id,execution_source,request_id,created_at,details"+filter+" ORDER BY id DESC LIMIT $8 OFFSET $9", append(args, query.PageSize, (query.Page-1)*query.PageSize)...)
 	if err != nil {
 		return page, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var audit model.RBACAudit
-		if err := rows.Scan(&audit.ID, &audit.ActorID, &audit.Action, &audit.TargetID, &audit.RequestID, &audit.CreatedAt, &audit.Details); err != nil {
+		if err := rows.Scan(&audit.ID, &audit.ActorID, &audit.Action, &audit.TargetID, &audit.ExecutionSource, &audit.RequestID, &audit.CreatedAt, &audit.Details); err != nil {
 			return page, err
 		}
 		page.Items = append(page.Items, audit)

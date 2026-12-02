@@ -99,11 +99,15 @@ func (r *ClusterRepository) ReplaceRoleClusterScopes(
 		}
 	}
 
+	executionSource := model.ExecutionSourceFromContext(ctx)
+	if aiMeta, ok := model.AIContextFromContext(ctx); ok && aiMeta.Source != "" && aiMeta.Source != model.ExecutionSourceHuman {
+		auditDetails["ai"] = aiMeta
+	}
 	detailsBytes, _ := json.Marshal(auditDetails)
 	_, err = tx.Exec(ctx, `
-		INSERT INTO rbac_audit_logs (actor_id, action, target_id, request_id, details)
-		VALUES (NULLIF($1, '')::uuid, $2, $3, $4, $5::jsonb)
-	`, strings.TrimSpace(actorID.UserID), "rbac.role.scopes.update", roleID, model.RequestIDFromContext(ctx), string(detailsBytes))
+		INSERT INTO rbac_audit_logs (actor_id, action, target_id, execution_source, request_id, details)
+		VALUES (NULLIF($1, '')::uuid, $2, $3, $4, $5, $6::jsonb)
+	`, strings.TrimSpace(actorID.UserID), "rbac.role.scopes.update", roleID, executionSource, model.RequestIDFromContext(ctx), string(detailsBytes))
 	if err != nil {
 		return nil, err
 	}

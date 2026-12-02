@@ -499,13 +499,17 @@ func insertAuditExec(ctx context.Context, db rbacDB, action string, targetID str
 	if details == nil {
 		details = make(map[string]any)
 	}
+	executionSource := model.ExecutionSourceFromContext(ctx)
+	if aiMeta, ok := model.AIContextFromContext(ctx); ok && aiMeta.Source != "" && aiMeta.Source != model.ExecutionSourceHuman {
+		details["ai"] = aiMeta
+	}
 	rawDetails, err := json.Marshal(details)
 	if err != nil {
 		return err
 	}
 	_, err = db.Exec(ctx,
-		"INSERT INTO rbac_audit_logs (actor_id, action, target_id, request_id, details) VALUES ($1::uuid, $2, $3, $4, $5::jsonb)",
-		actorID, action, targetID, model.RequestIDFromContext(ctx), string(rawDetails),
+		"INSERT INTO rbac_audit_logs (actor_id, action, target_id, execution_source, request_id, details) VALUES ($1::uuid, $2, $3, $4, $5, $6::jsonb)",
+		actorID, action, targetID, executionSource, model.RequestIDFromContext(ctx), string(rawDetails),
 	)
 	return err
 }

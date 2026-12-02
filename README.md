@@ -91,3 +91,6 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
 - **Async Task Center** (`clusters.read` / `clusters.write` / `workloads.write`, see [http/tasks.http](./http/tasks.http))
   - `GET /api/v1/tasks` · `GET /api/v1/tasks/:taskId`: paginated async task list & execution detail
   - `POST /api/v1/tasks/node-drain` · `POST /api/v1/tasks/apply-yaml` · `POST /api/v1/tasks/cluster-sync`: enqueue long-running ops via PGMQ/RabbitMQ (`202 Accepted` with `task_id`)
+- **Platform MCP & Standalone AI Autonomous Ops Agent** (`ai.use` / `ai.config.write`, see [http/ai.http](./http/ai.http))
+  - `POST /api/v1/mcp`: Streamable HTTP MCP server with per-user RBAC tool filtering, MCP `ToolAnnotations` risk levels, and HMAC-verified AI audit tagging (`execution_source=ai` with AI badge in Audit Logs)
+  - Standalone `ai-agent/` Go module with isolated `aero_kube_ai` database, trimmed Google ADK-Go runtime, OpenAI-compatible LLM adapter, background SSE runs, inline chat approval cards (`read_only` / `approval` / `full`), and System Settings model/policy management (`make ai-dev-db`, `make ai-dev`, `make ai-test`, `make ai-build`)

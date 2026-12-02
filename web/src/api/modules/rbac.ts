@@ -30,6 +30,7 @@ export type Audit = {
   actor_id: string | null;
   action: string;
   target_id: string;
+  execution_source?: 'human' | 'ai' | 'mcp';
   request_id: string;
   created_at: string;
   details: unknown;

@@ -9,14 +9,17 @@ import type { AuthSlice, User } from './slices/authSlice';
 
 import { createUiSlice } from './slices/uiSlice';
 import type { UiSlice, Toast, Theme } from './slices/uiSlice';
+import { createAISlice } from './slices/aiSlice';
+import type { AISlice, AIAssistantViewMode } from './slices/aiSlice';
 
-export type { User, Toast, Theme };
+export type { User, Toast, Theme, AIAssistantViewMode };
 
-type AppState = AuthSlice & UiSlice;
+type AppState = AuthSlice & UiSlice & AISlice;
 
 const createStore: StateCreator<AppState, [], [], AppState> = (set, get, api) => ({
   ...createAuthSlice(set, get, api),
   ...createUiSlice(set, get, api),
+  ...createAISlice(set, get, api),
 });
 
 export const useStore = create<AppState>()(

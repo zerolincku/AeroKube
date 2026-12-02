@@ -155,3 +155,6 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
 - **异步任务中心**（`clusters.read` / `clusters.write` / `workloads.write`，详见 [http/tasks.http](./http/tasks.http)）
   - `GET /api/v1/tasks` · `GET /api/v1/tasks/:taskId`：异步任务分页筛选与执行详情查询
   - `POST /api/v1/tasks/node-drain` · `POST /api/v1/tasks/apply-yaml` · `POST /api/v1/tasks/cluster-sync`：基于 PGMQ/RabbitMQ 队列异步提交耗时运维任务（HTTP `202 Accepted`，返回 `task_id`）
+- **平台统一 MCP 接口与独立 AI 自主运维助手**（`ai.use` / `ai.config.write`，详见 [docs/ai-agent架构与接口设计.md](./docs/ai-agent架构与接口设计.md) 与 [http/ai.http](./http/ai.http)）
+  - `POST /api/v1/mcp`：主控制面 Streamable HTTP MCP Server，按当前用户 RBAC 权限动态裁剪工具列表并附带 `ToolAnnotations` 风险分级，经 HMAC 签名透传的 AI 操作自动在审计日志中标记 `execution_source=ai`（前端展示 AI 徽章）
+  - 独立服务 `ai-agent/`（独立 Go Module + 独立库 `aero_kube_ai` + 裁剪版 Google ADK-Go + OpenAI 兼容协议模型适配）：提供 `/api/v1/ai/runtime`、`/api/v1/ai/sessions`、后台异步 `/runs` & SSE `/events`、对话内联审批 `/approvals/:id/decision`、以及系统配置页 `/config/models` 与 `/config/policy`（`make ai-dev-db` / `make ai-dev` / `make ai-test` / `make ai-build`）

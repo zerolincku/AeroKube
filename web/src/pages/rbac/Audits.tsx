@@ -8,7 +8,17 @@ import { Input } from '@/components/ui/input';
 import { DateTimeRangePicker, type DateTimeRange } from '@/components/ui/date-time-range-picker';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Empty, ErrorNotice, Modal, PageHeader, Pagination } from '@/components/rbac/shared';
-import { auditAction, auditActions, auditChanges, auditEffect, auditPeople, safeAuditDetails } from './audit-display';
+import { AiSourceBadge } from '@/components/ai/AiSourceBadge';
+import {
+  auditAction,
+  auditActions,
+  auditActorShort,
+  auditChanges,
+  auditEffect,
+  auditPeople,
+  auditTargetParts,
+  safeAuditDetails,
+} from './audit-display';
 
 export default function Audits() {
   const { t, i18n } = useTranslation();
@@ -16,6 +26,7 @@ export default function Audits() {
   const [size, setSize] = useState(20);
   const [query, setQuery] = useState<Query>({});
   const [action, setAction] = useState('all');
+  const [executionSource, setExecutionSource] = useState('all');
   const [range, setRange] = useState<DateTimeRange>();
   const [selected, setSelected] = useState<Audit>();
   const [error, setError] = useState<unknown>();
@@ -30,9 +41,10 @@ export default function Audits() {
       </PageHeader>
       <div className="rounded-lg border bg-card">
         <form
-          className="grid items-center gap-3 border-b p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto]"
+          className="grid items-center gap-3 border-b p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,0.8fr)_minmax(0,1.5fr)_auto]"
           onReset={() => {
             setAction('all');
+            setExecutionSource('all');
             setRange(undefined);
             setQuery({});
             setPage(1);
@@ -45,6 +57,7 @@ export default function Audits() {
             for (const [key, value] of form.entries())
               if (String(value).trim()) values[key] = String(value).trim();
             if (action !== 'all') values.action = action;
+            if (executionSource !== 'all') values.execution_source = executionSource;
             if (range) {
               values.from = range.from.toISOString();
               values.to = range.to.toISOString();
@@ -72,6 +85,17 @@ export default function Audits() {
               {auditActions.map((value) => (
                 <SelectItem key={value} value={value}>{auditAction(value, t)}</SelectItem>
               ))}
+            </SelectContent>
+          </Select>
+          <Select value={executionSource} onValueChange={setExecutionSource}>
+            <SelectTrigger id="audit-source" aria-label={t('ai.audit.sourceLabel')} className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('ai.audit.sourceAll')}</SelectItem>
+              <SelectItem value="human">{t('ai.audit.sourceHuman')}</SelectItem>
+              <SelectItem value="ai">{t('ai.audit.sourceAI')}</SelectItem>
+              <SelectItem value="mcp">{t('ai.audit.sourceMCP')}</SelectItem>
             </SelectContent>
           </Select>
           <div className="sm:col-span-2 xl:col-span-1">
@@ -105,8 +129,29 @@ export default function Audits() {
                   <Button size="sm" variant="ghost" onClick={() => setSelected(audit)}>{t('rbac.details')}</Button>
                 </div>
                 <dl className="space-y-2 break-words">
-                  <div><dt className="text-muted-foreground">{t('rbac.audit.actor')}</dt><dd>{auditPeople(audit, t).actor}</dd></div>
-                  <div><dt className="text-muted-foreground">{t('rbac.audit.target')}</dt><dd>{auditPeople(audit, t).target}</dd></div>
+                  <div>
+                    <dt className="text-muted-foreground">{t('rbac.audit.actor')}</dt>
+                    <dd className="flex flex-wrap items-center gap-1.5">
+                      <span title={auditActorShort(audit, t).title}>{auditActorShort(audit, t).label}</span>
+                      <AiSourceBadge source={audit.execution_source} />
+                    </dd>
+                  </div>
+                  <div>
+                    <dt className="text-muted-foreground">{t('rbac.audit.target')}</dt>
+                    <dd>
+                      {(() => {
+                        const target = auditTargetParts(audit, t);
+                        return (
+                          <div className="min-w-0" title={target.full}>
+                            <div className="truncate font-medium text-foreground">{target.primary}</div>
+                            {target.secondary && (
+                              <div className="truncate text-xs text-muted-foreground">{target.secondary}</div>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </dd>
+                  </div>
                   <div><dt className="text-muted-foreground">{t('rbac.audit.summary')}</dt><dd>{auditChanges(audit, t).map((change) => change.field).join(', ') || auditEffect(audit, t) || '—'}</dd></div>
                 </dl>
               </article>
@@ -130,11 +175,30 @@ export default function Audits() {
                       {new Date(audit.created_at).toLocaleString(i18n.language)}
                     </td>
                     <td className="px-4 py-3">{auditAction(audit.action, t)}</td>
-                    <td className="max-w-48 break-words px-4 py-3">
-                      {auditPeople(audit, t).actor}
+                    <td className="whitespace-nowrap px-4 py-3">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-medium text-foreground" title={auditActorShort(audit, t).title}>
+                          {auditActorShort(audit, t).label}
+                        </span>
+                        <AiSourceBadge source={audit.execution_source} />
+                      </div>
                     </td>
-                    <td className="max-w-48 break-words px-4 py-3">
-                      {auditPeople(audit, t).target}
+                    <td className="max-w-[300px] px-4 py-3">
+                      {(() => {
+                        const target = auditTargetParts(audit, t);
+                        return (
+                          <div className="min-w-0 space-y-0.5" title={target.full}>
+                            <div className="truncate font-mono text-xs font-medium text-foreground">
+                              {target.primary}
+                            </div>
+                            {target.secondary && (
+                              <div className="truncate text-[11px] text-muted-foreground">
+                                {target.secondary}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="max-w-64 px-4 py-3 text-muted-foreground">
                       {auditChanges(audit, t).map((change) => change.field).join(', ') || auditEffect(audit, t) || '—'}
@@ -165,9 +229,14 @@ export default function Audits() {
             {[
               [t('rbac.action'), auditAction(selected.action, t)],
               [t('rbac.created'), new Date(selected.created_at).toLocaleString(i18n.language)],
-              [t('rbac.audit.actor'), auditPeople(selected, t).actor],
+              [t('rbac.audit.actor'), (
+                <span key="actor" className="inline-flex flex-wrap items-center gap-1.5">
+                  <span>{auditPeople(selected, t).actor}</span>
+                  <AiSourceBadge source={selected.execution_source} />
+                </span>
+              )],
               [t('rbac.audit.target'), auditPeople(selected, t).target],
-            ].map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
+            ].map(([label, value], idx) => <div key={idx} className="min-w-0"><dt className="text-muted-foreground">{label}</dt><dd className="break-words">{value}</dd></div>)}
           </dl>
           <p className="text-xs text-muted-foreground">{t('rbac.audit.history')}</p>
           {auditEffect(selected, t) && <p className="text-sm">{auditEffect(selected, t)}</p>}

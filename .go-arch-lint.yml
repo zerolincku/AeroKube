@@ -8,6 +8,7 @@ allow:
 excludeFiles:
   - "^.*_test\\.go$"
   - "^.*web/.*"
+  - "^.*ai-agent/.*"
 
 components:
   app: { in: internal/app }
@@ -19,6 +20,7 @@ components:
   kubeclient: { in: pkg/kubeclient }
   lock: { in: pkg/lock }
   logger: { in: internal/logger }
+  mcpserver: { in: internal/mcpserver }
   metrics: { in: internal/metrics }
   middleware: { in: internal/middleware }
   model: { in: internal/model }
@@ -57,6 +59,10 @@ deps:
   logger:
     mayDependOn:
       - model
+  mcpserver:
+    mayDependOn:
+      - model
+      - response
   metrics:
     anyVendorDeps: true
   middleware:

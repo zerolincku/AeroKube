@@ -7,6 +7,7 @@ import { navRoutes, findRouteWithParents } from '../lib/routes';
 import { useTranslation } from 'react-i18next';
 import { Select, SelectContent, SelectItem, SelectTrigger } from './ui/select';
 import { SidebarInset, SidebarProvider, SidebarTrigger } from './ui/sidebar';
+import { AiAssistantRoot } from './ai/AiAssistantRoot';
 
 export default function Layout() {
     const location = useLocation();
@@ -126,6 +127,7 @@ export default function Layout() {
                     </div>
                 </main>
             </SidebarInset>
+            <AiAssistantRoot />
         </SidebarProvider>
     );
 }

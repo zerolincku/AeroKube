@@ -22,3 +22,14 @@ type RemoteFileUploadResult struct {
 	Path string `json:"path"`
 	Size int64  `json:"size"`
 }
+
+// RemoteCommandResult 表示在节点宿主机或 Pod 容器中执行非交互式命令的结果。
+type RemoteCommandResult struct {
+	Target    string `json:"target"`
+	Container string `json:"container,omitempty"`
+	Command   string `json:"command"`
+	ExitCode  int    `json:"exit_code"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Truncated bool   `json:"truncated,omitempty"`
+}

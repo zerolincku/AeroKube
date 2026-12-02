@@ -24,8 +24,9 @@ it('shows names and readable changes, with technical identifiers collapsed', asy
   vi.spyOn(apiClient, 'get').mockResolvedValue({ items: [audit], total: 1 });
   render(<Audits />);
   const table = within(await screen.findByRole('table'));
-  expect(table.getByText('Administrator · admin')).toBeInTheDocument();
-  expect(table.getByText('Alice · alice')).toBeInTheDocument();
+  expect(table.getByText('admin')).toBeInTheDocument();
+  expect(table.getByText('alice')).toBeInTheDocument();
+  expect(table.getByText('Alice')).toBeInTheDocument();
   expect(screen.queryByText('actor-uuid')).not.toBeInTheDocument();
   await user.click(table.getByRole('button', { name: 'Details' }));
   const dialog = within(screen.getByRole('dialog'));

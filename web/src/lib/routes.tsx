@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   KeyRound,
   ScrollText,
+  Settings,
   ListChecks,
   UserRound,
   type LucideIcon,
@@ -325,6 +326,15 @@ export const navRoutes: RouteConfig[] = [
     icon: ScrollText,
     permission: 'rbac.audit.read',
     component: lazy(() => import('@/pages/rbac/Audits')),
+  },
+  {
+    path: '/settings',
+    label: 'System settings',
+    labelKey: 'systemSettings.nav',
+    group: 'governance',
+    icon: Settings,
+    permission: 'ai.config.write',
+    component: lazy(() => import('@/pages/settings/SystemSettingsPage')),
   },
   {
     path: '/account',

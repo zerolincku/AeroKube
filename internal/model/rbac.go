@@ -66,11 +66,12 @@ type RBACQuery struct {
 	Search   string     `form:"search"`
 	Enabled  *bool      `form:"enabled"`
 	RoleID   string     `form:"role_id"`
-	ActorID  string     `form:"actor_id"`
-	Action   string     `form:"action"`
-	TargetID string     `form:"target_id"`
-	From     *time.Time `form:"from" time_format:"2006-01-02T15:04:05Z07:00"`
-	To       *time.Time `form:"to" time_format:"2006-01-02T15:04:05Z07:00"`
+	ActorID         string     `form:"actor_id"`
+	Action          string     `form:"action"`
+	TargetID        string     `form:"target_id"`
+	ExecutionSource string     `form:"execution_source"`
+	From            *time.Time `form:"from" time_format:"2006-01-02T15:04:05Z07:00"`
+	To              *time.Time `form:"to" time_format:"2006-01-02T15:04:05Z07:00"`
 }
 
 // RBACPage 保存分页结果。
@@ -112,13 +113,14 @@ type RBACPasswordInput struct {
 
 // RBACAudit 保存不含凭证的授权操作审计记录。
 type RBACAudit struct {
-	ID        int64           `json:"id"`
-	ActorID   *string         `json:"actor_id"`
-	Action    string          `json:"action"`
-	TargetID  string          `json:"target_id"`
-	RequestID string          `json:"request_id"`
-	CreatedAt time.Time       `json:"created_at"`
-	Details   json.RawMessage `json:"details"`
+	ID              int64           `json:"id"`
+	ActorID         *string         `json:"actor_id"`
+	Action          string          `json:"action"`
+	TargetID        string          `json:"target_id"`
+	ExecutionSource string          `json:"execution_source"`
+	RequestID       string          `json:"request_id"`
+	CreatedAt       time.Time       `json:"created_at"`
+	Details         json.RawMessage `json:"details"`
 }
 
 // RBACUserPatch 定义仅修改显式提供字段的用户更新请求。

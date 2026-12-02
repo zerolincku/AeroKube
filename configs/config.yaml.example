@@ -7,6 +7,10 @@ cluster:
   encryption_key: ""
   sync_interval: "30s"
   request_timeout: "10s"
+
+ai:
+  # 与独立 ai-agent 服务共享的 HMAC-SHA256 验签密钥（可通过 APP_AI_SHARED_SECRET 注入）
+  shared_secret: ""
   idle_cluster_ttl: "30m"
   max_cached_clusters: 64
 

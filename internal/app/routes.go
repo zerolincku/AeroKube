@@ -6,6 +6,7 @@ import (
 
 	"aero-kube/internal/metrics"
 	"aero-kube/internal/middleware"
+	"aero-kube/internal/model"
 	"aero-kube/internal/response"
 	"aero-kube/pkg/cache"
 
@@ -57,9 +58,15 @@ func (a *App) registerRoutes(r *gin.Engine) {
 		perm := func(permission string) gin.HandlerFunc {
 			return middleware.RBACPermission(deps.rbacService, permission)
 		}
+		var aiSharedSecret string
+		if a.cfg != nil {
+			aiSharedSecret = a.cfg.AI.SharedSecret
+		}
+		api.Use(middleware.AISignature(aiSharedSecret, model.ExecutionSourceHuman))
 		api.POST("/auth/ws-ticket", auth, middleware.IssueWSTicketHandler(wsTickets))
 		deps.rbacHandler.Register(api, auth)
 		deps.clusterHandler.Register(api, auth, perm)
 		deps.taskHandler.Register(api, auth, perm)
+		deps.mcpServer.Register(api, auth, middleware.AISignature(aiSharedSecret, model.ExecutionSourceMCP))
 	}
 }

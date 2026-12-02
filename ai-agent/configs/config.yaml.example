@@ -1,0 +1,25 @@
+server:
+  addr: ":8091"
+  mode: "debug"
+  read_header_timeout: "5s"
+  shutdown_timeout: "10s"
+
+database:
+  dsn: "postgres://postgres:postgres@localhost:55432/aero_kube_ai?sslmode=disable"
+  migrations_dir: "db/migrations"
+  max_open_conns: 20
+  min_open_conns: 2
+
+platform:
+  # AeroKube 主控制面地址（用于 /api/v1/auth/me 鉴权与 /api/v1/mcp 工具执行）
+  base_url: "http://127.0.0.1:8090"
+  # 与主控制面 app.ai.shared_secret 保持一致的 HMAC 共享密钥
+  shared_secret: ""
+  request_timeout: "30s"
+
+security:
+  # 32 字节 Base64 / 64 字符 Hex 密钥，用于加密存储模型 API Key（release 模式必填）
+  encryption_key: ""
+
+log:
+  level: "info"

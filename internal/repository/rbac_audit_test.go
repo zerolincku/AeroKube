@@ -28,7 +28,7 @@ func (database *auditTestDB) QueryRow(context.Context, string, ...any) pgx.Row {
 }
 
 func (database *auditTestDB) Exec(_ context.Context, _ string, args ...any) (pgconn.CommandTag, error) {
-	database.payloads = append(database.payloads, args[4].([]byte))
+	database.payloads = append(database.payloads, args[5].([]byte))
 	return pgconn.NewCommandTag("INSERT 0 1"), nil
 }
 

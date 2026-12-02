@@ -321,3 +321,35 @@ func DownloadPodFile(
 	}
 	return nil
 }
+
+// ExecPodCommand 在指定 Pod 容器中非交互执行 Shell 命令，返回标准输出与标准错误（单路最多保留 64KB）。
+func ExecPodCommand(
+	ctx context.Context,
+	restCfg *rest.Config,
+	client kubernetes.Interface,
+	namespace, podName, container, command string,
+) (string, string, string, bool, error) {
+	command = strings.TrimSpace(command)
+	if command == "" {
+		return "", "", "", false, errors.New("执行的命令不能为空")
+	}
+	resolvedContainer, err := resolvePodContainer(ctx, client, namespace, podName, container)
+	if err != nil {
+		return "", "", "", false, err
+	}
+	var stdout, stderr bytes.Buffer
+	execErr := execPodNonTTY(ctx, restCfg, client, namespace, podName, resolvedContainer, []string{"/bin/sh", "-c", command}, nil, &stdout, &stderr)
+	const maxOut = 64 << 10
+	outStr := stdout.String()
+	errStr := stderr.String()
+	truncated := false
+	if len(outStr) > maxOut {
+		outStr = outStr[:maxOut]
+		truncated = true
+	}
+	if len(errStr) > maxOut {
+		errStr = errStr[:maxOut]
+		truncated = true
+	}
+	return resolvedContainer, outStr, errStr, truncated, execErr
+}

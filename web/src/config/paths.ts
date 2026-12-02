@@ -22,5 +22,6 @@ export const ROUTE_PATHS = {
   PERMISSIONS: '/rbac/permissions',
   AUDITS: '/rbac/audit-logs',
   TASKS: '/tasks',
+  SETTINGS: '/settings',
   ACCOUNT: '/account',
 } as const;

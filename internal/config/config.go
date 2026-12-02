@@ -22,6 +22,12 @@ type Config struct {
 	Log      LogConfig      `mapstructure:"log"`
 	Auth     AuthConfig     `mapstructure:"auth"`
 	Cluster  ClusterConfig  `mapstructure:"cluster"`
+	AI       AIConfig       `mapstructure:"ai"`
+}
+
+// AIConfig 保存与独立 ai-agent 服务通信的 HMAC 验签密钥。
+type AIConfig struct {
+	SharedSecret string `mapstructure:"shared_secret"`
 }
 
 // ClusterConfig 保存多集群凭证加密、巡检与 Informer 内存治理参数。
@@ -163,11 +169,15 @@ func Load(configPaths ...string) (*Config, error) {
 	v.SetDefault("cluster.request_timeout", "10s")
 	v.SetDefault("cluster.idle_cluster_ttl", "30m")
 	v.SetDefault("cluster.max_cached_clusters", 64)
+	v.SetDefault("ai.shared_secret", "")
 
 	if err := v.BindEnv("database.dsn", "APP_DATABASE_DSN"); err != nil {
 		return nil, fmt.Errorf("bind env failed: %w", err)
 	}
 	if err := v.BindEnv("cluster.encryption_key", "APP_CLUSTER_ENCRYPTION_KEY"); err != nil {
+		return nil, fmt.Errorf("bind env failed: %w", err)
+	}
+	if err := v.BindEnv("ai.shared_secret", "APP_AI_SHARED_SECRET"); err != nil {
 		return nil, fmt.Errorf("bind env failed: %w", err)
 	}
 
