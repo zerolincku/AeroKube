@@ -24,6 +24,7 @@ import {
   Status,
 } from '@/components/rbac/shared';
 import { ResetPasswordDialog } from './ResourceDialogs';
+import { RoleClusterScopeDialog } from './RoleClusterScopeDialog';
 import { ResourceActions, type ResourceAction } from './ResourceActions';
 import { ResourcePicker } from './ResourcePicker';
 import { Link } from 'react-router-dom';
@@ -348,6 +349,23 @@ export default function Resources({ kind }: { kind: Kind }) {
           user={dialog.item as RBACUser}
           close={() => setDialog(undefined)}
           saved={saved}
+        />
+      )}
+      {dialog?.mode === 'scopes' && dialog.item && kind === 'roles' && (
+        <RoleClusterScopeDialog
+          role={dialog.item as Entry}
+          close={() => setDialog(undefined)}
+          saved={result.reload}
+        />
+      )}
+      {dialog?.mode === 'scopes' && dialog.item && kind === 'roles' && (
+        <RoleClusterScopeDialog
+          role={dialog.item as Entry}
+          close={() => setDialog(undefined)}
+          saved={() => {
+            setDialog(undefined);
+            saved();
+          }}
         />
       )}
     </div>

@@ -99,6 +99,22 @@ Content-Type: application/json
 GET {{baseUrl}}/api/v1/rbac/audit-logs?page=1&page_size=20
 Authorization: Bearer {{token}}
 
+### List role cluster & namespace data scopes
+GET {{baseUrl}}/api/v1/rbac/roles/{{roleId}}/cluster-scopes
+Authorization: Bearer {{token}}
+
+### Replace role cluster & namespace data scopes (empty items = unrestricted)
+PUT {{baseUrl}}/api/v1/rbac/roles/{{roleId}}/cluster-scopes
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "items": [
+    {"cluster_id": "{{clusterId}}", "namespace": "default", "access_level": "write"},
+    {"cluster_id": "{{clusterId}}", "namespace": "kube-system", "access_level": "read"}
+  ]
+}
+
 ### Filter assignment audit for one user
 GET {{baseUrl}}/api/v1/rbac/audit-logs?action=users.bindings.replace&target_id={{userId}}
 Authorization: Bearer {{token}}

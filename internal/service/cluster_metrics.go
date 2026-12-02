@@ -35,6 +35,10 @@ func (s *ClusterService) GetNodeMetrics(ctx context.Context, clusterID string) (
 
 // GetPodMetrics 读取指定命名空间（或 _all）下全部 Pod 的实时 CPU / 内存用量。
 func (s *ClusterService) GetPodMetrics(ctx context.Context, clusterID, namespace string) (model.PodMetricsSnapshot, error) {
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return model.PodMetricsSnapshot{}, err
+	}
 	_, dynClient, err := s.activeClusterDynamicClient(ctx, clusterID)
 	if err != nil {
 		return model.PodMetricsSnapshot{}, err
@@ -45,6 +49,9 @@ func (s *ClusterService) GetPodMetrics(ctx context.Context, clusterID, namespace
 	}
 	items := make(map[string]model.PodUsageMetric, len(snap.Items))
 	for k, v := range snap.Items {
+		if !scope.CanReadNamespace(clusterID, v.Namespace) {
+			continue
+		}
 		containers := make([]model.ContainerUsageMetric, 0, len(v.Containers))
 		for _, c := range v.Containers {
 			containers = append(containers, model.ContainerUsageMetric{

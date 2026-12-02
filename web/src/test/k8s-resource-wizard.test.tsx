@@ -17,6 +17,7 @@ import {
   type SecretFormState,
 } from '@/lib/k8s-resource-wizard';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
+import { WorkloadTopologyGraph } from '@/components/resource-actions/WorkloadTopologyGraph';
 import { computeLineDiff } from '@/lib/line-diff';
 import { k8sResourcesApi } from '@/api/modules/k8sResources';
 
@@ -251,5 +252,39 @@ describe('YamlEditorWithDiff computeLineDiff', () => {
     expect(diff.added).toBe(2);
     expect(diff.removed).toBe(1);
     expect(diff.lines.filter((l) => l.type === 'equal')).toHaveLength(999);
+  });
+});
+
+describe('WorkloadTopologyGraph component', () => {
+  it('renders layered nodes and triggers onInspectPod when clicking a Pod node', async () => {
+    const user = userEvent.setup();
+    vi.spyOn(k8sResourcesApi, 'getWorkloadTopology').mockResolvedValue({
+      root_id: 'Deployment/prod/demo-web',
+      nodes: [
+        { id: 'Service/prod/demo-svc', kind: 'Service', name: 'demo-svc', namespace: 'prod', status: 'healthy', layer: 1 },
+        { id: 'Deployment/prod/demo-web', kind: 'Deployment', name: 'demo-web', namespace: 'prod', status: 'healthy', layer: 2 },
+        { id: 'Pod/prod/demo-web-1', kind: 'Pod', name: 'demo-web-1', namespace: 'prod', status: 'healthy', subtitle: 'Running', layer: 4 },
+      ],
+      edges: [
+        { source: 'Service/prod/demo-svc', target: 'Deployment/prod/demo-web', label: 'selects' },
+        { source: 'Deployment/prod/demo-web', target: 'Pod/prod/demo-web-1', label: 'manages' },
+      ],
+    });
+    const onInspectPod = vi.fn();
+
+    render(
+      <WorkloadTopologyGraph
+        clusterId="c1"
+        namespace="prod"
+        kind="deployments"
+        workloadName="demo-web"
+        onInspectPod={onInspectPod}
+      />,
+    );
+
+    const podCard = await screen.findByText('demo-web-1');
+    expect(screen.getByText('demo-svc')).toBeInTheDocument();
+    await user.click(podCard);
+    expect(onInspectPod).toHaveBeenCalledWith('demo-web-1', 'prod');
   });
 });

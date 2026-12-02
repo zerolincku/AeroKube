@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   Eye,
   FileCode2,
+  MoreHorizontal,
+  Network,
   Puzzle,
   RefreshCw,
   Search,
@@ -22,6 +24,8 @@ import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { YamlEditorWithDiff } from '@/components/resource-actions/YamlEditorWithDiff';
+import { WorkloadTopologyGraph } from '@/components/resource-actions/WorkloadTopologyGraph';
+import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
 import {
   ClusterNamespaceSelector,
   NoActiveClusterCard,
@@ -57,6 +61,13 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu';
 import {
   Table,
   TableBody,
@@ -223,6 +234,8 @@ export default function CRDListPage() {
   const [objPage, setObjPage] = useState(1);
   const [objPageSize, setObjPageSize] = useState(20);
   const [inspectObj, setInspectObj] = useState<CustomObjectItem | null>(null);
+  const [topologyTarget, setTopologyTarget] = useState<CustomObjectItem | null>(null);
+  const [logPodTarget, setLogPodTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<CustomObjectItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [applyOpen, setApplyOpen] = useState(false);
@@ -625,27 +638,41 @@ export default function CRDListPage() {
                             <TableCell className="text-xs text-muted-foreground">
                               {formatDateTime(obj.created_at)}
                             </TableCell>
-                            <TableCell className="text-right">
-                              <div className="inline-flex items-center gap-1">
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  onClick={() => setInspectObj(obj)}
-                                >
-                                  <Eye className="mr-1 h-3.5 w-3.5" />
-                                  {t('crds.actions.inspectYaml')}
-                                </Button>
-                                {canWrite && (
+                            <TableCell className="pr-4 text-right">
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
                                   <Button
-                                    size="sm"
                                     variant="ghost"
-                                    className="text-destructive hover:text-destructive"
-                                    onClick={() => setDeleteTarget(obj)}
+                                    size="icon"
+                                    className="h-8 w-8"
+                                    aria-label={t('rbac.moreActions', { name: obj.name })}
                                   >
-                                    <Trash2 className="h-3.5 w-3.5" />
+                                    <MoreHorizontal className="h-4 w-4" />
                                   </Button>
-                                )}
-                              </div>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-44">
+                                  <DropdownMenuItem onClick={() => setInspectObj(obj)}>
+                                    <Eye className="mr-2 h-4 w-4" />
+                                    {t('crds.actions.inspectYaml')}
+                                  </DropdownMenuItem>
+                                  <DropdownMenuItem onClick={() => setTopologyTarget(obj)}>
+                                    <Network className="mr-2 h-4 w-4" />
+                                    {t('workloads.detail.tabTopology')}
+                                  </DropdownMenuItem>
+                                  {canWrite && (
+                                    <>
+                                      <DropdownMenuSeparator />
+                                      <DropdownMenuItem
+                                        className="text-destructive focus:text-destructive"
+                                        onClick={() => setDeleteTarget(obj)}
+                                      >
+                                        <Trash2 className="mr-2 h-4 w-4" />
+                                        {t('crds.actions.delete')}
+                                      </DropdownMenuItem>
+                                    </>
+                                  )}
+                                </DropdownMenuContent>
+                              </DropdownMenu>
                             </TableCell>
                           </TableRow>
                         ))}
@@ -681,6 +708,60 @@ export default function CRDListPage() {
         onSaved={() => void refreshObjects()}
         onOpenChange={(open) => {
           if (!open) setInspectObj(null);
+        }}
+      />
+
+      <Dialog
+        open={Boolean(topologyTarget)}
+        onOpenChange={(open) => {
+          if (!open) setTopologyTarget(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-7xl overflow-hidden sm:max-w-7xl">
+          <DialogHeader>
+            <DialogTitle className="flex flex-wrap items-center gap-2 font-mono">
+              <Network className="h-4 w-4 text-primary" />
+              <span>
+                {t('workloads.detail.tabTopology')} · {selectedCRD?.kind} / {topologyTarget?.name ?? ''}
+              </span>
+              {topologyTarget?.namespace && (
+                <Badge variant="secondary" className="font-mono text-xs font-normal">
+                  {topologyTarget.namespace}
+                </Badge>
+              )}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {t('workloads.detail.tabTopology')}
+            </DialogDescription>
+          </DialogHeader>
+          {topologyTarget && selectedCRD && selectedClusterId && (
+            <WorkloadTopologyGraph
+              clusterId={selectedClusterId}
+              namespace={topologyTarget.namespace || ''}
+              customObject={{
+                crdName: selectedCRD.name,
+                version: selectedVersion || selectedCRD.preferred_version,
+                objectName: topologyTarget.name,
+              }}
+              onInspectPod={(podName, podNs) =>
+                setLogPodTarget({
+                  name: podName,
+                  namespace: podNs || topologyTarget.namespace || 'default',
+                })
+              }
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <PodDetailSheet
+        open={Boolean(logPodTarget)}
+        clusterId={selectedClusterId}
+        namespace={logPodTarget?.namespace ?? ''}
+        podName={logPodTarget?.name ?? ''}
+        initialTab="logs"
+        onOpenChange={(open) => {
+          if (!open) setLogPodTarget(null);
         }}
       />
 

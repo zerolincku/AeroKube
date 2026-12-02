@@ -10,6 +10,7 @@ sql:
       - "db/migrations/000009_harden_rbac_lifecycle.up.sql"
       - "db/migrations/000011_create_clusters.up.sql"
       - "db/migrations/000012_enhance_clusters_tls_and_code.up.sql"
+      - "db/migrations/000015_create_role_cluster_scopes.up.sql"
     queries: "db/queries"
     gen:
       go:

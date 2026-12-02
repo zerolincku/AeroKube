@@ -354,6 +354,28 @@ export interface PodMetricsSnapshot {
   items: Record<string, PodUsageMetric>;
 }
 
+export interface TopologyNode {
+  id: string;
+  kind: string;
+  name: string;
+  namespace?: string;
+  status: 'healthy' | 'warning' | 'error' | 'neutral' | string;
+  subtitle?: string;
+  layer: number;
+}
+
+export interface TopologyEdge {
+  source: string;
+  target: string;
+  label?: string;
+}
+
+export interface WorkloadTopology {
+  root_id: string;
+  nodes: TopologyNode[];
+  edges: TopologyEdge[];
+}
+
 function nsBase(clusterId: string, namespace: string) {
   return `/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}`;
 }
@@ -373,6 +395,11 @@ export const k8sResourcesApi = {
   getWorkload: (clusterId: string, namespace: string, kind: WorkloadKind, name: string) =>
     apiClient.get<WorkloadDetail>(
       `${nsBase(clusterId, namespace)}/workloads/${kind}/${encodeURIComponent(name)}`,
+    ),
+
+  getWorkloadTopology: (clusterId: string, namespace: string, kind: WorkloadKind, name: string) =>
+    apiClient.get<WorkloadTopology>(
+      `${nsBase(clusterId, namespace)}/workloads/${kind}/${encodeURIComponent(name)}/topology`,
     ),
 
   scaleWorkload: (
@@ -728,6 +755,17 @@ export const k8sResourcesApi = {
   ) =>
     apiClient.get<CustomObjectDetail>(
       `/clusters/${clusterId}/crds/${encodeURIComponent(crdName)}/objects/${encodeURIComponent(objectName)}`,
+      { params },
+    ),
+
+  getCustomObjectTopology: (
+    clusterId: string,
+    crdName: string,
+    objectName: string,
+    params: { namespace?: string; version?: string } = {},
+  ) =>
+    apiClient.get<WorkloadTopology>(
+      `/clusters/${clusterId}/crds/${encodeURIComponent(crdName)}/objects/${encodeURIComponent(objectName)}/topology`,
       { params },
     ),
 

@@ -11,6 +11,7 @@ import Loading from '@/components/Loading';
 import { AccountRoleEditor } from './AccountRoleEditor';
 import { PermissionEditor } from './PermissionEditor';
 import { DetailDialog, ResetPasswordDialog, UserSecurity } from './ResourceDialogs';
+import { RoleClusterScopeDialog } from './RoleClusterScopeDialog';
 
 export default function ResourceWorkspace({ kind }: { kind: Kind }) {
   const { resourceId } = useParams();
@@ -19,6 +20,7 @@ export default function ResourceWorkspace({ kind }: { kind: Kind }) {
   const { t } = useTranslation();
   const identity = useStore((state) => state.identity);
   const [resetPassword, setResetPassword] = useState(false);
+  const [dataScopesOpen, setDataScopesOpen] = useState(false);
   const isNew = resourceId === 'new';
   const readable = can(identity, `rbac.${kind}.read`);
   const result = useRemote<Resource>(readable && !isNew ? `/rbac/${kind}/${resourceId}` : null);
@@ -61,6 +63,11 @@ export default function ResourceWorkspace({ kind }: { kind: Kind }) {
               )}
         </>}
       >
+          {kind === 'roles' && record && can(identity, 'rbac.roles.read') && (
+            <Button variant="outline" onClick={() => setDataScopesOpen(true)}>
+              {t('rbac.dataScopes')}
+            </Button>
+          )}
           {kind === 'roles' && record && can(identity, 'rbac.users.read') && (
             <Button asChild variant="outline">
               <Link to={`/rbac/roles/${record.id}/members`}>{t('rbac.memberManagement')}</Link>
@@ -130,6 +137,16 @@ export default function ResourceWorkspace({ kind }: { kind: Kind }) {
           close={() => setResetPassword(false)}
           saved={() => {
             setResetPassword(false);
+            saved();
+          }}
+        />
+      )}
+      {dataScopesOpen && record && kind === 'roles' && (
+        <RoleClusterScopeDialog
+          role={record as Entry}
+          close={() => setDataScopesOpen(false)}
+          saved={() => {
+            setDataScopesOpen(false);
             saved();
           }}
         />

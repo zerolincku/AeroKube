@@ -222,13 +222,29 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 	return next, nil
 }
 
-// GetClient 兼容接口：获取指定集群的 Kubernetes 客户端。
+// GetClient 兼容接口：获取指定集群的 Kubernetes 客户端（刷新闲置活跃时间）。
 func (m *Manager) GetClient(clusterID string, version int64, rawKubeconfig []byte, proxyURL string, insecureSkipTLSVerify bool) (kubernetes.Interface, string, error) {
 	handle, err := m.GetHandle(clusterID, version, rawKubeconfig, proxyURL, insecureSkipTLSVerify)
 	if err != nil {
 		return nil, "", err
 	}
 	return handle.Client(), handle.APIServerURL(), nil
+}
+
+// GetClientNoTouch 用于后台定时巡检：优先复用已存在的客户端且不刷新 lastAccess；
+// 若集群当前未热加载 Informer，则直接构建轻量临时客户端，确保 30 分钟 IdleTTL 闲置回收真正生效。
+func (m *Manager) GetClientNoTouch(clusterID string, version int64, rawKubeconfig []byte, proxyURL string, insecureSkipTLSVerify bool) (kubernetes.Interface, string, error) {
+	m.mu.RLock()
+	entry, ok := m.entries[clusterID]
+	m.mu.RUnlock()
+	if ok &&
+		entry.version == version &&
+		entry.proxyURL == proxyURL &&
+		entry.insecureSkipTLSVerify == insecureSkipTLSVerify &&
+		entry.client != nil {
+		return entry.Client(), entry.APIServerURL(), nil
+	}
+	return m.BuildTransient(rawKubeconfig, proxyURL, insecureSkipTLSVerify)
 }
 
 // Invalidate 主动清理指定集群的客户端与 Informer 缓存并停止所有 Watch Goroutine。

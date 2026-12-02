@@ -11,6 +11,7 @@ import {
   FileCode2,
   Layers,
   MoreHorizontal,
+  Network,
   Pause,
   Play,
   RotateCw,
@@ -37,6 +38,7 @@ import {
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { WorkloadDetailSheet } from '@/components/resource-actions/WorkloadDetailSheet';
+import { WorkloadTopologyGraph } from '@/components/resource-actions/WorkloadTopologyGraph';
 import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
@@ -122,6 +124,9 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const [pageSize, setPageSize] = useState(20);
 
   const [detailTarget, setDetailTarget] = useState<{ name: string; namespace: string } | null>(null);
+  const [topologyTarget, setTopologyTarget] = useState<{ name: string; namespace: string } | null>(
+    null,
+  );
   const [logPodTarget, setLogPodTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -498,6 +503,14 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                                   <Eye className="mr-2 h-4 w-4" />
                                   {t('workloads.actions.viewDetail')}
                                 </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onClick={() =>
+                                    setTopologyTarget({ name: item.name, namespace: item.namespace })
+                                  }
+                                >
+                                  <Network className="mr-2 h-4 w-4" />
+                                  {t('workloads.detail.tabTopology')}
+                                </DropdownMenuItem>
                                 {item.selector && (
                                   <DropdownMenuItem
                                     onClick={() =>
@@ -602,6 +615,43 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
           setLogPodTarget(detailTarget ? { name: podName, namespace: detailTarget.namespace } : null)
         }
       />
+
+      <Dialog
+        open={Boolean(topologyTarget)}
+        onOpenChange={(open) => {
+          if (!open) setTopologyTarget(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-7xl overflow-hidden sm:max-w-7xl">
+          <DialogHeader>
+            <DialogTitle className="flex flex-wrap items-center gap-2 font-mono">
+              <Network className="h-4 w-4 text-primary" />
+              <span>
+                {t('workloads.detail.tabTopology')} · {topologyTarget?.name ?? ''}
+              </span>
+              {topologyTarget?.namespace && (
+                <Badge variant="secondary" className="font-mono text-xs font-normal">
+                  {topologyTarget.namespace}
+                </Badge>
+              )}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {t('workloads.detail.tabTopology')}
+            </DialogDescription>
+          </DialogHeader>
+          {topologyTarget && selectedClusterId && (
+            <WorkloadTopologyGraph
+              clusterId={selectedClusterId}
+              namespace={topologyTarget.namespace}
+              kind={kind}
+              workloadName={topologyTarget.name}
+              onInspectPod={(podName, podNs) =>
+                setLogPodTarget({ name: podName, namespace: podNs || topologyTarget.namespace })
+              }
+            />
+          )}
+        </DialogContent>
+      </Dialog>
 
       <PodDetailSheet
         open={Boolean(logPodTarget)}

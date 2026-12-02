@@ -43,6 +43,7 @@ type ClusterPlatformService interface {
 
 	ListWorkloads(ctx context.Context, clusterID, namespace, kind string, query model.ResourceListQuery) (model.RBACPage[model.WorkloadItem], error)
 	GetWorkload(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadDetail, error)
+	GetWorkloadTopology(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadTopology, error)
 	ScaleWorkload(ctx context.Context, clusterID, namespace, kind, name string, input model.WorkloadScaleInput) (model.WorkloadItem, error)
 	RestartWorkload(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadItem, error)
 	TriggerCronJob(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadItem, error)
@@ -94,11 +95,15 @@ type ClusterPlatformService interface {
 	ListCRDs(ctx context.Context, clusterID string, query model.CRDQuery) (model.RBACPage[model.CRDItem], error)
 	ListCustomObjects(ctx context.Context, clusterID, crdName string, query model.CustomObjectQuery) (model.RBACPage[model.CustomObjectItem], error)
 	GetCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.CustomObjectDetail, error)
+	GetCustomObjectTopology(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.WorkloadTopology, error)
 	ApplyCustomObjectYAML(ctx context.Context, clusterID, crdName, version, namespace, objectName string, input model.ResourceYAMLInput) (model.CustomObjectDetail, error)
 	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
 
 	GetNodeMetrics(ctx context.Context, clusterID string) (model.NodeMetricsSnapshot, error)
 	GetPodMetrics(ctx context.Context, clusterID, namespace string) (model.PodMetricsSnapshot, error)
+
+	ListRoleClusterScopes(ctx context.Context, roleID string) ([]model.RoleClusterScope, error)
+	ReplaceRoleClusterScopes(ctx context.Context, roleID string, input model.RoleClusterScopesUpdateInput) ([]model.RoleClusterScope, error)
 }
 
 // PermissionGuard 构造指定权限码的路由守卫中间件。
@@ -361,6 +366,32 @@ func (h *ClusterHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, pe
 	})
 
 	h.registerNamespaceResourceRoutes(clusters, perm)
+
+	// 角色级集群与命名空间数据权限管理
+	roleScopes := api.Group("/rbac/roles", auth)
+	roleScopes.GET("/:id/cluster-scopes", perm("rbac.roles.read"), func(ctx *gin.Context) {
+		roleID := strings.TrimSpace(ctx.Param("id"))
+		if !uuidPathRegex.MatchString(roleID) {
+			response.Error(ctx, response.BadRequest("roleId 必须为合法的 UUID", nil))
+			return
+		}
+		items, err := h.service.ListRoleClusterScopes(ctx.Request.Context(), roleID)
+		writeResult(ctx, http.StatusOK, gin.H{"items": items}, err)
+	})
+
+	roleScopes.PUT("/:id/cluster-scopes", perm("rbac.roles.write"), func(ctx *gin.Context) {
+		roleID := strings.TrimSpace(ctx.Param("id"))
+		if !uuidPathRegex.MatchString(roleID) {
+			response.Error(ctx, response.BadRequest("roleId 必须为合法的 UUID", nil))
+			return
+		}
+		var input model.RoleClusterScopesUpdateInput
+		if !bindClusterJSON(ctx, &input, 256<<10) {
+			return
+		}
+		items, err := h.service.ReplaceRoleClusterScopes(ctx.Request.Context(), roleID, input)
+		writeResult(ctx, http.StatusOK, gin.H{"items": items}, err)
+	})
 }
 
 func parseClusterUUID(ctx *gin.Context) (string, bool) {

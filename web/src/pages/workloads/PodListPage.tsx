@@ -204,7 +204,7 @@ export default function PodListPage() {
       ) : (
         <Card className="overflow-hidden">
           <div className="flex flex-col gap-3 border-b bg-muted/20 p-4 lg:flex-row lg:items-center lg:justify-between">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
               <Tabs
                 value={view}
                 onValueChange={(next) => {
@@ -219,8 +219,10 @@ export default function PodListPage() {
               </Tabs>
 
               {nodeFilter && view === 'pods' && (
-                <Badge variant="secondary" className="gap-1.5 font-mono text-xs">
-                  <span>{t('pods.nodeFilter', { node: nodeFilter })}</span>
+                <Badge variant="secondary" className="max-w-full gap-1.5 font-mono text-xs sm:max-w-[260px]">
+                  <span className="truncate" title={nodeFilter}>
+                    {t('pods.nodeFilter', { node: nodeFilter })}
+                  </span>
                   <button
                     type="button"
                     aria-label={t('pods.clearFilter')}
@@ -230,7 +232,7 @@ export default function PodListPage() {
                       setSearchParams(next);
                       setPage(1);
                     }}
-                    className="rounded-full p-0.5 hover:bg-muted"
+                    className="shrink-0 rounded-full p-0.5 hover:bg-muted"
                   >
                     <X className="h-3 w-3" />
                   </button>
@@ -238,27 +240,43 @@ export default function PodListPage() {
               )}
 
               {labelSelector && view === 'pods' && (
-                <Badge variant="secondary" className="gap-1.5 font-mono text-xs">
-                  <span>{t('pods.selectorFilter', { selector: labelSelector })}</span>
-                  <button
-                    type="button"
-                    aria-label={t('pods.clearFilter')}
-                    onClick={() => {
-                      const next = new URLSearchParams(searchParams);
-                      next.delete('label_selector');
-                      setSearchParams(next);
-                      setPage(1);
-                    }}
-                    className="rounded-full p-0.5 hover:bg-muted"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </Badge>
+                <TooltipProvider delayDuration={150}>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <Badge
+                        variant="secondary"
+                        className="max-w-full cursor-help gap-1.5 font-mono text-xs sm:max-w-[360px]"
+                      >
+                        <span className="truncate">
+                          {t('pods.selectorFilter', { selector: labelSelector })}
+                        </span>
+                        <button
+                          type="button"
+                          aria-label={t('pods.clearFilter')}
+                          onClick={() => {
+                            const next = new URLSearchParams(searchParams);
+                            next.delete('label_selector');
+                            setSearchParams(next);
+                            setPage(1);
+                          }}
+                          className="shrink-0 rounded-full p-0.5 hover:bg-muted"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </Badge>
+                    </TooltipTrigger>
+                    <TooltipContent side="bottom" align="start" className="max-w-md break-all font-mono text-xs">
+                      {labelSelector.split(',').map((pair, idx) => (
+                        <div key={idx}>{pair}</div>
+                      ))}
+                    </TooltipContent>
+                  </Tooltip>
+                </TooltipProvider>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
-              <div className="relative w-64">
+            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
+              <div className="relative w-full sm:w-80">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={search}

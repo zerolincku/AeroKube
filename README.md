@@ -63,6 +63,8 @@ make sqlc                  # Regenerate sqlc code from db/queries/*.sql
 
 See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.http), [http/workloads.http](./http/workloads.http), and [http/resources.http](./http/resources.http):
 
+- **Role Cluster & Namespace Data Scopes** (`rbac.roles.read` / `rbac.roles.write`)
+  - `GET / PUT /api/v1/rbac/roles/:roleId/cluster-scopes` (configure per-cluster / per-namespace `read` or `write` whitelist rules; empty = unrestricted, `superadmin` always unrestricted)
 - **Clusters, Nodes & Live Metrics** (`clusters.read` / `clusters.write`)
   - `POST /api/v1/clusters/test-connection`
   - `GET / POST /api/v1/clusters` · `GET / PATCH / DELETE /api/v1/clusters/:clusterId`
@@ -76,11 +78,11 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
   - `GET / PATCH / DELETE /api/v1/clusters/:clusterId/namespaces/:name` · `PUT .../quota`
 - **Workloads, Pods, Diagnostics & Apply YAML** (`workloads.read` / `workloads.write`)
   - `POST /api/v1/clusters/:clusterId/apply-yaml` (multi-document dry-run & apply, also powers the visual creation wizard)
-  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / PUT .../yaml / DELETE .../:resourceName`
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / GET .../topology / PUT .../yaml / DELETE .../:resourceName`
   - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`
   - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / DELETE .../:podName` · `GET .../metrics/pods`
   - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../events`
 - **Network, Config, Storage & CRDs** (`resources.read` / `resources.secrets.read` / `workloads.write`)
   - `services` / `ingresses` / `pvcs` / `storageclasses`: list, detail, apply YAML, delete
   - `configmaps` / `secrets`: list, detail, `PUT .../data`, apply YAML, delete; Secrets support masked read & audited `POST .../reveal`
-  - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / PUT .../yaml / DELETE .../:objectName`
+  - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / GET .../topology / PUT .../yaml / DELETE .../:objectName`

@@ -125,6 +125,8 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
 
 完整请求示例见 [http/rbac.http](./http/rbac.http)、[http/clusters.http](./http/clusters.http)、[http/workloads.http](./http/workloads.http) 与 [http/resources.http](./http/resources.http)：
 
+- **角色集群与命名空间数据权限**（`rbac.roles.read` / `rbac.roles.write`）
+  - `GET / PUT /api/v1/rbac/roles/:roleId/cluster-scopes`：配置角色可读写/只读的集群与 Namespace 白名单（空规则默认不限范围，`superadmin` 始终不受限）
 - **集群纳管、节点运维与实时指标**（`clusters.read` / `clusters.write`）
   - `POST /api/v1/clusters/test-connection`：KubeConfig 安全校验与连通性预检
   - `GET /api/v1/clusters` · `POST /api/v1/clusters`：集群分页查询、全局容量统计与直连导入（AES-256-GCM 凭证加密）
@@ -140,11 +142,11 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
   - `PUT /api/v1/clusters/:clusterId/namespaces/:name/quota`：维护受管 ResourceQuota 与 LimitRange
 - **工作负载、Pod 诊断与 Apply YAML**（`workloads.read` / `workloads.write`）
   - `POST /api/v1/clusters/:clusterId/apply-yaml`：多文档 YAML 预检（`dry_run`）与集群级应用（同时支撑可视化表单创建向导）
-  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / PUT .../yaml / DELETE .../:resourceName`：Deployment / StatefulSet / DaemonSet / Job / CronJob 查询、编辑与删除
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / GET .../topology / PUT .../yaml / DELETE .../:resourceName`：Deployment / StatefulSet / DaemonSet / Job / CronJob 查询、资源关系拓扑图、编辑与删除
   - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`：扩缩容、滚动重启、CronJob 触发、暂停恢复与 Deployment 版本回滚
   - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / DELETE .../:podName` · `GET .../metrics/pods`：Pod 列表、详情、删除与实时指标
   - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../events`：Pod 日志、实时日志流、Web Terminal 与事件查询
 - **网络、配置、存储与 CRD 扩展**（`resources.read` / `resources.secrets.read` / `workloads.write`）
   - `services` / `ingresses` / `pvcs` / `storageclasses`：列表、详情、YAML 更新与删除
   - `configmaps` / `secrets`：列表、详情、KV 数据更新（`PUT .../data`）、YAML 更新与删除；Secret 支持脱敏查看与显式审计解密（`POST .../reveal`）
-  - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / PUT .../yaml / DELETE .../:objectName`：CRD 与 CustomObject 浏览及 CRUD
+  - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / GET .../topology / PUT .../yaml / DELETE .../:objectName`：CRD 与 CustomObject 浏览、资源关系拓扑图及 CRUD

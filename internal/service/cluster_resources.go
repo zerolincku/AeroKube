@@ -14,6 +14,10 @@ import (
 // ListWorkloads 查询命名空间下指定类型的工作负载分页列表。
 func (s *ClusterService) ListWorkloads(ctx context.Context, clusterID, namespace, kindRaw string, query model.ResourceListQuery) (model.RBACPage[model.WorkloadItem], error) {
 	var page model.RBACPage[model.WorkloadItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return page, mapResourceErr(err)
@@ -35,6 +39,9 @@ func (s *ClusterService) ListWorkloads(ctx context.Context, clusterID, namespace
 	filtered := make([]model.WorkloadItem, 0, len(raw))
 	for i := range raw {
 		item := toModelWorkloadItem(raw[i])
+		if !scope.CanReadNamespace(clusterID, item.Namespace) {
+			continue
+		}
 		if statusFilter != "" && strings.ToLower(item.Status) != statusFilter {
 			continue
 		}
@@ -53,6 +60,9 @@ func (s *ClusterService) ListWorkloads(ctx context.Context, clusterID, namespace
 
 // GetWorkload 获取工作负载详情、容器配置及干净 YAML。
 func (s *ClusterService) GetWorkload(ctx context.Context, clusterID, namespace, kindRaw, name string) (model.WorkloadDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadDetail{}, err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return model.WorkloadDetail{}, mapResourceErr(err)
@@ -88,8 +98,55 @@ func (s *ClusterService) GetWorkload(ctx context.Context, clusterID, namespace, 
 	}, nil
 }
 
+// GetWorkloadTopology 构建以指定工作负载为中心的多层资源关系拓扑图。
+func (s *ClusterService) GetWorkloadTopology(ctx context.Context, clusterID, namespace, kindRaw, name string) (model.WorkloadTopology, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
+	if err != nil {
+		return model.WorkloadTopology{}, mapResourceErr(err)
+	}
+	_, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	topo, err := kubeclient.GetWorkloadTopology(ctx, client, namespace, kind, name)
+	if err != nil {
+		return model.WorkloadTopology{}, mapResourceErr(err)
+	}
+	nodes := make([]model.TopologyNode, 0, len(topo.Nodes))
+	for _, n := range topo.Nodes {
+		nodes = append(nodes, model.TopologyNode{
+			ID:        n.ID,
+			Kind:      n.Kind,
+			Name:      n.Name,
+			Namespace: n.Namespace,
+			Status:    n.Status,
+			Subtitle:  n.Subtitle,
+			Layer:     n.Layer,
+		})
+	}
+	edges := make([]model.TopologyEdge, 0, len(topo.Edges))
+	for _, e := range topo.Edges {
+		edges = append(edges, model.TopologyEdge{
+			Source: e.Source,
+			Target: e.Target,
+			Label:  e.Label,
+		})
+	}
+	return model.WorkloadTopology{
+		RootID: topo.RootID,
+		Nodes:  nodes,
+		Edges:  edges,
+	}, nil
+}
+
 // ScaleWorkload 调整工作负载副本数并记录审计日志。
 func (s *ClusterService) ScaleWorkload(ctx context.Context, clusterID, namespace, kindRaw, name string, input model.WorkloadScaleInput) (model.WorkloadItem, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadItem{}, err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
@@ -118,6 +175,9 @@ func (s *ClusterService) ScaleWorkload(ctx context.Context, clusterID, namespace
 
 // RestartWorkload 触发工作负载滚动重启并记录审计日志。
 func (s *ClusterService) RestartWorkload(ctx context.Context, clusterID, namespace, kindRaw, name string) (model.WorkloadItem, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadItem{}, err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
@@ -146,6 +206,9 @@ func (s *ClusterService) RestartWorkload(ctx context.Context, clusterID, namespa
 
 // TriggerCronJob 手动触发 CronJob 立即创建并执行一次 Job，同时记录审计日志。
 func (s *ClusterService) TriggerCronJob(ctx context.Context, clusterID, namespace, kindRaw, name string) (model.WorkloadItem, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadItem{}, err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
@@ -177,6 +240,9 @@ func (s *ClusterService) TriggerCronJob(ctx context.Context, clusterID, namespac
 
 // SetWorkloadSuspended 暂停或恢复 CronJob / Job / Deployment 的调度并记录审计日志。
 func (s *ClusterService) SetWorkloadSuspended(ctx context.Context, clusterID, namespace, kindRaw, name string, input model.WorkloadSuspendInput) (model.WorkloadItem, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadItem{}, err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
@@ -205,6 +271,10 @@ func (s *ClusterService) SetWorkloadSuspended(ctx context.Context, clusterID, na
 // ListPods 优先从 Per-Cluster Informer 缓存查询命名空间下符合条件的 Pod 分页列表。
 func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error) {
 	var page model.RBACPage[model.PodItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -223,6 +293,9 @@ func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace stri
 	filtered := make([]model.PodItem, 0, len(raw))
 	for i := range raw {
 		item := toModelPodItem(raw[i])
+		if !scope.CanReadNamespace(clusterID, item.Namespace) {
+			continue
+		}
 		if statusFilter != "" &&
 			strings.ToLower(item.Status) != statusFilter &&
 			!(statusFilter == "failed" && strings.EqualFold(item.Phase, "Failed")) {
@@ -248,6 +321,9 @@ func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace stri
 
 // GetPod 获取单个 Pod 的详情与干净 YAML。
 func (s *ClusterService) GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.PodDetail{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.PodDetail{}, err
@@ -268,6 +344,9 @@ func (s *ClusterService) GetPod(ctx context.Context, clusterID, namespace, podNa
 
 // GetPodLogs 拉取 Pod 容器日志。
 func (s *ClusterService) GetPodLogs(ctx context.Context, clusterID, namespace, podName string, query model.PodLogsQuery) (model.PodLogsResult, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.PodLogsResult{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.PodLogsResult{}, err
@@ -295,6 +374,10 @@ func (s *ClusterService) GetPodLogs(ctx context.Context, clusterID, namespace, p
 // ListEvents 查询命名空间或特定对象的 Kubernetes Events 流。
 func (s *ClusterService) ListEvents(ctx context.Context, clusterID, namespace string, query model.EventQuery) (model.RBACPage[model.K8sEventItem], error) {
 	var page model.RBACPage[model.K8sEventItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -309,6 +392,9 @@ func (s *ClusterService) ListEvents(ctx context.Context, clusterID, namespace st
 	filtered := make([]model.K8sEventItem, 0, len(raw))
 	for i := range raw {
 		ev := raw[i]
+		if !scope.CanReadNamespace(clusterID, ev.Namespace) {
+			continue
+		}
 		if typeFilter != "" && strings.ToLower(ev.Type) != typeFilter {
 			continue
 		}
@@ -342,6 +428,10 @@ func (s *ClusterService) ListEvents(ctx context.Context, clusterID, namespace st
 // ListServices 优先从 Per-Cluster Informer 缓存查询命名空间下的 Service 列表。
 func (s *ClusterService) ListServices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceItem], error) {
 	var page model.RBACPage[model.ServiceItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -358,6 +448,9 @@ func (s *ClusterService) ListServices(ctx context.Context, clusterID, namespace 
 	filtered := make([]model.ServiceItem, 0, len(raw))
 	for i := range raw {
 		item := toModelServiceItem(raw[i])
+		if !scope.CanReadNamespace(clusterID, item.Namespace) {
+			continue
+		}
 		if typeFilter != "" && strings.ToLower(item.Type) != typeFilter {
 			continue
 		}
@@ -376,6 +469,9 @@ func (s *ClusterService) ListServices(ctx context.Context, clusterID, namespace 
 
 // GetService 获取 Service 详情与 Endpoints。
 func (s *ClusterService) GetService(ctx context.Context, clusterID, namespace, name string) (model.ServiceDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.ServiceDetail{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ServiceDetail{}, err
@@ -405,6 +501,10 @@ func (s *ClusterService) GetService(ctx context.Context, clusterID, namespace, n
 // ListConfigMaps 优先从 Per-Cluster Informer 缓存查询命名空间下的 ConfigMap 列表。
 func (s *ClusterService) ListConfigMaps(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ConfigMapItem], error) {
 	var page model.RBACPage[model.ConfigMapItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -420,6 +520,9 @@ func (s *ClusterService) ListConfigMaps(ctx context.Context, clusterID, namespac
 	filtered := make([]model.ConfigMapItem, 0, len(raw))
 	for i := range raw {
 		item := toModelConfigMapItem(raw[i])
+		if !scope.CanReadNamespace(clusterID, item.Namespace) {
+			continue
+		}
 		if search != "" {
 			matched := strings.Contains(strings.ToLower(item.Name), search) ||
 				strings.Contains(strings.ToLower(item.Namespace), search) ||
@@ -435,6 +538,9 @@ func (s *ClusterService) ListConfigMaps(ctx context.Context, clusterID, namespac
 
 // GetConfigMap 获取 ConfigMap 详情与数据内容。
 func (s *ClusterService) GetConfigMap(ctx context.Context, clusterID, namespace, name string) (model.ConfigMapDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.ConfigMapDetail{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ConfigMapDetail{}, err
@@ -454,6 +560,10 @@ func (s *ClusterService) GetConfigMap(ctx context.Context, clusterID, namespace,
 // ListSecrets 查询命名空间下的 Secret 脱敏列表。
 func (s *ClusterService) ListSecrets(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.SecretItem], error) {
 	var page model.RBACPage[model.SecretItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -467,6 +577,9 @@ func (s *ClusterService) ListSecrets(ctx context.Context, clusterID, namespace s
 	filtered := make([]model.SecretItem, 0, len(raw))
 	for i := range raw {
 		item := toModelSecretItem(raw[i])
+		if !scope.CanReadNamespace(clusterID, item.Namespace) {
+			continue
+		}
 		if typeFilter != "" && strings.ToLower(item.Type) != typeFilter {
 			continue
 		}
@@ -486,6 +599,9 @@ func (s *ClusterService) ListSecrets(ctx context.Context, clusterID, namespace s
 
 // GetSecretMasked 获取默认脱敏的 Secret 详情。
 func (s *ClusterService) GetSecretMasked(ctx context.Context, clusterID, namespace, name string) (model.SecretDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.SecretDetail{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.SecretDetail{}, err
@@ -503,6 +619,9 @@ func (s *ClusterService) GetSecretMasked(ctx context.Context, clusterID, namespa
 
 // RevealSecretValues 按需解密读取 Secret 明文条目并写入审计日志（审计仅记录资源标识，不记录明文值）。
 func (s *ClusterService) RevealSecretValues(ctx context.Context, clusterID, namespace, name string) (model.SecretRevealResult, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.SecretRevealResult{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.SecretRevealResult{}, err

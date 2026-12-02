@@ -34,6 +34,23 @@ export type Audit = {
   created_at: string;
   details: unknown;
 };
+export type RoleClusterScopeAccessLevel = 'read' | 'write';
+export type RoleClusterScope = {
+  id: string;
+  role_id: string;
+  cluster_id: string;
+  cluster_code?: string;
+  cluster_name?: string;
+  namespace: string;
+  access_level: RoleClusterScopeAccessLevel;
+  created_at: string;
+  updated_at: string;
+};
+export type RoleClusterScopeRuleInput = {
+  cluster_id: string;
+  namespace: string;
+  access_level: RoleClusterScopeAccessLevel;
+};
 export type Kind = 'users' | 'roles' | 'permissions';
 export type Resource = RBACUser | Entry;
 export type Query = Record<string, string | number | boolean | undefined>;
@@ -96,6 +113,17 @@ export const rbac = {
     apiClient.put('/auth/password', { version, current_password, new_password }, options),
   audits: (params: Query, signal?: AbortSignal) =>
     apiClient.get<Page<Audit>>('/rbac/audit-logs', { ...options, params, signal }),
+  roleClusterScopes: (roleId: string) =>
+    apiClient.get<{ items: RoleClusterScope[] }>(
+      `/rbac/roles/${encodeURIComponent(roleId)}/cluster-scopes`,
+      options
+    ),
+  replaceRoleClusterScopes: (roleId: string, items: RoleClusterScopeRuleInput[]) =>
+    apiClient.put<{ items: RoleClusterScope[] }>(
+      `/rbac/roles/${encodeURIComponent(roleId)}/cluster-scopes`,
+      { items },
+      options
+    ),
 };
 
 export function can(identity: Identity | null, permission?: string): boolean {

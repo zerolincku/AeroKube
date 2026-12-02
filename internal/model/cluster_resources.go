@@ -491,3 +491,28 @@ type PodMetricsSnapshot struct {
 	Available bool                      `json:"available"`
 	Items     map[string]PodUsageMetric `json:"items"`
 }
+
+// TopologyNode 表示资源关系拓扑图中的单个 Kubernetes 资源节点。
+type TopologyNode struct {
+	ID        string `json:"id"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+	Namespace string `json:"namespace,omitempty"`
+	Status    string `json:"status"`
+	Subtitle  string `json:"subtitle,omitempty"`
+	Layer     int    `json:"layer"`
+}
+
+// TopologyEdge 表示拓扑图中两个资源之间的有向依赖关系。
+type TopologyEdge struct {
+	Source string `json:"source"`
+	Target string `json:"target"`
+	Label  string `json:"label,omitempty"`
+}
+
+// WorkloadTopology 汇总以指定工作负载为中心的多层资源关系拓扑图。
+type WorkloadTopology struct {
+	RootID string         `json:"root_id"`
+	Nodes  []TopologyNode `json:"nodes"`
+	Edges  []TopologyEdge `json:"edges"`
+}

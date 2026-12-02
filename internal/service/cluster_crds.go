@@ -99,6 +99,10 @@ func (s *ClusterService) ListCRDs(ctx context.Context, clusterID string, query m
 
 // ListCustomObjects 分页列出指定 CRD 下的全部 CR 实例。
 func (s *ClusterService) ListCustomObjects(ctx context.Context, clusterID, crdName string, query model.CustomObjectQuery) (model.RBACPage[model.CustomObjectItem], error) {
+	scope, err := s.requireNamespaceRead(ctx, clusterID, query.Namespace)
+	if err != nil {
+		return model.RBACPage[model.CustomObjectItem]{}, err
+	}
 	_, dynClient, err := s.activeClusterDynamicClient(ctx, clusterID)
 	if err != nil {
 		return model.RBACPage[model.CustomObjectItem]{}, err
@@ -115,6 +119,9 @@ func (s *ClusterService) ListCustomObjects(ctx context.Context, clusterID, crdNa
 	q := strings.ToLower(strings.TrimSpace(query.Q))
 	filtered := make([]model.CustomObjectItem, 0, len(objs))
 	for _, o := range objs {
+		if o.Namespace != "" && !scope.CanReadNamespace(clusterID, o.Namespace) {
+			continue
+		}
 		if q != "" &&
 			!strings.Contains(strings.ToLower(o.Name), q) &&
 			!strings.Contains(strings.ToLower(o.Namespace), q) &&
@@ -136,11 +143,66 @@ func (s *ClusterService) GetCustomObject(ctx context.Context, clusterID, crdName
 	if err != nil {
 		return model.CustomObjectDetail{}, mapResourceErr(err)
 	}
+	if strings.EqualFold(crd.Scope, "Namespaced") {
+		if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+			return model.CustomObjectDetail{}, err
+		}
+	}
 	detail, err := kubeclient.GetCustomObject(ctx, dynClient, crd, version, namespace, objectName)
 	if err != nil {
 		return model.CustomObjectDetail{}, mapResourceErr(err)
 	}
 	return toModelCustomObjectDetail(detail), nil
+}
+
+// GetCustomObjectTopology 构建以指定 CRD CR 实例为中心的多层资源关系拓扑图。
+func (s *ClusterService) GetCustomObjectTopology(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.WorkloadTopology, error) {
+	_, dynClient, err := s.activeClusterDynamicClient(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	crd, err := kubeclient.GetCRD(ctx, dynClient, crdName)
+	if err != nil {
+		return model.WorkloadTopology{}, mapResourceErr(err)
+	}
+	if strings.EqualFold(crd.Scope, "Namespaced") {
+		if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+			return model.WorkloadTopology{}, err
+		}
+	}
+	_, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	topo, err := kubeclient.GetCustomObjectTopology(ctx, client, dynClient, crd, version, namespace, objectName)
+	if err != nil {
+		return model.WorkloadTopology{}, mapResourceErr(err)
+	}
+	nodes := make([]model.TopologyNode, 0, len(topo.Nodes))
+	for _, n := range topo.Nodes {
+		nodes = append(nodes, model.TopologyNode{
+			ID:        n.ID,
+			Kind:      n.Kind,
+			Name:      n.Name,
+			Namespace: n.Namespace,
+			Status:    n.Status,
+			Subtitle:  n.Subtitle,
+			Layer:     n.Layer,
+		})
+	}
+	edges := make([]model.TopologyEdge, 0, len(topo.Edges))
+	for _, e := range topo.Edges {
+		edges = append(edges, model.TopologyEdge{
+			Source: e.Source,
+			Target: e.Target,
+			Label:  e.Label,
+		})
+	}
+	return model.WorkloadTopology{
+		RootID: topo.RootID,
+		Nodes:  nodes,
+		Edges:  edges,
+	}, nil
 }
 
 // ApplyCustomObjectYAML 在线更新指定 CR 实例的 YAML 并写入审计日志。
@@ -152,6 +214,15 @@ func (s *ClusterService) ApplyCustomObjectYAML(ctx context.Context, clusterID, c
 	crd, err := kubeclient.GetCRD(ctx, dynClient, crdName)
 	if err != nil {
 		return model.CustomObjectDetail{}, mapResourceErr(err)
+	}
+	if strings.EqualFold(crd.Scope, "Namespaced") {
+		if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+			return model.CustomObjectDetail{}, err
+		}
+	} else {
+		if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+			return model.CustomObjectDetail{}, err
+		}
 	}
 	detail, err := kubeclient.ApplyCustomObjectYAML(ctx, dynClient, crd, version, namespace, objectName, input.YAML)
 	if err != nil {
@@ -182,6 +253,15 @@ func (s *ClusterService) DeleteCustomObject(ctx context.Context, clusterID, crdN
 	crd, err := kubeclient.GetCRD(ctx, dynClient, crdName)
 	if err != nil {
 		return mapResourceErr(err)
+	}
+	if strings.EqualFold(crd.Scope, "Namespaced") {
+		if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+			return err
+		}
+	} else {
+		if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+			return err
+		}
 	}
 	if err := kubeclient.DeleteCustomObject(ctx, dynClient, crd, version, namespace, objectName); err != nil {
 		return mapResourceErr(err)

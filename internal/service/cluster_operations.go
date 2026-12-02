@@ -27,6 +27,9 @@ type NodeSSHProfileStore interface {
 
 // DeletePod 删除指定 Pod 并记录审计日志。
 func (s *ClusterService) DeletePod(ctx context.Context, clusterID, namespace, podName string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -46,6 +49,9 @@ func (s *ClusterService) DeletePod(ctx context.Context, clusterID, namespace, po
 
 // ListDeploymentRevisions 查询 Deployment 关联的历史 ReplicaSet 版本列表。
 func (s *ClusterService) ListDeploymentRevisions(ctx context.Context, clusterID, namespace, name string) ([]model.DeploymentRevisionItem, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return nil, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return nil, err
@@ -72,6 +78,9 @@ func (s *ClusterService) ListDeploymentRevisions(ctx context.Context, clusterID,
 
 // RollbackDeployment 将 Deployment 回滚到指定（或上一）历史版本并写入审计日志。
 func (s *ClusterService) RollbackDeployment(ctx context.Context, clusterID, namespace, name string, input model.WorkloadRollbackInput) (model.WorkloadItem, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadItem{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.WorkloadItem{}, err
@@ -93,6 +102,9 @@ func (s *ClusterService) RollbackDeployment(ctx context.Context, clusterID, name
 
 // ApplyWorkloadYAML 在线更新工作负载 YAML 并记录操作审计。
 func (s *ClusterService) ApplyWorkloadYAML(ctx context.Context, clusterID, namespace, kindRaw, name string, input model.ResourceYAMLInput) (model.WorkloadDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadDetail{}, err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return model.WorkloadDetail{}, mapResourceErr(err)
@@ -144,6 +156,9 @@ func (s *ClusterService) StreamPodLogs(
 	query model.PodLogsQuery,
 	onLine func(line string) error,
 ) error {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	cluster, err := s.store.GetByID(ctx, clusterID)
 	if err != nil {
 		return mapStoreErr(err)
@@ -207,6 +222,9 @@ func (s *ClusterService) ExecPod(
 	stderr io.Writer,
 	resizeCh <-chan model.TerminalSize,
 ) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	command, err := resolvePodExecShell(shell)
 	if err != nil {
 		return err
@@ -274,6 +292,9 @@ func (s *ClusterService) ExecPod(
 
 // GetNodeSSHProfile 返回该节点已记住的 SSH 连接元数据（绝不回显密码或私钥）。
 func (s *ClusterService) GetNodeSSHProfile(ctx context.Context, clusterID, nodeName string) (model.NodeSSHProfile, error) {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return model.NodeSSHProfile{}, err
+	}
 	if _, _, err := s.activeClusterClient(ctx, clusterID); err != nil {
 		return model.NodeSSHProfile{}, err
 	}
@@ -301,6 +322,9 @@ func (s *ClusterService) GetNodeSSHProfile(ctx context.Context, clusterID, nodeN
 
 // DeleteNodeSSHProfile 清除指定节点已保存的加密 SSH 凭证。
 func (s *ClusterService) DeleteNodeSSHProfile(ctx context.Context, clusterID, nodeName string) error {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return err
+	}
 	if _, _, err := s.activeClusterClient(ctx, clusterID); err != nil {
 		return err
 	}
@@ -325,6 +349,9 @@ func (s *ClusterService) SSHNode(
 	stderr io.Writer,
 	resizeCh <-chan model.TerminalSize,
 ) error {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err

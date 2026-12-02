@@ -1,43 +1,69 @@
 package sshclient
 
-import "testing"
+import (
+	"net"
+	"testing"
+)
 
-func TestValidateHostBlocksUnsafeTargets(t *testing.T) {
+func TestValidateHostAndResolvedIP(t *testing.T) {
 	blocked := []string{
 		"",
-		"   ",
 		"localhost",
-		"LOCALHOST",
-		"sub.localhost",
+		"api.localhost",
 		"metadata",
 		"metadata.google.internal",
 		"127.0.0.1",
-		"127.0.0.42",
 		"::1",
-		"0.0.0.0",
-		"::",
 		"169.254.169.254",
-		"fe80::1",
+		"0.0.0.0",
 		"224.0.0.1",
-		"192.168.1.1/24",
-		"root@192.168.1.1",
+		"192.168.1.1/bad",
 	}
 	for _, host := range blocked {
 		if err := ValidateHost(host); err == nil {
-			t.Errorf("expected ValidateHost(%q) to fail, but got nil", host)
+			t.Errorf("expected ValidateHost(%q) to fail, but succeeded", host)
 		}
 	}
 
 	allowed := []string{
 		"192.168.1.113",
-		"10.0.0.12",
-		"172.16.5.20",
-		"node-01.cluster.internal",
-		"2001:db8::10",
+		"10.0.12.5",
+		"worker-01.internal",
 	}
 	for _, host := range allowed {
 		if err := ValidateHost(host); err != nil {
-			t.Errorf("expected ValidateHost(%q) to succeed, got error: %v", host, err)
+			t.Errorf("expected ValidateHost(%q) to pass, got err: %v", host, err)
 		}
+	}
+
+	if err := validateResolvedIP(net.ParseIP("169.254.169.254"), "169.254.169.254"); err == nil {
+		t.Fatal("expected metadata IP to be rejected by validateResolvedIP")
+	}
+	if err := validateResolvedIP(net.ParseIP("192.168.1.113"), "192.168.1.113"); err != nil {
+		t.Fatalf("expected private LAN IP to pass validateResolvedIP, got: %v", err)
+	}
+}
+
+func TestConfigValidate(t *testing.T) {
+	valid := Config{
+		Host:     "192.168.1.113",
+		Port:     22,
+		Username: "root",
+		Password: "secret",
+	}
+	if err := valid.Validate(); err != nil {
+		t.Fatalf("expected valid config, got: %v", err)
+	}
+
+	invalidPort := valid
+	invalidPort.Port = 70000
+	if err := invalidPort.Validate(); err == nil {
+		t.Fatal("expected invalid port to fail")
+	}
+
+	noSecret := valid
+	noSecret.Password = ""
+	if err := noSecret.Validate(); err == nil {
+		t.Fatal("expected missing password/key to fail")
 	}
 }

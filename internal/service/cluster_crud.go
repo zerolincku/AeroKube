@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"aero-kube/internal/model"
@@ -12,6 +13,9 @@ import (
 
 // DrainNode 执行节点安全排空（先 Cordon，再通过 Eviction API 逐一驱逐 Pod）并写入审计日志。
 func (s *ClusterService) DrainNode(ctx context.Context, clusterID, nodeName string, input model.NodeDrainInput) (model.NodeDrainResult, error) {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return model.NodeDrainResult{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.NodeDrainResult{}, err
@@ -54,6 +58,9 @@ func (s *ClusterService) DrainNode(ctx context.Context, clusterID, nodeName stri
 
 // UpdateNodeMetadata 在线更新节点的 Labels 与 Taints 并写入审计日志。
 func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, nodeName string, input model.NodeMetadataInput) (model.ClusterNode, error) {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return model.ClusterNode{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ClusterNode{}, err
@@ -109,6 +116,37 @@ func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, node
 
 // ApplyClusterYAML 通过 Server-Side Apply 执行多文档 YAML 创建/更新或 Dry-Run 预检（复用集群级 Discovery 缓存）。
 func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error) {
+	scope, err := s.requireClusterRead(ctx, clusterID)
+	if err != nil {
+		return model.ApplyYAMLResult{}, err
+	}
+	if !scope.Unrestricted {
+		objs, parseErr := kubeclient.ParseMultiDocYAML(input.YAML)
+		if parseErr != nil {
+			return model.ApplyYAMLResult{}, mapResourceErr(parseErr)
+		}
+		defNS := strings.TrimSpace(input.DefaultNamespace)
+		if defNS == "" || defNS == kubeclient.AllNamespaces {
+			defNS = "default"
+		}
+		for _, obj := range objs {
+			targetNS := strings.TrimSpace(obj.GetNamespace())
+			if targetNS == "" {
+				targetNS = defNS
+			}
+			// 集群级资源（Namespace/ClusterRole/StorageClass/CRD 等）要求全集群写权限；命名空间资源要求目标 NS 写权限
+			switch obj.GetKind() {
+			case "Namespace", "Node", "StorageClass", "PersistentVolume", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition":
+				if !scope.CanWriteCluster(clusterID) {
+					return model.ApplyYAMLResult{}, response.Forbidden("无权应用集群级资源 " + obj.GetKind())
+				}
+			default:
+				if !scope.CanWriteNamespace(clusterID, targetNS) {
+					return model.ApplyYAMLResult{}, response.Forbidden(fmt.Sprintf("无权向命名空间 %q 应用资源 %s", targetNS, obj.GetKind()))
+				}
+			}
+		}
+	}
 	cluster, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return model.ApplyYAMLResult{}, err
@@ -161,6 +199,9 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 
 // DeleteWorkload 删除指定工作负载并记录审计日志。
 func (s *ClusterService) DeleteWorkload(ctx context.Context, clusterID, namespace, kindRaw, name string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
 	if err != nil {
 		return mapResourceErr(err)
@@ -180,6 +221,9 @@ func (s *ClusterService) DeleteWorkload(ctx context.Context, clusterID, namespac
 
 // DeleteService 删除指定 Service 并记录审计。
 func (s *ClusterService) DeleteService(ctx context.Context, clusterID, namespace, name string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -195,6 +239,9 @@ func (s *ClusterService) DeleteService(ctx context.Context, clusterID, namespace
 
 // DeleteIngress 删除指定 Ingress 并记录审计。
 func (s *ClusterService) DeleteIngress(ctx context.Context, clusterID, namespace, name string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -210,6 +257,9 @@ func (s *ClusterService) DeleteIngress(ctx context.Context, clusterID, namespace
 
 // DeleteConfigMap 删除指定 ConfigMap 并记录审计。
 func (s *ClusterService) DeleteConfigMap(ctx context.Context, clusterID, namespace, name string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -225,6 +275,9 @@ func (s *ClusterService) DeleteConfigMap(ctx context.Context, clusterID, namespa
 
 // DeleteSecret 删除指定 Secret 并记录审计。
 func (s *ClusterService) DeleteSecret(ctx context.Context, clusterID, namespace, name string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -240,6 +293,9 @@ func (s *ClusterService) DeleteSecret(ctx context.Context, clusterID, namespace,
 
 // DeletePVC 删除指定 PVC 并记录审计。
 func (s *ClusterService) DeletePVC(ctx context.Context, clusterID, namespace, name string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -255,6 +311,9 @@ func (s *ClusterService) DeletePVC(ctx context.Context, clusterID, namespace, na
 
 // DeleteStorageClass 删除指定 StorageClass 并记录审计。
 func (s *ClusterService) DeleteStorageClass(ctx context.Context, clusterID, name string) error {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -270,6 +329,9 @@ func (s *ClusterService) DeleteStorageClass(ctx context.Context, clusterID, name
 
 // ApplyServiceYAML 在线更新 Service YAML 并记录审计。
 func (s *ClusterService) ApplyServiceYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.ServiceDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.ServiceDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ServiceDetail{}, err
@@ -296,6 +358,9 @@ func (s *ClusterService) ApplyServiceYAML(ctx context.Context, clusterID, namesp
 
 // ApplyIngressYAML 在线更新 Ingress YAML 并记录审计。
 func (s *ClusterService) ApplyIngressYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.IngressDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.IngressDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.IngressDetail{}, err
@@ -317,6 +382,9 @@ func (s *ClusterService) ApplyIngressYAML(ctx context.Context, clusterID, namesp
 
 // ApplyConfigMapYAML 在线更新 ConfigMap YAML 并记录审计。
 func (s *ClusterService) ApplyConfigMapYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.ConfigMapDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.ConfigMapDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ConfigMapDetail{}, err
@@ -338,6 +406,9 @@ func (s *ClusterService) ApplyConfigMapYAML(ctx context.Context, clusterID, name
 
 // UpdateConfigMapData 可视化更新 ConfigMap 键值对并记录审计。
 func (s *ClusterService) UpdateConfigMapData(ctx context.Context, clusterID, namespace, name string, input model.ResourceDataInput) (model.ConfigMapDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.ConfigMapDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ConfigMapDetail{}, err
@@ -359,6 +430,9 @@ func (s *ClusterService) UpdateConfigMapData(ctx context.Context, clusterID, nam
 
 // ApplySecretYAML 在线更新 Secret YAML 并记录审计。
 func (s *ClusterService) ApplySecretYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.SecretDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.SecretDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.SecretDetail{}, err
@@ -379,6 +453,9 @@ func (s *ClusterService) ApplySecretYAML(ctx context.Context, clusterID, namespa
 
 // UpdateSecretData 可视化更新 Secret 明文键值对并记录审计（不记录明文值）。
 func (s *ClusterService) UpdateSecretData(ctx context.Context, clusterID, namespace, name string, input model.ResourceDataInput) (model.SecretDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.SecretDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.SecretDetail{}, err
@@ -399,6 +476,9 @@ func (s *ClusterService) UpdateSecretData(ctx context.Context, clusterID, namesp
 
 // ApplyPVCYAML 在线更新 PVC YAML 并记录审计。
 func (s *ClusterService) ApplyPVCYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.PVCDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
+		return model.PVCDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.PVCDetail{}, err
@@ -419,6 +499,9 @@ func (s *ClusterService) ApplyPVCYAML(ctx context.Context, clusterID, namespace,
 
 // ApplyStorageClassYAML 在线更新 StorageClass YAML 并记录审计。
 func (s *ClusterService) ApplyStorageClassYAML(ctx context.Context, clusterID, name string, input model.ResourceYAMLInput) (model.StorageClassDetail, error) {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return model.StorageClassDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.StorageClassDetail{}, err

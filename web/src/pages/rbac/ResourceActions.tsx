@@ -12,7 +12,7 @@ import {
   DropdownMenuSeparator,
 } from '@/components/ui/dropdown-menu';
 
-export type ResourceAction = 'detail' | 'edit' | 'assign' | 'password' | 'delete' | 'status';
+export type ResourceAction = 'detail' | 'edit' | 'assign' | 'scopes' | 'password' | 'delete' | 'status';
 
 export function ResourceActions({
   kind,
@@ -71,6 +71,16 @@ export function ResourceActions({
                 </Link>
               </DropdownMenuItem>
             )}
+            {kind === 'roles' && can(identity, 'rbac.roles.read') && (
+              <DropdownMenuItem onSelect={() => onAction('scopes', item)}>
+                {t('rbac.dataScopes')}
+              </DropdownMenuItem>
+            )}
+            {kind === 'roles' && can(identity, 'rbac.roles.read') && (
+              <DropdownMenuItem onSelect={() => onAction('scopes', item)}>
+                {t('rbac.dataScopes')}
+              </DropdownMenuItem>
+            )}
             {kind === 'users' && writable && (
               <DropdownMenuItem onSelect={() => onAction('password', item)}>
                 {t('rbac.resetPassword')}
@@ -107,6 +117,11 @@ export function ResourceActions({
             <Link to={`/rbac/roles/${item.id}/members`}>
               {t('rbac.memberManagement')}
             </Link>
+          </Button>
+        )}
+        {kind === 'roles' && can(identity, 'rbac.roles.read') && (
+          <Button size="sm" variant="outline" onClick={() => onAction('scopes', item)}>
+            {t('rbac.dataScopes')}
           </Button>
         )}
         {writable && (

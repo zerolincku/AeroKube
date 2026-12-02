@@ -31,6 +31,10 @@ Authorization: Bearer {{token}}
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx
 Authorization: Bearer {{token}}
 
+### 4.1 Get workload resource relationship topology (Ingress -> Service -> Workload -> RS/Job -> Pod -> ConfigMap/Secret/PVC/Node)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/topology
+Authorization: Bearer {{token}}
+
 ### 5. Scale Deployment / StatefulSet
 PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/scale
 Authorization: Bearer {{token}}

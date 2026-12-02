@@ -44,6 +44,11 @@ func BadRequest(message string, cause error) *AppError {
 	return New(http.StatusBadRequest, "INVALID_ARGUMENT", message, cause)
 }
 
+// Forbidden 创建无权限错误。
+func Forbidden(message string) *AppError {
+	return New(http.StatusForbidden, "FORBIDDEN", message, nil)
+}
+
 // NotFound 创建资源不存在错误。
 func NotFound(message string) *AppError {
 	return New(http.StatusNotFound, "NOT_FOUND", message, nil)

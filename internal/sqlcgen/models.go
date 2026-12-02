@@ -118,6 +118,16 @@ type RbacRole struct {
 	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
+type RbacRoleClusterScope struct {
+	ID          pgtype.UUID        `json:"id"`
+	RoleID      pgtype.UUID        `json:"role_id"`
+	ClusterID   pgtype.UUID        `json:"cluster_id"`
+	Namespace   string             `json:"namespace"`
+	AccessLevel string             `json:"access_level"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
 type RbacRolePermission struct {
 	RoleID       pgtype.UUID `json:"role_id"`
 	PermissionID pgtype.UUID `json:"permission_id"`

@@ -204,7 +204,7 @@ func (s *ClusterService) TestConnection(ctx context.Context, input model.Cluster
 	return res, nil
 }
 
-// List 分页查询集群列表。
+// List 分页查询集群列表（按当前用户数据权限自动过滤可访问集群并重算统计）。
 func (s *ClusterService) List(ctx context.Context, query model.ClusterQuery) (model.ClusterListResult, error) {
 	if env := strings.TrimSpace(query.Environment); env != "" && !isValidEnvironment(env) {
 		return model.ClusterListResult{}, response.BadRequest("环境筛选参数非法", nil)
@@ -212,11 +212,64 @@ func (s *ClusterService) List(ctx context.Context, query model.ClusterQuery) (mo
 	if st := strings.TrimSpace(query.Status); st != "" && !isValidStatusFilter(st) {
 		return model.ClusterListResult{}, response.BadRequest("状态筛选参数非法", nil)
 	}
-	return s.store.List(ctx, query)
+	scope, err := s.resolveDataScope(ctx)
+	if err != nil {
+		return model.ClusterListResult{}, err
+	}
+	if scope.Unrestricted {
+		return s.store.List(ctx, query)
+	}
+
+	// 受限用户：拉取匹配查询条件的全量列表后按数据权限白名单过滤、分页并重算统计
+	allQuery := query
+	allQuery.Page = 1
+	allQuery.PageSize = 500
+	full, err := s.store.List(ctx, allQuery)
+	if err != nil {
+		return model.ClusterListResult{}, err
+	}
+	allowed := make([]model.Cluster, 0, len(full.Items))
+	var summary model.ClusterOverviewSummary
+	for _, c := range full.Items {
+		if !scope.CanReadCluster(c.ID) {
+			continue
+		}
+		allowed = append(allowed, c)
+		summary.TotalClusters++
+		if c.Enabled {
+			if c.Status == "ready" {
+				summary.ReadyClusters++
+			} else if c.Status == "degraded" || c.Status == "unreachable" {
+				summary.AbnormalClusters++
+			}
+			summary.TotalNodes += int64(c.NodeCount)
+			summary.ReadyNodes += int64(c.NodeReadyCount)
+			summary.TotalPods += int64(c.PodCount)
+			summary.CPUCapacityMilli += c.CPUCapacityMilli
+			summary.CPUAllocatableMilli += c.CPUAllocatableMilli
+			summary.CPURequestedMilli += c.CPURequestedMilli
+			summary.MemoryCapacityBytes += c.MemoryCapacityBytes
+			summary.MemoryAllocBytes += c.MemoryAllocatableBytes
+			summary.MemoryRequestedBytes += c.MemoryRequestedBytes
+		} else {
+			summary.DisabledClusters++
+		}
+	}
+	paged := paginateItems(allowed, query.Page, query.PageSize, 20)
+	return model.ClusterListResult{
+		Items:    paged.Items,
+		Total:    paged.Total,
+		Page:     paged.Page,
+		PageSize: paged.PageSize,
+		Summary:  summary,
+	}, nil
 }
 
 // Get 查询单个集群详情。
 func (s *ClusterService) Get(ctx context.Context, id string) (model.Cluster, error) {
+	if _, err := s.requireClusterRead(ctx, id); err != nil {
+		return model.Cluster{}, err
+	}
 	c, err := s.store.GetByID(ctx, id)
 	if err != nil {
 		return model.Cluster{}, mapStoreErr(err)
@@ -325,6 +378,9 @@ func (s *ClusterService) Create(ctx context.Context, input model.ClusterCreateIn
 
 // Patch 更新集群基础属性与启停开关。
 func (s *ClusterService) Patch(ctx context.Context, id string, input model.ClusterPatchInput) (model.Cluster, error) {
+	if err := s.requireClusterWrite(ctx, id); err != nil {
+		return model.Cluster{}, err
+	}
 	if input.Version < 1 {
 		return model.Cluster{}, response.BadRequest("缺少有效的资源版本号 version", nil)
 	}
@@ -420,6 +476,9 @@ func (s *ClusterService) Patch(ctx context.Context, id string, input model.Clust
 
 // UpdateCredential 校验并轮换集群直连 KubeConfig 凭证。
 func (s *ClusterService) UpdateCredential(ctx context.Context, id string, input model.ClusterCredentialInput) (model.Cluster, error) {
+	if err := s.requireClusterWrite(ctx, id); err != nil {
+		return model.Cluster{}, err
+	}
 	if input.Version < 1 {
 		return model.Cluster{}, response.BadRequest("缺少有效的资源版本号 version", nil)
 	}
@@ -511,6 +570,9 @@ func (s *ClusterService) Sync(ctx context.Context, id string) (model.Cluster, er
 
 // Delete 软删除解除集群纳管。
 func (s *ClusterService) Delete(ctx context.Context, id string, version int64) error {
+	if err := s.requireClusterWrite(ctx, id); err != nil {
+		return err
+	}
 	if version < 1 {
 		return response.BadRequest("缺少有效的资源版本号 version", nil)
 	}
@@ -582,6 +644,9 @@ func (s *ClusterService) ListNodes(ctx context.Context, clusterID string) ([]mod
 
 // SetNodeUnschedulable 对节点执行 Cordon（禁止调度）或 Uncordon（恢复调度）并写入操作审计。
 func (s *ClusterService) SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error) {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return model.ClusterNode{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ClusterNode{}, err
@@ -627,6 +692,10 @@ func (s *ClusterService) SetNodeUnschedulable(ctx context.Context, clusterID, no
 }
 func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, query model.NamespaceQuery) (model.RBACPage[model.ClusterNamespace], error) {
 	var page model.RBACPage[model.ClusterNamespace]
+	scope, err := s.requireClusterRead(ctx, clusterID)
+	if err != nil {
+		return page, err
+	}
 	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -646,6 +715,9 @@ func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, q
 	filtered := make([]model.ClusterNamespace, 0, len(rawItems))
 	for i := range rawItems {
 		item := toModelNamespace(rawItems[i])
+		if !scope.CanReadNamespace(clusterID, item.Name) {
+			continue
+		}
 		if query.HideSystem && item.IsSystem {
 			continue
 		}
@@ -691,6 +763,9 @@ func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, q
 
 // GetNamespace 查询单个原生命名空间的详情与 YAML。
 func (s *ClusterService) GetNamespace(ctx context.Context, clusterID string, name string) (model.ClusterNamespaceDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, name); err != nil {
+		return model.ClusterNamespaceDetail{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, err
@@ -704,6 +779,9 @@ func (s *ClusterService) GetNamespace(ctx context.Context, clusterID string, nam
 
 // CreateNamespace 在目标集群中创建原生命名空间及可选受管配额。
 func (s *ClusterService) CreateNamespace(ctx context.Context, clusterID string, input model.NamespaceCreateInput) (model.ClusterNamespaceDetail, error) {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return model.ClusterNamespaceDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, err
@@ -754,6 +832,9 @@ func (s *ClusterService) CreateNamespace(ctx context.Context, clusterID string, 
 
 // PatchNamespace 更新原生命名空间别名、描述与标签。
 func (s *ClusterService) PatchNamespace(ctx context.Context, clusterID string, name string, input model.NamespacePatchInput) (model.ClusterNamespaceDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, name); err != nil {
+		return model.ClusterNamespaceDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, err
@@ -799,6 +880,9 @@ func (s *ClusterService) PatchNamespace(ctx context.Context, clusterID string, n
 
 // UpdateNamespaceQuota 创建、更新或清空命名空间受管的 ResourceQuota 与 LimitRange。
 func (s *ClusterService) UpdateNamespaceQuota(ctx context.Context, clusterID string, name string, input model.NamespaceQuotaConfig) (model.ClusterNamespaceDetail, error) {
+	if err := s.requireNamespaceWrite(ctx, clusterID, name); err != nil {
+		return model.ClusterNamespaceDetail{}, err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, err
@@ -824,6 +908,9 @@ func (s *ClusterService) UpdateNamespaceQuota(ctx context.Context, clusterID str
 
 // DeleteNamespace 删除非系统保护的原生命名空间。
 func (s *ClusterService) DeleteNamespace(ctx context.Context, clusterID string, name string) error {
+	if err := s.requireNamespaceWrite(ctx, clusterID, name); err != nil {
+		return err
+	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return err
@@ -851,6 +938,9 @@ func (s *ClusterService) Close() {
 }
 
 func (s *ClusterService) activeClusterHandle(ctx context.Context, clusterID string) (model.Cluster, *kubeclient.ClusterHandle, error) {
+	if _, err := s.requireClusterRead(ctx, clusterID); err != nil {
+		return model.Cluster{}, nil, err
+	}
 	cluster, err := s.store.GetByID(ctx, clusterID)
 	if err != nil {
 		return model.Cluster{}, nil, mapStoreErr(err)
@@ -896,7 +986,7 @@ func (s *ClusterService) syncClusterRecord(ctx context.Context, cluster model.Cl
 		return saved, err
 	}
 
-	client, serverURL, err := s.clients.GetClient(cluster.ID, cluster.Version, rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify)
+	client, serverURL, err := s.clients.GetClientNoTouch(cluster.ID, cluster.Version, rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify)
 	if err != nil {
 		cluster.Status = "unreachable"
 		cluster.StatusMessage = err.Error()

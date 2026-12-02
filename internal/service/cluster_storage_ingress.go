@@ -11,6 +11,10 @@ import (
 // ListIngresses 优先从 Per-Cluster Informer 缓存查询命名空间（或 _all）下的 Ingress 列表。
 func (s *ClusterService) ListIngresses(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.IngressItem], error) {
 	var page model.RBACPage[model.IngressItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -27,6 +31,9 @@ func (s *ClusterService) ListIngresses(ctx context.Context, clusterID, namespace
 	filtered := make([]model.IngressItem, 0, len(raw))
 	for i := range raw {
 		item := toModelIngressItem(raw[i])
+		if !scope.CanReadNamespace(clusterID, item.Namespace) {
+			continue
+		}
 		if search != "" {
 			matched := strings.Contains(strings.ToLower(item.Name), search) ||
 				strings.Contains(strings.ToLower(item.Namespace), search) ||
@@ -43,6 +50,9 @@ func (s *ClusterService) ListIngresses(ctx context.Context, clusterID, namespace
 
 // GetIngress 获取单个 Ingress 详情与 YAML。
 func (s *ClusterService) GetIngress(ctx context.Context, clusterID, namespace, name string) (model.IngressDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.IngressDetail{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.IngressDetail{}, err
@@ -62,6 +72,10 @@ func (s *ClusterService) GetIngress(ctx context.Context, clusterID, namespace, n
 // ListPVCs 优先从 Per-Cluster Informer 缓存查询命名空间（或 _all）下的 PVC 列表。
 func (s *ClusterService) ListPVCs(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.PVCItem], error) {
 	var page model.RBACPage[model.PVCItem]
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return page, err
+	}
 	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return page, err
@@ -79,6 +93,9 @@ func (s *ClusterService) ListPVCs(ctx context.Context, clusterID, namespace stri
 	filtered := make([]model.PVCItem, 0, len(raw))
 	for i := range raw {
 		item := toModelPVCItem(raw[i])
+		if !scope.CanReadNamespace(clusterID, item.Namespace) {
+			continue
+		}
 		if statusFilter != "" && strings.ToLower(item.Status) != statusFilter {
 			continue
 		}
@@ -98,6 +115,9 @@ func (s *ClusterService) ListPVCs(ctx context.Context, clusterID, namespace stri
 
 // GetPVC 获取单个 PVC 详情与 YAML。
 func (s *ClusterService) GetPVC(ctx context.Context, clusterID, namespace, name string) (model.PVCDetail, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.PVCDetail{}, err
+	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
 		return model.PVCDetail{}, err

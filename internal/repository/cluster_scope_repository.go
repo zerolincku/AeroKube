@@ -1,0 +1,160 @@
+package repository
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"strings"
+
+	"aero-kube/internal/model"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// ListRoleClusterScopes 查询指定角色已配置的集群与命名空间数据权限列表。
+func (r *ClusterRepository) ListRoleClusterScopes(ctx context.Context, roleID string) ([]model.RoleClusterScope, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("cluster repository database pool is nil")
+	}
+	rows, err := r.pool.Query(ctx, `
+		SELECT s.id::text, s.role_id::text, s.cluster_id::text,
+		       COALESCE(c.code, ''), COALESCE(c.name, ''),
+		       s.namespace, s.access_level, s.created_at, s.updated_at
+		FROM rbac_role_cluster_scopes s
+		JOIN clusters c ON c.id = s.cluster_id AND c.deleted_at IS NULL
+		WHERE s.role_id = $1::uuid
+		ORDER BY c.code ASC, s.namespace ASC
+	`, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	items := make([]model.RoleClusterScope, 0)
+	for rows.Next() {
+		var item model.RoleClusterScope
+		if scanErr := rows.Scan(
+			&item.ID, &item.RoleID, &item.ClusterID,
+			&item.ClusterCode, &item.ClusterName,
+			&item.Namespace, &item.AccessLevel, &item.CreatedAt, &item.UpdatedAt,
+		); scanErr != nil {
+			return nil, scanErr
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
+// ReplaceRoleClusterScopes 在同一事务中替换指定角色的全部数据权限规则并记录审计日志。
+func (r *ClusterRepository) ReplaceRoleClusterScopes(
+	ctx context.Context,
+	roleID string,
+	rules []model.RoleClusterScopeRuleInput,
+	auditDetails map[string]any,
+) ([]model.RoleClusterScope, error) {
+	if r == nil || r.pool == nil {
+		return nil, errors.New("cluster repository database pool is nil")
+	}
+	tx, err := r.pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// 校验角色存在且禁止给 superadmin 绑定受限数据范围
+	var roleCode string
+	if err := tx.QueryRow(ctx, `SELECT code FROM rbac_roles WHERE id = $1::uuid`, roleID).Scan(&roleCode); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrClusterNotFound
+		}
+		return nil, err
+	}
+	if roleCode == "superadmin" && len(rules) > 0 {
+		return nil, errors.New("superadmin 角色默认拥有全集群读写权限，不支持配置受限数据范围")
+	}
+
+	if _, err := tx.Exec(ctx, `DELETE FROM rbac_role_cluster_scopes WHERE role_id = $1::uuid`, roleID); err != nil {
+		return nil, err
+	}
+
+	for _, rule := range rules {
+		_, err := tx.Exec(ctx, `
+			INSERT INTO rbac_role_cluster_scopes (role_id, cluster_id, namespace, access_level)
+			VALUES ($1::uuid, $2::uuid, $3, $4)
+			ON CONFLICT (role_id, cluster_id, namespace)
+			DO UPDATE SET access_level = CASE
+				WHEN rbac_role_cluster_scopes.access_level = 'write' OR EXCLUDED.access_level = 'write' THEN 'write'
+				ELSE 'read'
+			END, updated_at = now()
+		`, roleID, rule.ClusterID, rule.Namespace, rule.AccessLevel)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	actorID, _ := model.UserFromContext(ctx)
+	detailsBytes, _ := json.Marshal(auditDetails)
+	_, err = tx.Exec(ctx, `
+		INSERT INTO rbac_audit_logs (actor_id, action, target_id, request_id, details)
+		VALUES (NULLIF($1, '')::uuid, $2, $3, $4, $5::jsonb)
+	`, strings.TrimSpace(actorID.UserID), "rbac.role.scopes.update", roleID, model.RequestIDFromContext(ctx), string(detailsBytes))
+	if err != nil {
+		return nil, err
+	}
+
+	if err := tx.Commit(ctx); err != nil {
+		return nil, err
+	}
+	return r.ListRoleClusterScopes(ctx, roleID)
+}
+
+// ListUserClusterScopes 查询指定用户通过已启用角色获得的数据权限集合，以及是否为 superadmin。
+func (r *ClusterRepository) ListUserClusterScopes(ctx context.Context, userID string) (bool, []model.RoleClusterScope, error) {
+	if r == nil || r.pool == nil {
+		return true, nil, nil
+	}
+	var isSuperAdmin bool
+	err := r.pool.QueryRow(ctx, `
+		SELECT EXISTS(
+			SELECT 1
+			FROM rbac_user_roles ur
+			JOIN rbac_roles ro ON ro.id = ur.role_id AND ro.enabled = true
+			WHERE ur.user_id = $1::uuid AND ro.code = 'superadmin'
+		)
+	`, userID).Scan(&isSuperAdmin)
+	if err != nil {
+		return false, nil, err
+	}
+	if isSuperAdmin {
+		return true, nil, nil
+	}
+
+	rows, err := r.pool.Query(ctx, `
+		SELECT s.id::text, s.role_id::text, s.cluster_id::text,
+		       COALESCE(c.code, ''), COALESCE(c.name, ''),
+		       s.namespace, s.access_level, s.created_at, s.updated_at
+		FROM rbac_user_roles ur
+		JOIN rbac_roles ro ON ro.id = ur.role_id AND ro.enabled = true
+		JOIN rbac_role_cluster_scopes s ON s.role_id = ro.id
+		JOIN clusters c ON c.id = s.cluster_id AND c.deleted_at IS NULL
+		WHERE ur.user_id = $1::uuid
+	`, userID)
+	if err != nil {
+		return false, nil, err
+	}
+	defer rows.Close()
+
+	items := make([]model.RoleClusterScope, 0)
+	for rows.Next() {
+		var item model.RoleClusterScope
+		if scanErr := rows.Scan(
+			&item.ID, &item.RoleID, &item.ClusterID,
+			&item.ClusterCode, &item.ClusterName,
+			&item.Namespace, &item.AccessLevel, &item.CreatedAt, &item.UpdatedAt,
+		); scanErr != nil {
+			return false, nil, scanErr
+		}
+		items = append(items, item)
+	}
+	return false, items, rows.Err()
+}

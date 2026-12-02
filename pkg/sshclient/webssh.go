@@ -8,6 +8,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"golang.org/x/crypto/ssh"
@@ -32,6 +33,17 @@ type Config struct {
 	Timeout    time.Duration
 }
 
+// validateResolvedIP 校验最终连接 IP，阻止回环、云元数据(169.254.0.0/16)及组播等危险网段，防止 DNS Rebinding SSRF。
+func validateResolvedIP(ip net.IP, label string) error {
+	if ip == nil {
+		return fmt.Errorf("无效的 SSH 目标 IP %q", label)
+	}
+	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
+		return fmt.Errorf("出于安全策略禁止 SSH 连接保留/回环/元数据网段地址 %q", label)
+	}
+	return nil
+}
+
 // ValidateHost 校验 SSH 目标主机地址，阻止回环、云元数据服务与非法地址，降低 SSRF 风险。
 func ValidateHost(host string) error {
 	host = strings.TrimSpace(host)
@@ -47,9 +59,7 @@ func ValidateHost(host string) error {
 		return fmt.Errorf("出于安全策略禁止 SSH 连接目标地址 %q", host)
 	}
 	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
-			return fmt.Errorf("出于安全策略禁止 SSH 连接保留/回环/元数据网段地址 %q", host)
-		}
+		return validateResolvedIP(ip, host)
 	}
 	return nil
 }
@@ -140,7 +150,16 @@ func StartShell(
 	}
 
 	addr := net.JoinHostPort(strings.TrimSpace(cfg.Host), strconv.Itoa(cfg.Port))
-	dialer := &net.Dialer{Timeout: timeout}
+	dialer := &net.Dialer{
+		Timeout: timeout,
+		Control: func(_ string, resolvedAddr string, _ syscall.RawConn) error {
+			hostPart, _, splitErr := net.SplitHostPort(resolvedAddr)
+			if splitErr != nil {
+				return fmt.Errorf("解析 SSH 连接地址失败: %w", splitErr)
+			}
+			return validateResolvedIP(net.ParseIP(hostPart), hostPart)
+		},
+	}
 	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("连接节点 %s 失败: %w", addr, err)
