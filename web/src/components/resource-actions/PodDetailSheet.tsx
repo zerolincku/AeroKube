@@ -26,6 +26,7 @@ import {
   SheetTitle,
 } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { LineNumberedYamlEditor } from './YamlEditorWithDiff';
 import { PodLogStreamViewer } from './PodLogStreamViewer';
 import { PodXtermTerminal } from './PodXtermTerminal';
 import { PodWebTerminalModal } from './PodWebTerminalModal';
@@ -322,9 +323,7 @@ function PodDetailBody({
                 {t('namespaces.detail.copyYaml')}
               </Button>
             </div>
-            <pre className="max-h-[480px] overflow-auto overscroll-contain rounded-lg border bg-muted/40 p-3.5 font-mono text-xs leading-relaxed">
-              {detail.yaml}
-            </pre>
+            <LineNumberedYamlEditor value={detail.yaml} readOnly fillViewport />
           </TabsContent>
         </Tabs>
       )}

@@ -1,12 +1,13 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Search } from 'lucide-react';
 import { useRemote } from '@/hooks/use-remote';
 import type { Audit, Page, Query } from '@/api/modules/rbac';
 import { Button } from '@/components/ui/button';
-import { Label } from '@/components/ui/label';
+import { Input } from '@/components/ui/input';
 import { DateTimeRangePicker, type DateTimeRange } from '@/components/ui/date-time-range-picker';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Empty, ErrorNotice, Field, Modal, PageHeader, Pagination } from '@/components/rbac/shared';
+import { Empty, ErrorNotice, Modal, PageHeader, Pagination } from '@/components/rbac/shared';
 import { auditAction, auditActions, auditChanges, auditEffect, auditPeople, safeAuditDetails } from './audit-display';
 
 export default function Audits() {
@@ -29,7 +30,7 @@ export default function Audits() {
       </PageHeader>
       <div className="rounded-lg border bg-card">
         <form
-          className="grid items-end gap-4 border-b p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.8fr)_auto]"
+          className="grid items-center gap-3 border-b p-4 sm:grid-cols-2 xl:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1.6fr)_auto]"
           onReset={() => {
             setAction('all');
             setRange(undefined);
@@ -57,24 +58,30 @@ export default function Audits() {
             setPage(1);
           }}
         >
-          <Field name="search" label={t('rbac.audit.search')} />
-          <div className="ui-field">
-            <Label htmlFor="audit-action">{t('rbac.action')}</Label>
-            <Select value={action} onValueChange={setAction}>
-              <SelectTrigger id="audit-action"><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">{t('rbac.audit.allActions')}</SelectItem>
-                {auditActions.map((value) => (
-                  <SelectItem key={value} value={value}>{auditAction(value, t)}</SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <Input
+            name="search"
+            aria-label={t('rbac.audit.search')}
+            placeholder={t('rbac.audit.search')}
+          />
+          <Select value={action} onValueChange={setAction}>
+            <SelectTrigger id="audit-action" aria-label={t('rbac.action')} className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('rbac.audit.allActions')}</SelectItem>
+              {auditActions.map((value) => (
+                <SelectItem key={value} value={value}>{auditAction(value, t)}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
           <div className="sm:col-span-2 xl:col-span-1">
-            <DateTimeRangePicker label={t('dateTime.range')} value={range} onChange={setRange} />
+            <DateTimeRangePicker label={t('dateTime.range')} value={range} onChange={setRange} hideLabel />
           </div>
           <div className="flex gap-2 sm:col-span-2 xl:col-span-1">
-            <Button type="submit" variant="outline">{t('rbac.search')}</Button>
+            <Button type="submit" variant="outline">
+              <Search className="size-4" />
+              {t('rbac.search')}
+            </Button>
             <Button
               type="reset"
               variant="outline"

@@ -11,6 +11,7 @@ import { LabelWithTooltip } from '@/components/ui/info-tooltip';
 import { Progress } from '@/components/ui/progress';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { LineNumberedYamlEditor } from './YamlEditorWithDiff';
 import {
   Sheet,
   SheetContent,
@@ -250,9 +251,7 @@ function NamespaceDetailBody({
                 {t('namespaces.detail.copyYaml')}
               </Button>
             </div>
-            <pre className="max-h-[65vh] overflow-auto rounded-lg border bg-muted/40 p-4 font-mono text-xs leading-relaxed">
-              {detail.yaml}
-            </pre>
+            <LineNumberedYamlEditor value={detail.yaml} readOnly fillViewport />
           </TabsContent>
         </Tabs>
       )}

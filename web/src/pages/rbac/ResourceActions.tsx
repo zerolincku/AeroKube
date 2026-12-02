@@ -76,11 +76,6 @@ export function ResourceActions({
                 {t('rbac.dataScopes')}
               </DropdownMenuItem>
             )}
-            {kind === 'roles' && can(identity, 'rbac.roles.read') && (
-              <DropdownMenuItem onSelect={() => onAction('scopes', item)}>
-                {t('rbac.dataScopes')}
-              </DropdownMenuItem>
-            )}
             {kind === 'users' && writable && (
               <DropdownMenuItem onSelect={() => onAction('password', item)}>
                 {t('rbac.resetPassword')}

@@ -355,13 +355,6 @@ export default function Resources({ kind }: { kind: Kind }) {
         <RoleClusterScopeDialog
           role={dialog.item as Entry}
           close={() => setDialog(undefined)}
-          saved={result.reload}
-        />
-      )}
-      {dialog?.mode === 'scopes' && dialog.item && kind === 'roles' && (
-        <RoleClusterScopeDialog
-          role={dialog.item as Entry}
-          close={() => setDialog(undefined)}
           saved={() => {
             setDialog(undefined);
             saved();

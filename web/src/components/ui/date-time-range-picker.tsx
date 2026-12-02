@@ -10,10 +10,11 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 
 export type DateTimeRange = { from: Date; to: Date };
 
-export function DateTimeRangePicker({ label, value, onChange }: {
+export function DateTimeRangePicker({ label, value, onChange, hideLabel = false }: {
   label: string;
   value?: DateTimeRange;
   onChange: (value: DateTimeRange | undefined) => void;
+  hideLabel?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const id = useId();
@@ -39,7 +40,7 @@ export function DateTimeRangePicker({ label, value, onChange }: {
   };
   return (
     <div className="ui-field">
-      <Label htmlFor={id}>{label}</Label>
+      <Label htmlFor={id} className={hideLabel ? 'sr-only' : undefined}>{label}</Label>
       <Popover open={open} onOpenChange={(next) => {
         if (next) {
           setDraft(value ? { from: new Date(value.from), to: new Date(value.to) } : undefined);

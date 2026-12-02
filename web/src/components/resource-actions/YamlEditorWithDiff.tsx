@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, type ReactNode, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   Check,
@@ -21,29 +21,147 @@ import {
 } from '@/components/ui/dialog';
 import { buildDisplayDiffRows, computeLineDiff } from '@/lib/line-diff';
 
-/** 带行号同步滚动与 Tab 两空格缩进支持的深色 YAML 编辑器。 */
+/** 对 YAML 标量值做轻量语法着色（字符串、数字、布尔/空值、行尾注释）。 */
+function highlightYamlValue(raw: string): ReactNode {
+  if (!raw) return null;
+
+  // 拆分非引号内的行尾注释
+  let valuePart = raw;
+  let commentPart = '';
+  let inSingle = false;
+  let inDouble = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (ch === "'" && !inDouble) inSingle = !inSingle;
+    else if (ch === '"' && !inSingle && raw[i - 1] !== '\\') inDouble = !inDouble;
+    else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(raw[i - 1]))) {
+      valuePart = raw.slice(0, i);
+      commentPart = raw.slice(i);
+      break;
+    }
+  }
+
+  const trimmed = valuePart.trim();
+  const leadingSpace = valuePart.slice(0, valuePart.length - valuePart.trimStart().length);
+  const trailingSpace = valuePart.slice(valuePart.trimEnd().length);
+
+  let valueClass = 'text-emerald-300/95';
+  if (trimmed === '|' || trimmed === '>' || trimmed === '|-' || trimmed === '>-' || trimmed === '|+' || trimmed === '>+') {
+    valueClass = 'text-fuchsia-400 font-semibold';
+  } else if (/^(true|false|null|~)$/i.test(trimmed)) {
+    valueClass = 'text-amber-400';
+  } else if (/^-?(0|[1-9]\d*)(\.\d+)?([eE][+-]?\d+)?$/.test(trimmed)) {
+    valueClass = 'text-violet-400';
+  } else if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'"))
+  ) {
+    valueClass = 'text-emerald-400';
+  } else if (trimmed === '{}' || trimmed === '[]') {
+    valueClass = 'text-zinc-400';
+  }
+
+  return (
+    <>
+      {leadingSpace}
+      {trimmed && <span className={valueClass}>{trimmed}</span>}
+      {trailingSpace}
+      {commentPart && <span className="italic text-zinc-500">{commentPart}</span>}
+    </>
+  );
+}
+
+/** 单行 YAML 语法高亮（零依赖，兼容 Kubernetes 全量 Manifest）。 */
+function highlightYamlLine(line: string): ReactNode {
+  if (!line) return ' ';
+
+  const trimmedStart = line.trimStart();
+  const indent = line.slice(0, line.length - trimmedStart.length);
+
+  // 整行注释
+  if (trimmedStart.startsWith('#')) {
+    return (
+      <>
+        {indent}
+        <span className="italic text-zinc-500">{trimmedStart}</span>
+      </>
+    );
+  }
+
+  // 文档分隔符 --- / ...
+  if (/^(---|\.\.\.)(\s.*)?$/.test(trimmedStart)) {
+    return (
+      <>
+        {indent}
+        <span className="font-semibold text-fuchsia-400">{trimmedStart}</span>
+      </>
+    );
+  }
+
+  // 列表项前缀 "- "
+  let listDash = '';
+  let rest = trimmedStart;
+  if (rest.startsWith('- ') || rest === '-') {
+    listDash = rest.slice(0, rest === '-' ? 1 : 2);
+    rest = rest.slice(listDash.length);
+  }
+
+  // 匹配 key: value（允许带点/斜杠/横杠/引号的 K8s label/annotation key）
+  const kvMatch = rest.match(/^("[^"]+"|'[^']+'|[^:#\s][^:#]*?)(:)(\s.*)?$/);
+  if (kvMatch) {
+    const [, keyPart, colon, valPart = ''] = kvMatch;
+    return (
+      <>
+        {indent}
+        {listDash && <span className="text-zinc-400">{listDash}</span>}
+        <span className="text-sky-400">{keyPart}</span>
+        <span className="text-zinc-500">{colon}</span>
+        {highlightYamlValue(valPart)}
+      </>
+    );
+  }
+
+  return (
+    <>
+      {indent}
+      {listDash && <span className="text-zinc-400">{listDash}</span>}
+      {highlightYamlValue(rest)}
+    </>
+  );
+}
+
+/** 带行号同步滚动、YAML 语法高亮与 Tab 两空格缩进支持的深色 YAML 编辑器。 */
 export function LineNumberedYamlEditor({
   value,
   onChange,
   readOnly = false,
   minHeight = 440,
+  fillViewport = false,
 }: {
   value: string;
   onChange?: (next: string) => void;
   readOnly?: boolean;
   minHeight?: number;
+  fillViewport?: boolean;
 }) {
   const gutterRef = useRef<HTMLDivElement | null>(null);
+  const highlightRef = useRef<HTMLPreElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
 
-  const lineCount = useMemo(() => {
-    if (!value) return 1;
-    return value.replace(/\r\n/g, '\n').split('\n').length;
+  const lines = useMemo(() => {
+    if (!value) return [''];
+    return value.replace(/\r\n/g, '\n').split('\n');
   }, [value]);
 
   const handleScroll = () => {
-    if (gutterRef.current && textareaRef.current) {
-      gutterRef.current.scrollTop = textareaRef.current.scrollTop;
+    const ta = textareaRef.current;
+    if (!ta) return;
+    if (gutterRef.current) {
+      gutterRef.current.scrollTop = ta.scrollTop;
+    }
+    if (highlightRef.current) {
+      highlightRef.current.scrollTop = ta.scrollTop;
+      highlightRef.current.scrollLeft = ta.scrollLeft;
     }
   };
 
@@ -63,12 +181,15 @@ export function LineNumberedYamlEditor({
     }
   };
 
+  const containerStyle = fillViewport
+    ? { height: 'calc(100vh - 200px)', minHeight: `${Math.min(minHeight, 420)}px` }
+    : { height: `${minHeight}px` };
+
   if (readOnly) {
-    const lines = value.replace(/\r\n/g, '\n').split('\n');
     return (
       <div
-        className="max-h-[500px] overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100"
-        style={{ minHeight: `${Math.min(minHeight, 320)}px` }}
+        className="overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100"
+        style={containerStyle}
       >
         <div className="min-w-max py-3">
           {lines.map((line, idx) => (
@@ -76,7 +197,7 @@ export function LineNumberedYamlEditor({
               <span className="mr-4 w-10 shrink-0 select-none text-right text-zinc-500">
                 {idx + 1}
               </span>
-              <span className="whitespace-pre">{line || ' '}</span>
+              <span className="whitespace-pre">{highlightYamlLine(line)}</span>
             </div>
           ))}
         </div>
@@ -87,27 +208,41 @@ export function LineNumberedYamlEditor({
   return (
     <div
       className="relative flex overflow-hidden rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100 focus-within:ring-2 focus-within:ring-primary"
-      style={{ height: `${minHeight}px` }}
+      style={containerStyle}
     >
       <div
         ref={gutterRef}
         aria-hidden="true"
         className="w-12 shrink-0 select-none overflow-hidden border-r border-zinc-800/80 bg-[#11141c] py-3 pr-2.5 text-right text-zinc-500"
       >
-        {Array.from({ length: lineCount }, (_, idx) => (
+        {lines.map((_, idx) => (
           <div key={idx}>{idx + 1}</div>
         ))}
       </div>
-      <textarea
-        ref={textareaRef}
-        value={value}
-        onChange={(e) => onChange?.(e.target.value)}
-        onScroll={handleScroll}
-        onKeyDown={handleKeyDown}
-        spellCheck={false}
-        wrap="off"
-        className="h-full min-w-0 flex-1 resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-xs leading-6 text-zinc-100 focus:outline-none"
-      />
+      <div className="relative h-full min-w-0 flex-1 overflow-hidden">
+        <pre
+          ref={highlightRef}
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 m-0 overflow-hidden whitespace-pre px-3 py-3 font-mono text-xs leading-6"
+        >
+          {lines.map((line, idx) => (
+            <Fragment key={idx}>
+              {highlightYamlLine(line)}
+              {idx < lines.length - 1 ? '\n' : ''}
+            </Fragment>
+          ))}
+        </pre>
+        <textarea
+          ref={textareaRef}
+          value={value}
+          onChange={(e) => onChange?.(e.target.value)}
+          onScroll={handleScroll}
+          onKeyDown={handleKeyDown}
+          spellCheck={false}
+          wrap="off"
+          className="relative z-10 h-full w-full resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-xs leading-6 text-transparent caret-zinc-100 selection:bg-sky-500/30 focus:outline-none"
+        />
+      </div>
     </div>
   );
 }
@@ -230,6 +365,7 @@ export function YamlEditorWithDiff({
         onChange={setDraft}
         readOnly={!editing}
         minHeight={minHeight}
+        fillViewport
       />
 
       <Dialog open={diffOpen} onOpenChange={(open) => !saving && setDiffOpen(open)}>
