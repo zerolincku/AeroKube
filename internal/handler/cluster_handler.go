@@ -57,6 +57,7 @@ type ClusterPlatformService interface {
 
 	ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error)
 	GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error)
+	GetPodTopology(ctx context.Context, clusterID, namespace, podName string) (model.WorkloadTopology, error)
 	DeletePod(ctx context.Context, clusterID, namespace, podName string) error
 	GetPodLogs(ctx context.Context, clusterID, namespace, podName string, query model.PodLogsQuery) (model.PodLogsResult, error)
 	StreamPodLogs(ctx context.Context, clusterID, namespace, podName string, query model.PodLogsQuery, onLine func(line string) error) error
@@ -104,6 +105,13 @@ type ClusterPlatformService interface {
 
 	ListRoleClusterScopes(ctx context.Context, roleID string) ([]model.RoleClusterScope, error)
 	ReplaceRoleClusterScopes(ctx context.Context, roleID string, input model.RoleClusterScopesUpdateInput) ([]model.RoleClusterScope, error)
+
+	ListNodeSSHFiles(ctx context.Context, clusterID, nodeName, dirPath string) (model.RemoteFileListResult, error)
+	UploadNodeSSHFile(ctx context.Context, clusterID, nodeName, destDir, fileName string, reader io.Reader, size int64) (model.RemoteFileUploadResult, error)
+	DownloadNodeSSHFile(ctx context.Context, clusterID, nodeName, filePath string, writer io.Writer) (string, error)
+	ListPodFiles(ctx context.Context, clusterID, namespace, podName, container, dirPath string) (model.RemoteFileListResult, error)
+	UploadPodFile(ctx context.Context, clusterID, namespace, podName, container, destDir, fileName string, reader io.Reader, size int64) (model.RemoteFileUploadResult, error)
+	DownloadPodFile(ctx context.Context, clusterID, namespace, podName, container, filePath string, writer io.Writer) (string, error)
 }
 
 // PermissionGuard 构造指定权限码的路由守卫中间件。
@@ -366,6 +374,7 @@ func (h *ClusterHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, pe
 	})
 
 	h.registerNamespaceResourceRoutes(clusters, perm)
+	h.registerFileTransferRoutes(clusters, perm)
 
 	// 角色级集群与命名空间数据权限管理
 	roleScopes := api.Group("/rbac/roles", auth)

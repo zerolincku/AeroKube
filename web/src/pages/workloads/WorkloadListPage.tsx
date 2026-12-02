@@ -10,7 +10,6 @@ import {
   Eye,
   FileCode2,
   Layers,
-  MoreHorizontal,
   Network,
   Pause,
   Play,
@@ -76,13 +75,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import {
   Table,
   TableBody,
@@ -483,99 +476,96 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                             {formatDateTime(item.created_at)}
                           </TableCell>
                           <TableCell className="pr-4 text-right">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-8 w-8"
-                                  aria-label={t('rbac.moreActions', { name: item.name })}
-                                >
-                                  <MoreHorizontal className="h-4 w-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-48">
-                                <DropdownMenuItem
+                            <ActionMenu
+                              ariaLabel={t('rbac.moreActions', { name: item.name })}
+                              contentClassName="w-48"
+                            >
+                              <ActionMenuItem
+                                icon={<Eye className="h-4 w-4" />}
+                                onClick={() =>
+                                  setDetailTarget({ name: item.name, namespace: item.namespace })
+                                }
+                              >
+                                {t('workloads.actions.viewDetail')}
+                              </ActionMenuItem>
+                              <ActionMenuItem
+                                icon={<Network className="h-4 w-4" />}
+                                onClick={() =>
+                                  setTopologyTarget({ name: item.name, namespace: item.namespace })
+                                }
+                              >
+                                {t('workloads.detail.tabTopology')}
+                              </ActionMenuItem>
+                              {item.selector && (
+                                <ActionMenuItem
+                                  icon={<Box className="h-4 w-4" />}
                                   onClick={() =>
-                                    setDetailTarget({ name: item.name, namespace: item.namespace })
+                                    navigate(
+                                      `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(item.namespace)}&label_selector=${encodeURIComponent(item.selector)}`,
+                                    )
                                   }
                                 >
-                                  <Eye className="mr-2 h-4 w-4" />
-                                  {t('workloads.actions.viewDetail')}
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onClick={() =>
-                                    setTopologyTarget({ name: item.name, namespace: item.namespace })
-                                  }
-                                >
-                                  <Network className="mr-2 h-4 w-4" />
-                                  {t('workloads.detail.tabTopology')}
-                                </DropdownMenuItem>
-                                {item.selector && (
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      navigate(
-                                        `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(item.namespace)}&label_selector=${encodeURIComponent(item.selector)}`,
-                                      )
-                                    }
-                                  >
-                                    <Box className="mr-2 h-4 w-4" />
-                                    {t('workloads.actions.viewPods')}
-                                  </DropdownMenuItem>
-                                )}
-                                {canWrite && (
-                                  <>
-                                    <DropdownMenuSeparator />
-                                    {supportsScale && (
-                                      <DropdownMenuItem
-                                        onClick={() => {
-                                          setScaleTarget(item);
-                                          setScaleReplicas(String(item.desired_replicas));
-                                        }}
-                                      >
-                                        <Scaling className="mr-2 h-4 w-4" />
-                                        {t('workloads.actions.scale')}
-                                      </DropdownMenuItem>
-                                    )}
-                                    {supportsRestart && (
-                                      <DropdownMenuItem
-                                        disabled={item.paused}
-                                        onClick={() => setRestartTarget(item)}
-                                      >
-                                        <RotateCw className="mr-2 h-4 w-4" />
-                                        {t('workloads.actions.restart')}
-                                      </DropdownMenuItem>
-                                    )}
-                                    {isCronJob && (
-                                      <DropdownMenuItem onClick={() => void handleTriggerCronJob(item)}>
-                                        <Play className="mr-2 h-4 w-4" />
-                                        {t('workloads.actions.trigger')}
-                                      </DropdownMenuItem>
-                                    )}
-                                    {supportsSuspend && (
-                                      <DropdownMenuItem onClick={() => void handleToggleSuspend(item)}>
-                                        {item.paused ? (
-                                          <Play className="mr-2 h-4 w-4" />
-                                        ) : (
-                                          <Pause className="mr-2 h-4 w-4" />
-                                        )}
-                                        {item.paused
-                                          ? t('workloads.actions.resume')
-                                          : t('workloads.actions.suspend')}
-                                      </DropdownMenuItem>
-                                    )}
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem
-                                      className="text-destructive focus:text-destructive"
-                                      onClick={() => setDeleteTarget(item)}
+                                  {t('workloads.actions.viewPods')}
+                                </ActionMenuItem>
+                              )}
+                              {canWrite && (
+                                <>
+                                  <ActionMenuSeparator />
+                                  {supportsScale && (
+                                    <ActionMenuItem
+                                      icon={<Scaling className="h-4 w-4" />}
+                                      onClick={() => {
+                                        setScaleTarget(item);
+                                        setScaleReplicas(String(item.desired_replicas));
+                                      }}
                                     >
-                                      <Trash2 className="mr-2 h-4 w-4" />
-                                      {t('k8sResources.deleteDialog.confirm')}
-                                    </DropdownMenuItem>
-                                  </>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                                      {t('workloads.actions.scale')}
+                                    </ActionMenuItem>
+                                  )}
+                                  {supportsRestart && (
+                                    <ActionMenuItem
+                                      disabled={item.paused}
+                                      icon={<RotateCw className="h-4 w-4" />}
+                                      onClick={() => setRestartTarget(item)}
+                                    >
+                                      {t('workloads.actions.restart')}
+                                    </ActionMenuItem>
+                                  )}
+                                  {isCronJob && (
+                                    <ActionMenuItem
+                                      icon={<Play className="h-4 w-4" />}
+                                      onClick={() => void handleTriggerCronJob(item)}
+                                    >
+                                      {t('workloads.actions.trigger')}
+                                    </ActionMenuItem>
+                                  )}
+                                  {supportsSuspend && (
+                                    <ActionMenuItem
+                                      icon={
+                                        item.paused ? (
+                                          <Play className="h-4 w-4" />
+                                        ) : (
+                                          <Pause className="h-4 w-4" />
+                                        )
+                                      }
+                                      onClick={() => void handleToggleSuspend(item)}
+                                    >
+                                      {item.paused
+                                        ? t('workloads.actions.resume')
+                                        : t('workloads.actions.suspend')}
+                                    </ActionMenuItem>
+                                  )}
+                                  <ActionMenuSeparator />
+                                  <ActionMenuItem
+                                    variant="destructive"
+                                    icon={<Trash2 className="h-4 w-4" />}
+                                    onClick={() => setDeleteTarget(item)}
+                                  >
+                                    {t('k8sResources.deleteDialog.confirm')}
+                                  </ActionMenuItem>
+                                </>
+                              )}
+                            </ActionMenu>
                           </TableCell>
                         </TableRow>
                       );

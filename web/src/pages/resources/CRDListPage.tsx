@@ -4,7 +4,6 @@ import {
   ArrowLeft,
   Eye,
   FileCode2,
-  MoreHorizontal,
   Network,
   Puzzle,
   RefreshCw,
@@ -61,13 +60,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import {
   Table,
   TableBody,
@@ -639,40 +632,32 @@ export default function CRDListPage() {
                               {formatDateTime(obj.created_at)}
                             </TableCell>
                             <TableCell className="pr-4 text-right">
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-8 w-8"
-                                    aria-label={t('rbac.moreActions', { name: obj.name })}
-                                  >
-                                    <MoreHorizontal className="h-4 w-4" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-44">
-                                  <DropdownMenuItem onClick={() => setInspectObj(obj)}>
-                                    <Eye className="mr-2 h-4 w-4" />
-                                    {t('crds.actions.inspectYaml')}
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem onClick={() => setTopologyTarget(obj)}>
-                                    <Network className="mr-2 h-4 w-4" />
-                                    {t('workloads.detail.tabTopology')}
-                                  </DropdownMenuItem>
-                                  {canWrite && (
-                                    <>
-                                      <DropdownMenuSeparator />
-                                      <DropdownMenuItem
-                                        className="text-destructive focus:text-destructive"
-                                        onClick={() => setDeleteTarget(obj)}
-                                      >
-                                        <Trash2 className="mr-2 h-4 w-4" />
-                                        {t('crds.actions.delete')}
-                                      </DropdownMenuItem>
-                                    </>
-                                  )}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
+                              <ActionMenu ariaLabel={t('rbac.moreActions', { name: obj.name })}>
+                                <ActionMenuItem
+                                  icon={<Eye className="h-4 w-4" />}
+                                  onClick={() => setInspectObj(obj)}
+                                >
+                                  {t('crds.actions.inspectYaml')}
+                                </ActionMenuItem>
+                                <ActionMenuItem
+                                  icon={<Network className="h-4 w-4" />}
+                                  onClick={() => setTopologyTarget(obj)}
+                                >
+                                  {t('workloads.detail.tabTopology')}
+                                </ActionMenuItem>
+                                {canWrite && (
+                                  <>
+                                    <ActionMenuSeparator />
+                                    <ActionMenuItem
+                                      variant="destructive"
+                                      icon={<Trash2 className="h-4 w-4" />}
+                                      onClick={() => setDeleteTarget(obj)}
+                                    >
+                                      {t('crds.actions.delete')}
+                                    </ActionMenuItem>
+                                  </>
+                                )}
+                              </ActionMenu>
                             </TableCell>
                           </TableRow>
                         ))}

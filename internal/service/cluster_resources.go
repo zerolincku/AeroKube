@@ -111,20 +111,44 @@ func (s *ClusterService) GetWorkloadTopology(ctx context.Context, clusterID, nam
 	if err != nil {
 		return model.WorkloadTopology{}, err
 	}
-	topo, err := kubeclient.GetWorkloadTopology(ctx, client, namespace, kind, name)
+	_, dynClient, _ := s.activeClusterDynamicClient(ctx, clusterID)
+	topo, err := kubeclient.GetWorkloadTopology(ctx, client, namespace, kind, name, dynClient)
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
+	return toModelTopology(topo), nil
+}
+
+// GetPodTopology 构建以指定 Pod 为中心的多层资源关系拓扑图。
+func (s *ClusterService) GetPodTopology(ctx context.Context, clusterID, namespace, podName string) (model.WorkloadTopology, error) {
+	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	_, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	_, dynClient, _ := s.activeClusterDynamicClient(ctx, clusterID)
+	topo, err := kubeclient.GetPodTopology(ctx, client, namespace, podName, dynClient)
+	if err != nil {
+		return model.WorkloadTopology{}, mapResourceErr(err)
+	}
+	return toModelTopology(topo), nil
+}
+
+func toModelTopology(topo kubeclient.WorkloadTopology) model.WorkloadTopology {
 	nodes := make([]model.TopologyNode, 0, len(topo.Nodes))
 	for _, n := range topo.Nodes {
 		nodes = append(nodes, model.TopologyNode{
-			ID:        n.ID,
-			Kind:      n.Kind,
-			Name:      n.Name,
-			Namespace: n.Namespace,
-			Status:    n.Status,
-			Subtitle:  n.Subtitle,
-			Layer:     n.Layer,
+			ID:         n.ID,
+			Kind:       n.Kind,
+			Name:       n.Name,
+			Namespace:  n.Namespace,
+			Status:     n.Status,
+			Subtitle:   n.Subtitle,
+			Layer:      n.Layer,
+			CRDName:    n.CRDName,
+			CRDVersion: n.CRDVersion,
 		})
 	}
 	edges := make([]model.TopologyEdge, 0, len(topo.Edges))
@@ -139,7 +163,7 @@ func (s *ClusterService) GetWorkloadTopology(ctx context.Context, clusterID, nam
 		RootID: topo.RootID,
 		Nodes:  nodes,
 		Edges:  edges,
-	}, nil
+	}
 }
 
 // ScaleWorkload 调整工作负载副本数并记录审计日志。
@@ -296,9 +320,7 @@ func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace stri
 		if !scope.CanReadNamespace(clusterID, item.Namespace) {
 			continue
 		}
-		if statusFilter != "" &&
-			strings.ToLower(item.Status) != statusFilter &&
-			!(statusFilter == "failed" && strings.EqualFold(item.Phase, "Failed")) {
+		if !matchesPodStatusFilter(item, statusFilter) {
 			continue
 		}
 		if nodeFilter != "" && strings.ToLower(item.NodeName) != nodeFilter {
@@ -873,4 +895,43 @@ func nonNilSlice[T any](in []T) []T {
 		return []T{}
 	}
 	return in
+}
+
+// matchesPodStatusFilter 按展示状态与 K8s Phase 匹配 Pod 状态筛选条件，
+// 避免 Completed（Phase=Succeeded）、ContainerCreating（Phase=Pending）、ErrImagePull 等细粒度展示状态被漏筛。
+func matchesPodStatusFilter(item model.PodItem, statusFilter string) bool {
+	if statusFilter == "" {
+		return true
+	}
+	status := strings.ToLower(strings.TrimSpace(item.Status))
+	if status == statusFilter {
+		return true
+	}
+	// 删除中的 Pod 仅归类到 Terminating，不按其底层残留 Phase 误归入其他状态
+	if status == "terminating" {
+		return false
+	}
+	switch statusFilter {
+	case "succeeded", "completed":
+		return status == "completed" || status == "succeeded" || strings.EqualFold(item.Phase, "Succeeded")
+	case "pending":
+		return strings.EqualFold(item.Phase, "Pending")
+	case "failed":
+		return strings.EqualFold(item.Phase, "Failed") ||
+			status == "error" ||
+			status == "oomkilled" ||
+			status == "evicted" ||
+			strings.HasPrefix(status, "exitcode:") ||
+			strings.HasPrefix(status, "init:error") ||
+			strings.HasPrefix(status, "init:exitcode:") ||
+			strings.HasPrefix(status, "init:oom")
+	case "imagepullbackoff":
+		return status == "errimagepull" ||
+			status == "init:imagepullbackoff" ||
+			status == "init:errimagepull"
+	case "crashloopbackoff":
+		return status == "init:crashloopbackoff"
+	default:
+		return false
+	}
 }

@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -30,6 +33,10 @@ func (s *stubClusterService) GetWorkloadTopology(context.Context, string, string
 	return s.topologyResult, nil
 }
 
+func (s *stubClusterService) GetPodTopology(context.Context, string, string, string) (model.WorkloadTopology, error) {
+	return s.topologyResult, nil
+}
+
 func (s *stubClusterService) GetNodeMetrics(context.Context, string) (model.NodeMetricsSnapshot, error) {
 	return s.metricsResult, nil
 }
@@ -54,6 +61,44 @@ func (s *stubClusterService) ReplaceRoleClusterScopes(_ context.Context, roleID 
 	}
 	s.scopesResult = out
 	return out, nil
+}
+
+func (s *stubClusterService) ListNodeSSHFiles(_ context.Context, _, _, dirPath string) (model.RemoteFileListResult, error) {
+	return model.RemoteFileListResult{
+		Path: dirPath,
+		Items: []model.RemoteFileEntry{
+			{Name: "hosts", Path: "/etc/hosts", Mode: "-rw-r--r--", Size: 128},
+		},
+	}, nil
+}
+
+func (s *stubClusterService) UploadNodeSSHFile(_ context.Context, _, _, destDir, fileName string, reader io.Reader, _ int64) (model.RemoteFileUploadResult, error) {
+	n, err := io.Copy(io.Discard, reader)
+	return model.RemoteFileUploadResult{Path: destDir + "/" + fileName, Size: n}, err
+}
+
+func (s *stubClusterService) DownloadNodeSSHFile(_ context.Context, _, _, _ string, writer io.Writer) (string, error) {
+	_, err := writer.Write([]byte("node-file-data"))
+	return "hosts", err
+}
+
+func (s *stubClusterService) ListPodFiles(_ context.Context, _, _, _, _, dirPath string) (model.RemoteFileListResult, error) {
+	return model.RemoteFileListResult{
+		Path: dirPath,
+		Items: []model.RemoteFileEntry{
+			{Name: "app.log", Path: "/var/log/app.log", Mode: "-rw-r--r--", Size: 64},
+		},
+	}, nil
+}
+
+func (s *stubClusterService) UploadPodFile(_ context.Context, _, _, _, _, destDir, fileName string, reader io.Reader, _ int64) (model.RemoteFileUploadResult, error) {
+	n, err := io.Copy(io.Discard, reader)
+	return model.RemoteFileUploadResult{Path: destDir + "/" + fileName, Size: n}, err
+}
+
+func (s *stubClusterService) DownloadPodFile(_ context.Context, _, _, _, _, _ string, writer io.Writer) (string, error) {
+	_, err := writer.Write([]byte("pod-file-data"))
+	return "app.log", err
 }
 
 func setupClusterTestRouter(svc ClusterPlatformService) *gin.Engine {
@@ -120,6 +165,14 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 		t.Fatalf("unexpected topology payload: %+v", topo)
 	}
 
+	// 3b. Pod topology endpoint
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/topology", nil)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 for pod topology, got %d: %s", rec.Code, rec.Body.String())
+	}
+
 	// 4. Node metrics endpoint
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/metrics/nodes", nil)
@@ -152,5 +205,35 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"namespace":"default"`) {
 		t.Fatalf("expected 200 on GET role cluster-scopes, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 7. Node SSH & Pod file transfer endpoints (list, upload, download)
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/nodes/k3s-master/ssh/files?path=/etc", nil)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"hosts"`) {
+		t.Fatalf("expected 200 on node ssh files list, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var uploadBuf bytes.Buffer
+	mw := multipart.NewWriter(&uploadBuf)
+	_ = mw.WriteField("path", "/tmp")
+	fw, _ := mw.CreateFormFile("file", "demo.txt")
+	_, _ = fw.Write([]byte("hello-k8s"))
+	_ = mw.Close()
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/files/upload", &uploadBuf)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"size":9`) {
+		t.Fatalf("expected 200 on pod file upload, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/files/download?path=/var/log/app.log", nil)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "pod-file-data" {
+		t.Fatalf("expected 200 with pod-file-data on download, got %d: %s", rec.Code, rec.Body.String())
 	}
 }

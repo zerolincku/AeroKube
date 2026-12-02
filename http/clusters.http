@@ -118,6 +118,30 @@ Authorization: Bearer {{token}}
 DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/profile
 Authorization: Bearer {{token}}
 
+### 6.6.1 List node files via saved SSH profile
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/files?path=/tmp
+Authorization: Bearer {{token}}
+
+### 6.6.2 Download node file via saved SSH profile
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/files/download?path=/etc/hosts
+Authorization: Bearer {{token}}
+
+### 6.6.3 Upload file to node via saved SSH profile (multipart/form-data: path, file)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/files/upload
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=AeroKubeBoundary
+
+--AeroKubeBoundary
+Content-Disposition: form-data; name="path"
+
+/tmp
+--AeroKubeBoundary
+Content-Disposition: form-data; name="file"; filename="hello.txt"
+Content-Type: text/plain
+
+hello aero-kube
+--AeroKubeBoundary--
+
 ### 6.7 Issue one-time WebSocket ticket (for Node WebSSH, Pod Exec, Pod Live Logs)
 # WebSocket URL examples:
 #   ws://{{host}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh?ticket={{wsTicket}}

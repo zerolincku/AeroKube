@@ -11,13 +11,7 @@ import {
 } from 'lucide-react';
 import type { Cluster } from '@/api/modules/clusters';
 import { Button } from '@/components/ui/button';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 
 interface ClusterActionMenuProps {
   cluster: Cluster;
@@ -49,69 +43,64 @@ export function ClusterActionMenu({
   const { t } = useTranslation();
 
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        {triggerVariant === 'button' ? (
+    <ActionMenu
+      ariaLabel={t('rbac.moreActions', { name: cluster.name })}
+      contentClassName="w-48"
+      trigger={
+        triggerVariant === 'button' ? (
           <Button variant="outline" size="sm">
             <MoreHorizontal className="mr-1.5 h-4 w-4" />
             {t('clusters.columns.actions')}
           </Button>
-        ) : (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            aria-label={t('rbac.moreActions', { name: cluster.name })}
+        ) : undefined
+      }
+    >
+      {onViewDetail && (
+        <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => onViewDetail(cluster)}>
+          {t('clusters.actions.viewDetail')}
+        </ActionMenuItem>
+      )}
+      {canReadNamespaces && cluster.enabled && (
+        <ActionMenuItem
+          icon={<FolderGit2 className="h-4 w-4" />}
+          onClick={() => onOpenNamespaces(cluster)}
+        >
+          {t('clusters.actions.openNamespaces')}
+        </ActionMenuItem>
+      )}
+      {cluster.enabled && (
+        <ActionMenuItem icon={<RefreshCw className="h-4 w-4" />} onClick={() => onSync(cluster)}>
+          {t('clusters.actions.syncNow')}
+        </ActionMenuItem>
+      )}
+      {canWrite && (
+        <>
+          <ActionMenuSeparator />
+          <ActionMenuItem icon={<Pencil className="h-4 w-4" />} onClick={() => onEdit(cluster)}>
+            {t('clusters.actions.editMeta')}
+          </ActionMenuItem>
+          <ActionMenuItem
+            icon={<KeyRound className="h-4 w-4" />}
+            onClick={() => onRotateCredential(cluster)}
           >
-            <MoreHorizontal className="h-4 w-4" />
-          </Button>
-        )}
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" className="w-48">
-        {onViewDetail && (
-          <DropdownMenuItem onClick={() => onViewDetail(cluster)}>
-            <Eye className="mr-2 h-4 w-4" />
-            {t('clusters.actions.viewDetail')}
-          </DropdownMenuItem>
-        )}
-        {canReadNamespaces && cluster.enabled && (
-          <DropdownMenuItem onClick={() => onOpenNamespaces(cluster)}>
-            <FolderGit2 className="mr-2 h-4 w-4" />
-            {t('clusters.actions.openNamespaces')}
-          </DropdownMenuItem>
-        )}
-        {cluster.enabled && (
-          <DropdownMenuItem onClick={() => onSync(cluster)}>
-            <RefreshCw className="mr-2 h-4 w-4" />
-            {t('clusters.actions.syncNow')}
-          </DropdownMenuItem>
-        )}
-        {canWrite && (
-          <>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem onClick={() => onEdit(cluster)}>
-              <Pencil className="mr-2 h-4 w-4" />
-              {t('clusters.actions.editMeta')}
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onRotateCredential(cluster)}>
-              <KeyRound className="mr-2 h-4 w-4" />
-              {t('clusters.actions.rotateCredential')}
-            </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => onToggleEnabled(cluster)}>
-              <Power className="mr-2 h-4 w-4" />
-              {cluster.enabled ? t('clusters.actions.disable') : t('clusters.actions.enable')}
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem
-              className="text-destructive focus:text-destructive"
-              onClick={() => onRemove(cluster)}
-            >
-              <Trash2 className="mr-2 h-4 w-4" />
-              {t('clusters.actions.remove')}
-            </DropdownMenuItem>
-          </>
-        )}
-      </DropdownMenuContent>
-    </DropdownMenu>
+            {t('clusters.actions.rotateCredential')}
+          </ActionMenuItem>
+          <ActionMenuItem
+            icon={<Power className="h-4 w-4" />}
+            onClick={() => onToggleEnabled(cluster)}
+          >
+            {cluster.enabled ? t('clusters.actions.disable') : t('clusters.actions.enable')}
+          </ActionMenuItem>
+          <ActionMenuSeparator />
+          <ActionMenuItem
+            variant="destructive"
+            icon={<Trash2 className="h-4 w-4" />}
+            onClick={() => onRemove(cluster)}
+          >
+            {t('clusters.actions.remove')}
+          </ActionMenuItem>
+        </>
+      )}
+    </ActionMenu>
   );
 }

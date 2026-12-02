@@ -494,13 +494,15 @@ type PodMetricsSnapshot struct {
 
 // TopologyNode 表示资源关系拓扑图中的单个 Kubernetes 资源节点。
 type TopologyNode struct {
-	ID        string `json:"id"`
-	Kind      string `json:"kind"`
-	Name      string `json:"name"`
-	Namespace string `json:"namespace,omitempty"`
-	Status    string `json:"status"`
-	Subtitle  string `json:"subtitle,omitempty"`
-	Layer     int    `json:"layer"`
+	ID         string `json:"id"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Namespace  string `json:"namespace,omitempty"`
+	Status     string `json:"status"`
+	Subtitle   string `json:"subtitle,omitempty"`
+	Layer      int    `json:"layer"`
+	CRDName    string `json:"crd_name,omitempty"`
+	CRDVersion string `json:"crd_version,omitempty"`
 }
 
 // TopologyEdge 表示拓扑图中两个资源之间的有向依赖关系。

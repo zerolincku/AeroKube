@@ -117,24 +117,17 @@ func BuildAuthMethods(password, privateKey, passphrase string) ([]ssh.AuthMethod
 	return methods, nil
 }
 
-// StartShell 建立 SSH 连接并打开交互式 xterm-256color PTY 会话，直到会话结束或上下文取消。
-func StartShell(
-	ctx context.Context,
-	cfg Config,
-	stdin io.Reader,
-	stdout io.Writer,
-	stderr io.Writer,
-	resizeCh <-chan TerminalSize,
-) error {
+// dialClient 校验连接参数并通过 DNS-Rebinding 安全 Dialer 建立 SSH 客户端连接。
+func dialClient(ctx context.Context, cfg Config) (*ssh.Client, error) {
 	if cfg.Port == 0 {
 		cfg.Port = 22
 	}
 	if err := cfg.Validate(); err != nil {
-		return err
+		return nil, err
 	}
 	authMethods, err := BuildAuthMethods(cfg.Password, cfg.PrivateKey, cfg.Passphrase)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	timeout := cfg.Timeout
@@ -162,15 +155,30 @@ func StartShell(
 	}
 	rawConn, err := dialer.DialContext(ctx, "tcp", addr)
 	if err != nil {
-		return fmt.Errorf("连接节点 %s 失败: %w", addr, err)
+		return nil, fmt.Errorf("连接节点 %s 失败: %w", addr, err)
 	}
 
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
 	if err != nil {
 		_ = rawConn.Close()
-		return fmt.Errorf("SSH 认证握手失败: %w", err)
+		return nil, fmt.Errorf("SSH 认证握手失败: %w", err)
 	}
-	client := ssh.NewClient(c, chans, reqs)
+	return ssh.NewClient(c, chans, reqs), nil
+}
+
+// StartShell 建立 SSH 连接并打开交互式 xterm-256color PTY 会话，直到会话结束或上下文取消。
+func StartShell(
+	ctx context.Context,
+	cfg Config,
+	stdin io.Reader,
+	stdout io.Writer,
+	stderr io.Writer,
+	resizeCh <-chan TerminalSize,
+) error {
+	client, err := dialClient(ctx, cfg)
+	if err != nil {
+		return err
+	}
 	defer func() { _ = client.Close() }()
 
 	session, err := client.NewSession()

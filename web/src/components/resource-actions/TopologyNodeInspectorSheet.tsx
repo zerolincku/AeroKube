@@ -142,12 +142,22 @@ function GenericTopologyNodeBody({
       setLoading(true);
       setError('');
       try {
-        if (customObject) {
+        const resolvedCustomObject =
+          customObject ??
+          (node.crd_name
+            ? {
+                crdName: node.crd_name,
+                version: node.crd_version,
+                objectName: node.name,
+              }
+            : undefined);
+
+        if (resolvedCustomObject) {
           const detail = await k8sResourcesApi.getCustomObject(
             clusterId,
-            customObject.crdName,
-            customObject.objectName,
-            { namespace: namespace || undefined, version: customObject.version || undefined },
+            resolvedCustomObject.crdName,
+            resolvedCustomObject.objectName,
+            { namespace: namespace || undefined, version: resolvedCustomObject.version || undefined },
           );
           if (!active) return;
           setData({
@@ -164,10 +174,13 @@ function GenericTopologyNodeBody({
             saveYaml: async (nextYaml) => {
               const updated = await k8sResourcesApi.applyCustomObjectYAML(
                 clusterId,
-                customObject.crdName,
-                customObject.objectName,
+                resolvedCustomObject.crdName,
+                resolvedCustomObject.objectName,
                 nextYaml,
-                { namespace: namespace || undefined, version: customObject.version || undefined },
+                {
+                  namespace: namespace || undefined,
+                  version: resolvedCustomObject.version || undefined,
+                },
               );
               return updated.yaml;
             },

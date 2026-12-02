@@ -29,6 +29,7 @@ interface WorkloadTopologyGraphProps {
   namespace: string;
   kind?: WorkloadKind;
   workloadName?: string;
+  podName?: string;
   customObject?: {
     crdName: string;
     version?: string;
@@ -90,6 +91,7 @@ export function WorkloadTopologyGraph({
   namespace,
   kind,
   workloadName,
+  podName,
   customObject,
   onInspectPod,
 }: WorkloadTopologyGraphProps) {
@@ -108,8 +110,13 @@ export function WorkloadTopologyGraph({
 
   useEffect(() => {
     if (!clusterId) return;
-    if (!crdName && (!namespace || !kind || !workloadName)) return;
-    if (crdName && !crdObjectName) return;
+    if (crdName) {
+      if (!crdObjectName) return;
+    } else if (podName) {
+      if (!namespace) return;
+    } else if (!namespace || !kind || !workloadName) {
+      return;
+    }
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
@@ -120,7 +127,9 @@ export function WorkloadTopologyGraph({
             namespace: namespace || undefined,
             version: crdVersion || undefined,
           })
-        : k8sResourcesApi.getWorkloadTopology(clusterId, namespace, kind!, workloadName!);
+        : podName
+          ? k8sResourcesApi.getPodTopology(clusterId, namespace, podName)
+          : k8sResourcesApi.getWorkloadTopology(clusterId, namespace, kind!, workloadName!);
       req
         .then((res) => {
           if (active) setTopology(res);
@@ -135,7 +144,7 @@ export function WorkloadTopologyGraph({
     return () => {
       active = false;
     };
-  }, [clusterId, namespace, kind, workloadName, crdName, crdVersion, crdObjectName, reloadSeq, t]);
+  }, [clusterId, namespace, kind, workloadName, podName, crdName, crdVersion, crdObjectName, reloadSeq, t]);
 
   const layout = useMemo(() => {
     if (!topology || topology.nodes.length === 0) {
@@ -195,6 +204,9 @@ export function WorkloadTopologyGraph({
   }, [hoveredId, topology]);
 
   const layerLabel = (layer: number): string => {
+    if (layer < 0) {
+      return t('workloads.topology.layers.owner');
+    }
     switch (layer) {
       case 0:
         return t('workloads.topology.layers.ingress');

@@ -57,28 +57,20 @@ func GetCustomObjectTopology(
 		subtitle = fmt.Sprintf("%s · %s", crStatusRaw, obj.GetAPIVersion())
 	}
 	g.addNode(TopologyNode{
-		ID:        rootID,
-		Kind:      crKind,
-		Name:      obj.GetName(),
-		Namespace: crNS,
-		Status:    crTopologyStatus(crStatusRaw),
-		Subtitle:  subtitle,
-		Layer:     1,
+		ID:         rootID,
+		Kind:       crKind,
+		Name:       obj.GetName(),
+		Namespace:  crNS,
+		Status:     crTopologyStatus(crStatusRaw),
+		Subtitle:   subtitle,
+		Layer:      1,
+		CRDName:    crd.Name,
+		CRDVersion: gvr.Version,
 	})
 
 	// 上游 OwnerReference（如果该 CR 本身由更上层资源托管）
-	for _, ref := range obj.GetOwnerReferences() {
-		parentID := topoNodeID(ref.Kind, crNS, ref.Name)
-		g.addNode(TopologyNode{
-			ID:        parentID,
-			Kind:      ref.Kind,
-			Name:      ref.Name,
-			Namespace: crNS,
-			Status:    "neutral",
-			Subtitle:  ref.APIVersion,
-			Layer:     0,
-		})
-		g.addEdge(parentID, rootID, "owns")
+	if owners := obj.GetOwnerReferences(); len(owners) > 0 {
+		attachUpstreamOwners(ctx, client, dynClient, g, crNS, rootID, owners, 0, 4, map[string]bool{rootID: true})
 	}
 
 	queryNS := crNS

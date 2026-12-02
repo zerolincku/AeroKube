@@ -5,7 +5,6 @@ import {
   Box,
   FolderGit2,
   Layers,
-  MoreHorizontal,
   Network,
   Plus,
   RefreshCw,
@@ -44,13 +43,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import {
   Table,
   TableBody,
@@ -389,88 +382,83 @@ export default function NamespaceListPage() {
                             {formatDateTime(ns.created_at)}
                           </TableCell>
                           <TableCell className="w-16 pr-4 text-right">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-8 w-8"
-                                  aria-label={t('rbac.moreActions', { name: ns.name })}
-                                >
-                                  <MoreHorizontal className="h-4 w-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-48">
-                                <DropdownMenuItem onClick={() => setDetailTargetName(ns.name)}>
-                                  <Eye className="mr-2 h-4 w-4" />
-                                  {t('namespaces.actions.viewDetail')}
-                                </DropdownMenuItem>
-                                {canReadWorkloads && (
-                                  <>
-                                    <DropdownMenuItem
-                                      onClick={() =>
-                                        navigate(
-                                          `${ROUTE_PATHS.WORKLOADS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
-                                        )
-                                      }
-                                    >
-                                      <Layers className="mr-2 h-4 w-4" />
-                                      {t('namespaces.actions.viewWorkloads')}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      onClick={() =>
-                                        navigate(
-                                          `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
-                                        )
-                                      }
-                                    >
-                                      <Box className="mr-2 h-4 w-4" />
-                                      {t('namespaces.actions.viewPods')}
-                                    </DropdownMenuItem>
-                                  </>
-                                )}
-                                {canReadResources && (
-                                  <DropdownMenuItem
+                            <ActionMenu
+                              ariaLabel={t('rbac.moreActions', { name: ns.name })}
+                              contentClassName="w-48"
+                            >
+                              <ActionMenuItem
+                                icon={<Eye className="h-4 w-4" />}
+                                onClick={() => setDetailTargetName(ns.name)}
+                              >
+                                {t('namespaces.actions.viewDetail')}
+                              </ActionMenuItem>
+                              {canReadWorkloads && (
+                                <>
+                                  <ActionMenuItem
+                                    icon={<Layers className="h-4 w-4" />}
                                     onClick={() =>
                                       navigate(
-                                        `${ROUTE_PATHS.RESOURCES}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
+                                        `${ROUTE_PATHS.WORKLOADS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
                                       )
                                     }
                                   >
-                                    <Network className="mr-2 h-4 w-4" />
-                                    {t('namespaces.actions.viewResources')}
-                                  </DropdownMenuItem>
-                                )}
-                                {canWrite && (
-                                  <>
-                                    <DropdownMenuItem
-                                      onClick={() => {
-                                        setFormMode('edit');
-                                        setEditTarget(ns);
-                                        setFormOpen(true);
-                                      }}
-                                    >
-                                      <Pencil className="mr-2 h-4 w-4" />
-                                      {t('namespaces.actions.editMeta')}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onClick={() => setQuotaTargetName(ns.name)}>
-                                      <SlidersHorizontal className="mr-2 h-4 w-4" />
-                                      {t('namespaces.actions.configureQuota')}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuSeparator />
-                                    <DropdownMenuItem
-                                      disabled={ns.is_system}
-                                      title={ns.is_system ? t('namespaces.actions.protectedTooltip') : undefined}
-                                      className="text-destructive focus:text-destructive"
-                                      onClick={() => !ns.is_system && setDeleteTargetName(ns.name)}
-                                    >
-                                      <Trash2 className="mr-2 h-4 w-4" />
-                                      {t('namespaces.actions.delete')}
-                                    </DropdownMenuItem>
-                                  </>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                                    {t('namespaces.actions.viewWorkloads')}
+                                  </ActionMenuItem>
+                                  <ActionMenuItem
+                                    icon={<Box className="h-4 w-4" />}
+                                    onClick={() =>
+                                      navigate(
+                                        `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
+                                      )
+                                    }
+                                  >
+                                    {t('namespaces.actions.viewPods')}
+                                  </ActionMenuItem>
+                                </>
+                              )}
+                              {canReadResources && (
+                                <ActionMenuItem
+                                  icon={<Network className="h-4 w-4" />}
+                                  onClick={() =>
+                                    navigate(
+                                      `${ROUTE_PATHS.RESOURCES}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns.name)}`,
+                                    )
+                                  }
+                                >
+                                  {t('namespaces.actions.viewResources')}
+                                </ActionMenuItem>
+                              )}
+                              {canWrite && (
+                                <>
+                                  <ActionMenuItem
+                                    icon={<Pencil className="h-4 w-4" />}
+                                    onClick={() => {
+                                      setFormMode('edit');
+                                      setEditTarget(ns);
+                                      setFormOpen(true);
+                                    }}
+                                  >
+                                    {t('namespaces.actions.editMeta')}
+                                  </ActionMenuItem>
+                                  <ActionMenuItem
+                                    icon={<SlidersHorizontal className="h-4 w-4" />}
+                                    onClick={() => setQuotaTargetName(ns.name)}
+                                  >
+                                    {t('namespaces.actions.configureQuota')}
+                                  </ActionMenuItem>
+                                  <ActionMenuSeparator />
+                                  <ActionMenuItem
+                                    disabled={ns.is_system}
+                                    title={ns.is_system ? t('namespaces.actions.protectedTooltip') : undefined}
+                                    variant="destructive"
+                                    icon={<Trash2 className="h-4 w-4" />}
+                                    onClick={() => !ns.is_system && setDeleteTargetName(ns.name)}
+                                  >
+                                    {t('namespaces.actions.delete')}
+                                  </ActionMenuItem>
+                                </>
+                              )}
+                            </ActionMenu>
                           </TableCell>
                         </TableRow>
                       );

@@ -5,7 +5,7 @@ import {
   Activity,
   Box,
   Eye,
-  MoreHorizontal,
+  Network,
   Search,
   SquareTerminal,
   Terminal,
@@ -34,6 +34,7 @@ import {
   type PodDetailTab,
 } from '@/components/resource-actions/PodDetailSheet';
 import { PodWebTerminalModal } from '@/components/resource-actions/PodWebTerminalModal';
+import { WorkloadTopologyGraph } from '@/components/resource-actions/WorkloadTopologyGraph';
 import { Badge } from '@/components/ui/badge';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
@@ -49,13 +50,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import {
   Dialog,
   DialogContent,
@@ -111,6 +106,10 @@ export default function PodListPage() {
     name: string;
     namespace: string;
     tab: PodDetailTab;
+  } | null>(null);
+  const [topologyTarget, setTopologyTarget] = useState<{
+    name: string;
+    namespace: string;
   } | null>(null);
   const [terminalPod, setTerminalPod] = useState<PodItem | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
@@ -543,79 +542,80 @@ export default function PodListPage() {
                               {formatDateTime(pod.created_at)}
                             </TableCell>
                             <TableCell className="pr-4 text-right">
-                              <DropdownMenu>
-                                <DropdownMenuTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon"
-                                    className="h-8 w-8"
-                                    aria-label={t('rbac.moreActions', { name: pod.name })}
+                              <ActionMenu ariaLabel={t('rbac.moreActions', { name: pod.name })}>
+                                <ActionMenuItem
+                                  icon={<Terminal className="h-4 w-4" />}
+                                  onClick={() =>
+                                    setInspectPod({
+                                      name: pod.name,
+                                      namespace: pod.namespace,
+                                      tab: 'logs',
+                                    })
+                                  }
+                                >
+                                  {t('pods.actions.logs')}
+                                </ActionMenuItem>
+                                {canWrite && (
+                                  <ActionMenuItem
+                                    icon={<SquareTerminal className="h-4 w-4" />}
+                                    onClick={() => setTerminalPod(pod)}
                                   >
-                                    <MoreHorizontal className="h-4 w-4" />
-                                  </Button>
-                                </DropdownMenuTrigger>
-                                <DropdownMenuContent align="end" className="w-44">
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      setInspectPod({
-                                        name: pod.name,
-                                        namespace: pod.namespace,
-                                        tab: 'logs',
-                                      })
-                                    }
-                                  >
-                                    <Terminal className="mr-2 h-4 w-4" />
-                                    {t('pods.actions.logs')}
-                                  </DropdownMenuItem>
-                                  {canWrite && (
-                                    <DropdownMenuItem onClick={() => setTerminalPod(pod)}>
-                                      <SquareTerminal className="mr-2 h-4 w-4" />
-                                      {t('pods.actions.terminal')}
-                                    </DropdownMenuItem>
-                                  )}
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      setInspectPod({
-                                        name: pod.name,
-                                        namespace: pod.namespace,
-                                        tab: 'events',
-                                      })
-                                    }
-                                  >
-                                    <Activity className="mr-2 h-4 w-4" />
-                                    {t('pods.actions.events')}
-                                  </DropdownMenuItem>
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      setInspectPod({
-                                        name: pod.name,
-                                        namespace: pod.namespace,
-                                        tab: 'info',
-                                      })
-                                    }
-                                  >
-                                    <Eye className="mr-2 h-4 w-4" />
-                                    {t('pods.actions.detail')}
-                                  </DropdownMenuItem>
-                                  {canWrite && (
-                                    <>
-                                      <DropdownMenuSeparator />
-                                      <DropdownMenuItem
-                                        className="text-destructive focus:text-destructive"
-                                        onClick={() =>
-                                          setDeleteTarget({
-                                            name: pod.name,
-                                            namespace: pod.namespace,
-                                          })
-                                        }
-                                      >
-                                        <Trash2 className="mr-2 h-4 w-4" />
-                                        {t('pods.actions.delete')}
-                                      </DropdownMenuItem>
-                                    </>
-                                  )}
-                                </DropdownMenuContent>
-                              </DropdownMenu>
+                                    {t('pods.actions.terminal')}
+                                  </ActionMenuItem>
+                                )}
+                                <ActionMenuItem
+                                  icon={<Activity className="h-4 w-4" />}
+                                  onClick={() =>
+                                    setInspectPod({
+                                      name: pod.name,
+                                      namespace: pod.namespace,
+                                      tab: 'events',
+                                    })
+                                  }
+                                >
+                                  {t('pods.actions.events')}
+                                </ActionMenuItem>
+                                <ActionMenuItem
+                                  icon={<Eye className="h-4 w-4" />}
+                                  onClick={() =>
+                                    setInspectPod({
+                                      name: pod.name,
+                                      namespace: pod.namespace,
+                                      tab: 'info',
+                                    })
+                                  }
+                                >
+                                  {t('pods.actions.detail')}
+                                </ActionMenuItem>
+                                <ActionMenuItem
+                                  icon={<Network className="h-4 w-4" />}
+                                  onClick={() =>
+                                    setTopologyTarget({
+                                      name: pod.name,
+                                      namespace: pod.namespace,
+                                    })
+                                  }
+                                >
+                                  {t('workloads.detail.tabTopology')}
+                                </ActionMenuItem>
+                                {canWrite && (
+                                  <>
+                                    <ActionMenuSeparator />
+                                    <ActionMenuItem
+                                      variant="destructive"
+                                      icon={<Trash2 className="h-4 w-4" />}
+                                      onClick={() =>
+                                        setDeleteTarget({
+                                          name: pod.name,
+                                          namespace: pod.namespace,
+                                        })
+                                      }
+                                    >
+                                      {t('pods.actions.delete')}
+                                    </ActionMenuItem>
+                                  </>
+                                )}
+                              </ActionMenu>
                             </TableCell>
                           </TableRow>
                         );
@@ -728,6 +728,46 @@ export default function PodListPage() {
           if (!open) setTerminalPod(null);
         }}
       />
+
+      <Dialog
+        open={Boolean(topologyTarget)}
+        onOpenChange={(open) => {
+          if (!open) setTopologyTarget(null);
+        }}
+      >
+        <DialogContent className="w-[95vw] max-w-7xl overflow-hidden sm:max-w-7xl">
+          <DialogHeader>
+            <DialogTitle className="flex flex-wrap items-center gap-2 font-mono">
+              <Network className="h-4 w-4 text-primary" />
+              <span>
+                {t('workloads.detail.tabTopology')} · {topologyTarget?.name ?? ''}
+              </span>
+              {topologyTarget?.namespace && (
+                <Badge variant="secondary" className="font-mono text-xs font-normal">
+                  {topologyTarget.namespace}
+                </Badge>
+              )}
+            </DialogTitle>
+            <DialogDescription className="sr-only">
+              {t('workloads.detail.tabTopology')}
+            </DialogDescription>
+          </DialogHeader>
+          {topologyTarget && selectedClusterId && (
+            <WorkloadTopologyGraph
+              clusterId={selectedClusterId}
+              namespace={topologyTarget.namespace}
+              podName={topologyTarget.name}
+              onInspectPod={(podName, podNs) =>
+                setInspectPod({
+                  name: podName,
+                  namespace: podNs || topologyTarget.namespace,
+                  tab: 'logs',
+                })
+              }
+            />
+          )}
+        </DialogContent>
+      </Dialog>
 
       <Dialog
         open={Boolean(deleteTarget)}

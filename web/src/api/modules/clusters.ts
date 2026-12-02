@@ -191,6 +191,26 @@ export interface NodeSSHProfile {
   has_passphrase: boolean;
 }
 
+export interface RemoteFileEntry {
+  name: string;
+  path: string;
+  mode: string;
+  size: number;
+  mod_time: string;
+  is_dir: boolean;
+  is_symlink: boolean;
+}
+
+export interface RemoteFileListResult {
+  path: string;
+  items: RemoteFileEntry[];
+}
+
+export interface RemoteFileUploadResult {
+  path: string;
+  size: number;
+}
+
 export const clustersApi = {
   testConnection: (data: ClusterTestConnectionInput) =>
     apiClient.post<ClusterTestConnectionResult>('/clusters/test-connection', data, { skipGlobalError: true }),
@@ -257,5 +277,42 @@ export const clustersApi = {
     apiClient.delete<{ deleted: boolean }>(
       `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/ssh/profile`,
       { skipGlobalError: true },
+    ),
+
+  listNodeSSHFiles: (clusterId: string, nodeName: string, dirPath: string) =>
+    apiClient.get<RemoteFileListResult>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/ssh/files`,
+      { params: { path: dirPath }, skipGlobalError: true },
+    ),
+
+  uploadNodeSSHFile: (
+    clusterId: string,
+    nodeName: string,
+    destDir: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ) => {
+    const form = new FormData();
+    form.append('path', destDir);
+    form.append('file', file);
+    return apiClient.post<RemoteFileUploadResult>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/ssh/files/upload`,
+      form,
+      {
+        skipGlobalError: true,
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (evt) => {
+          if (onProgress && evt.total) {
+            onProgress(Math.min(100, Math.round((evt.loaded * 100) / evt.total)));
+          }
+        },
+      },
+    );
+  },
+
+  downloadNodeSSHFile: (clusterId: string, nodeName: string, filePath: string) =>
+    apiClient.get<Blob>(
+      `/clusters/${encodeURIComponent(clusterId)}/nodes/${encodeURIComponent(nodeName)}/ssh/files/download`,
+      { params: { path: filePath }, responseType: 'blob', skipGlobalError: true },
     ),
 };

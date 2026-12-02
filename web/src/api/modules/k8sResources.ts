@@ -1,5 +1,6 @@
 import { apiClient } from '@/api/client';
 import type { Page } from '@/api/modules/rbac';
+import type { RemoteFileListResult, RemoteFileUploadResult } from '@/api/modules/clusters';
 
 export type WorkloadKind = 'deployments' | 'statefulsets' | 'daemonsets' | 'jobs' | 'cronjobs';
 
@@ -362,6 +363,8 @@ export interface TopologyNode {
   status: 'healthy' | 'warning' | 'error' | 'neutral' | string;
   subtitle?: string;
   layer: number;
+  crd_name?: string;
+  crd_version?: string;
 }
 
 export interface TopologyEdge {
@@ -510,6 +513,11 @@ export const k8sResourcesApi = {
   getPod: (clusterId: string, namespace: string, podName: string) =>
     apiClient.get<PodDetail>(
       `${nsBase(clusterId, namespace)}/pods/${encodeURIComponent(podName)}`,
+    ),
+
+  getPodTopology: (clusterId: string, namespace: string, podName: string) =>
+    apiClient.get<WorkloadTopology>(
+      `${nsBase(clusterId, namespace)}/pods/${encodeURIComponent(podName)}/topology`,
     ),
 
   deletePod: (clusterId: string, namespace: string, podName: string) =>
@@ -802,4 +810,60 @@ export const k8sResourcesApi = {
     apiClient.get<PodMetricsSnapshot>(`${nsBase(clusterId, namespace)}/metrics/pods`, {
       skipGlobalError: true,
     }),
+
+  listPodFiles: (
+    clusterId: string,
+    namespace: string,
+    podName: string,
+    container: string,
+    dirPath: string,
+  ) =>
+    apiClient.get<RemoteFileListResult>(
+      `${nsBase(clusterId, namespace)}/pods/${encodeURIComponent(podName)}/files`,
+      { params: { container: container || undefined, path: dirPath }, skipGlobalError: true },
+    ),
+
+  uploadPodFile: (
+    clusterId: string,
+    namespace: string,
+    podName: string,
+    container: string,
+    destDir: string,
+    file: File,
+    onProgress?: (percent: number) => void,
+  ) => {
+    const form = new FormData();
+    if (container) form.append('container', container);
+    form.append('path', destDir);
+    form.append('file', file);
+    return apiClient.post<RemoteFileUploadResult>(
+      `${nsBase(clusterId, namespace)}/pods/${encodeURIComponent(podName)}/files/upload`,
+      form,
+      {
+        skipGlobalError: true,
+        headers: { 'Content-Type': 'multipart/form-data' },
+        onUploadProgress: (evt) => {
+          if (onProgress && evt.total) {
+            onProgress(Math.min(100, Math.round((evt.loaded * 100) / evt.total)));
+          }
+        },
+      },
+    );
+  },
+
+  downloadPodFile: (
+    clusterId: string,
+    namespace: string,
+    podName: string,
+    container: string,
+    filePath: string,
+  ) =>
+    apiClient.get<Blob>(
+      `${nsBase(clusterId, namespace)}/pods/${encodeURIComponent(podName)}/files/download`,
+      {
+        params: { container: container || undefined, path: filePath },
+        responseType: 'blob',
+        skipGlobalError: true,
+      },
+    ),
 };

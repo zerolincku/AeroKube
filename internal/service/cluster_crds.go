@@ -178,31 +178,7 @@ func (s *ClusterService) GetCustomObjectTopology(ctx context.Context, clusterID,
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
-	nodes := make([]model.TopologyNode, 0, len(topo.Nodes))
-	for _, n := range topo.Nodes {
-		nodes = append(nodes, model.TopologyNode{
-			ID:        n.ID,
-			Kind:      n.Kind,
-			Name:      n.Name,
-			Namespace: n.Namespace,
-			Status:    n.Status,
-			Subtitle:  n.Subtitle,
-			Layer:     n.Layer,
-		})
-	}
-	edges := make([]model.TopologyEdge, 0, len(topo.Edges))
-	for _, e := range topo.Edges {
-		edges = append(edges, model.TopologyEdge{
-			Source: e.Source,
-			Target: e.Target,
-			Label:  e.Label,
-		})
-	}
-	return model.WorkloadTopology{
-		RootID: topo.RootID,
-		Nodes:  nodes,
-		Edges:  edges,
-	}, nil
+	return toModelTopology(topo), nil
 }
 
 // ApplyCustomObjectYAML 在线更新指定 CR 实例的 YAML 并写入审计日志。

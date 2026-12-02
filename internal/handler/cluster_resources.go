@@ -190,6 +190,15 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
+	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/topology", perm("workloads.read"), func(ctx *gin.Context) {
+		clusterID, ns, podName, ok := parseClusterNsResource(ctx, "podName")
+		if !ok {
+			return
+		}
+		res, err := h.service.GetPodTopology(ctx.Request.Context(), clusterID, ns, podName)
+		writeResult(ctx, http.StatusOK, res, err)
+	})
+
 	clusters.DELETE("/:clusterId/namespaces/:name/pods/:podName", perm("workloads.write"), func(ctx *gin.Context) {
 		clusterID, ns, podName, ok := parseClusterNsResource(ctx, "podName")
 		if !ok {

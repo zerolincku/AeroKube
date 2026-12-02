@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  FolderUp,
   Maximize2,
   Minimize2,
   Plug,
@@ -34,6 +35,7 @@ import {
   type PodShellOption,
   type TerminalConnectionStatus,
 } from './terminal-utils';
+import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
 export function PodWebTerminalModal({
   open,
@@ -102,6 +104,31 @@ function PodWebTerminalBody({
   );
   const [status, setStatus] = useState<TerminalConnectionStatus>('disconnected');
   const [fullscreen, setFullscreen] = useState(false);
+  const [fileManagerOpen, setFileManagerOpen] = useState(false);
+
+  const listPodFiles = useCallback(
+    (dirPath: string) =>
+      k8sResourcesApi.listPodFiles(clusterId, namespace, podName, selectedContainer, dirPath),
+    [clusterId, namespace, podName, selectedContainer],
+  );
+  const uploadPodFile = useCallback(
+    (destDir: string, file: File, onProgress?: (percent: number) => void) =>
+      k8sResourcesApi.uploadPodFile(
+        clusterId,
+        namespace,
+        podName,
+        selectedContainer,
+        destDir,
+        file,
+        onProgress,
+      ),
+    [clusterId, namespace, podName, selectedContainer],
+  );
+  const downloadPodFile = useCallback(
+    (filePath: string) =>
+      k8sResourcesApi.downloadPodFile(clusterId, namespace, podName, selectedContainer, filePath),
+    [clusterId, namespace, podName, selectedContainer],
+  );
 
   // 若未传入容器列表，先拉取 Pod 详情以解析默认业务容器
   useEffect(() => {
@@ -362,6 +389,15 @@ function PodWebTerminalBody({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              title={t('fileTransfer.openButton')}
+              onClick={() => setFileManagerOpen(true)}
+              className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
+            >
+              <FolderUp className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+              <span className="hidden sm:inline">{t('fileTransfer.openButton')}</span>
+            </button>
             {status === 'connected' ? (
               <button
                 type="button"
@@ -427,6 +463,17 @@ function PodWebTerminalBody({
         {/* 100% 占满剩余空间的纯 xterm.js 终端画布 */}
         <div ref={containerRef} className="min-h-0 flex-1 w-full bg-[#0b0d12] p-2.5" />
       </div>
+
+      <RemoteFileManagerDialog
+        open={fileManagerOpen}
+        onOpenChange={setFileManagerOpen}
+        title={t('fileTransfer.podTitle', { name: podName })}
+        subtitle={selectedContainer ? `${namespace} · ${selectedContainer}` : namespace}
+        initialPath="/"
+        listFiles={listPodFiles}
+        uploadFile={uploadPodFile}
+        downloadFile={downloadPodFile}
+      />
     </div>
   );
 }

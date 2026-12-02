@@ -6,7 +6,6 @@ import {
   Box,
   CheckCircle2,
   LogOut,
-  MoreHorizontal,
   Plus,
   RefreshCw,
   Search,
@@ -66,13 +65,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from '@/components/ui/dropdown-menu';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import {
   Table,
   TableBody,
@@ -384,69 +377,68 @@ export default function NodeListPage() {
                             />
                           </TableCell>
                           <TableCell className="pr-4 text-right">
-                            <DropdownMenu>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  variant="ghost"
-                                  size="icon"
-                                  className="h-8 w-8"
-                                  aria-label={t('rbac.moreActions', { name: node.name })}
+                            <ActionMenu
+                              ariaLabel={t('rbac.moreActions', { name: node.name })}
+                              contentClassName="w-48"
+                            >
+                              {canReadWorkloads && (
+                                <ActionMenuItem
+                                  icon={<Box className="h-4 w-4" />}
+                                  onClick={() =>
+                                    navigate(
+                                      `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${ALL_NAMESPACES}&node=${encodeURIComponent(node.name)}`,
+                                    )
+                                  }
                                 >
-                                  <MoreHorizontal className="h-4 w-4" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                              <DropdownMenuContent align="end" className="w-48">
-                                {canReadWorkloads && (
-                                  <DropdownMenuItem
-                                    onClick={() =>
-                                      navigate(
-                                        `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${ALL_NAMESPACES}&node=${encodeURIComponent(node.name)}`,
+                                  {t('nodes.actions.viewPods')}
+                                </ActionMenuItem>
+                              )}
+                              {canWrite && (
+                                <>
+                                  {canReadWorkloads && <ActionMenuSeparator />}
+                                  <ActionMenuItem
+                                    icon={
+                                      node.unschedulable ? (
+                                        <CheckCircle2 className="h-4 w-4" />
+                                      ) : (
+                                        <Ban className="h-4 w-4" />
                                       )
                                     }
+                                    onClick={() => void handleToggleCordon(node)}
                                   >
-                                    <Box className="mr-2 h-4 w-4" />
-                                    {t('nodes.actions.viewPods')}
-                                  </DropdownMenuItem>
-                                )}
-                                {canWrite && (
-                                  <>
-                                    {canReadWorkloads && <DropdownMenuSeparator />}
-                                    <DropdownMenuItem onClick={() => void handleToggleCordon(node)}>
-                                      {node.unschedulable ? (
-                                        <CheckCircle2 className="mr-2 h-4 w-4" />
-                                      ) : (
-                                        <Ban className="mr-2 h-4 w-4" />
-                                      )}
-                                      {node.unschedulable
-                                        ? t('nodes.actions.uncordon')
-                                        : t('nodes.actions.cordon')}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onClick={() => setSshTarget(node)}>
-                                      <SquareTerminal className="mr-2 h-4 w-4" />
-                                      {t('nodes.actions.ssh')}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem onClick={() => openMetaEditor(node)}>
-                                      <Tags className="mr-2 h-4 w-4" />
-                                      {t('nodes.actions.editMeta')}
-                                    </DropdownMenuItem>
-                                    <DropdownMenuItem
-                                      className="text-amber-600 focus:text-amber-600 dark:text-amber-400"
-                                      onClick={() => {
-                                        setDrainTarget(node);
-                                        setDrainResult(null);
-                                        setDrainIgnoreDS(true);
-                                        setDrainEmptyDir(false);
-                                        setDrainForce(false);
-                                        setDrainGrace('30');
-                                      }}
-                                    >
-                                      <LogOut className="mr-2 h-4 w-4" />
-                                      {t('nodes.actions.drain')}
-                                    </DropdownMenuItem>
-                                  </>
-                                )}
-                              </DropdownMenuContent>
-                            </DropdownMenu>
+                                    {node.unschedulable
+                                      ? t('nodes.actions.uncordon')
+                                      : t('nodes.actions.cordon')}
+                                  </ActionMenuItem>
+                                  <ActionMenuItem
+                                    icon={<SquareTerminal className="h-4 w-4" />}
+                                    onClick={() => setSshTarget(node)}
+                                  >
+                                    {t('nodes.actions.ssh')}
+                                  </ActionMenuItem>
+                                  <ActionMenuItem
+                                    icon={<Tags className="h-4 w-4" />}
+                                    onClick={() => openMetaEditor(node)}
+                                  >
+                                    {t('nodes.actions.editMeta')}
+                                  </ActionMenuItem>
+                                  <ActionMenuItem
+                                    className="text-amber-600 focus:text-amber-600 dark:text-amber-400"
+                                    icon={<LogOut className="h-4 w-4" />}
+                                    onClick={() => {
+                                      setDrainTarget(node);
+                                      setDrainResult(null);
+                                      setDrainIgnoreDS(true);
+                                      setDrainEmptyDir(false);
+                                      setDrainForce(false);
+                                      setDrainGrace('30');
+                                    }}
+                                  >
+                                    {t('nodes.actions.drain')}
+                                  </ActionMenuItem>
+                                </>
+                              )}
+                            </ActionMenu>
                           </TableCell>
                         </TableRow>
                       );

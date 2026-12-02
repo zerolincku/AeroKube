@@ -71,7 +71,7 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
   - `PUT /api/v1/clusters/:clusterId/credential` · `POST /api/v1/clusters/:clusterId/sync`
   - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/metrics/nodes`
   - `PUT /api/v1/clusters/:clusterId/nodes/:nodeName/cordon` · `POST .../drain` · `PATCH .../metadata`
-  - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `WS GET .../ssh`
+  - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `WS GET .../ssh` · `GET .../ssh/files` · `POST .../ssh/files/upload` · `GET .../ssh/files/download`
   - `POST /api/v1/auth/ws-ticket` (one-time WebSocket ticket for Node WebSSH, Pod Exec, Pod Live Logs)
 - **Native Namespaces & Quotas** (`namespaces.read` / `namespaces.write`)
   - `GET / POST /api/v1/clusters/:clusterId/namespaces`
@@ -80,8 +80,8 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
   - `POST /api/v1/clusters/:clusterId/apply-yaml` (multi-document dry-run & apply, also powers the visual creation wizard)
   - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / GET .../topology / PUT .../yaml / DELETE .../:resourceName`
   - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`
-  - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / DELETE .../:podName` · `GET .../metrics/pods`
-  - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../events`
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / GET .../topology / DELETE .../:podName` · `GET .../metrics/pods`
+  - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../:podName/files` · `POST .../files/upload` · `GET .../files/download` · `GET .../events`
 - **Network, Config, Storage & CRDs** (`resources.read` / `resources.secrets.read` / `workloads.write`)
   - `services` / `ingresses` / `pvcs` / `storageclasses`: list, detail, apply YAML, delete
   - `configmaps` / `secrets`: list, detail, `PUT .../data`, apply YAML, delete; Secrets support masked read & audited `POST .../reveal`

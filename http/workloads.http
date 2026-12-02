@@ -99,6 +99,10 @@ Authorization: Bearer {{token}}
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}
 Authorization: Bearer {{token}}
 
+### 15b. Get Pod topology graph
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/topology
+Authorization: Bearer {{token}}
+
 ### 16. Get Pod logs (HTTP snapshot)
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/logs?container=nginx&tail_lines=200&timestamps=true
 Authorization: Bearer {{token}}
@@ -110,3 +114,31 @@ Authorization: Bearer {{token}}
 ### 18. List Kubernetes Events
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/events?page=1&page_size=50
 Authorization: Bearer {{token}}
+
+### 19. List Pod container files
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/files?container=nginx&path=/etc/nginx
+Authorization: Bearer {{token}}
+
+### 20. Download file from Pod container
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/files/download?container=nginx&path=/etc/nginx/nginx.conf
+Authorization: Bearer {{token}}
+
+### 21. Upload file to Pod container (multipart/form-data: container, path, file)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/files/upload
+Authorization: Bearer {{token}}
+Content-Type: multipart/form-data; boundary=AeroKubeBoundary
+
+--AeroKubeBoundary
+Content-Disposition: form-data; name="container"
+
+nginx
+--AeroKubeBoundary
+Content-Disposition: form-data; name="path"
+
+/tmp
+--AeroKubeBoundary
+Content-Disposition: form-data; name="file"; filename="hello.txt"
+Content-Type: text/plain
+
+hello pod
+--AeroKubeBoundary--

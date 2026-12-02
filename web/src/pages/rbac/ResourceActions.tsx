@@ -3,14 +3,7 @@ import { Button } from '@/components/ui/button';
 import { can, type Kind, type Resource } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { Link } from 'react-router-dom';
-import { MoreHorizontal } from 'lucide-react';
-import {
-  DropdownMenu,
-  DropdownMenuTrigger,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-} from '@/components/ui/dropdown-menu';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 
 export type ResourceAction = 'detail' | 'edit' | 'assign' | 'scopes' | 'password' | 'delete' | 'status';
 
@@ -48,55 +41,46 @@ export function ResourceActions({
             </Link>
           </Button>
         )}
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              size="icon"
-              variant="ghost"
-              aria-label={t('rbac.moreActions', {
-                name: 'username' in item ? item.username : item.name,
-              })}
-            >
-              <MoreHorizontal className="size-4" />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem asChild>
-              <Link to={`/rbac/${kind}/${item.id}`}>{t('rbac.details')}</Link>
-            </DropdownMenuItem>
-            {kind === 'roles' && can(identity, 'rbac.users.read') && (
-              <DropdownMenuItem asChild>
-                <Link to={`/rbac/roles/${item.id}/members`}>
-                  {t('rbac.memberManagement')}
-                </Link>
-              </DropdownMenuItem>
-            )}
-            {kind === 'roles' && can(identity, 'rbac.roles.read') && (
-              <DropdownMenuItem onSelect={() => onAction('scopes', item)}>
-                {t('rbac.dataScopes')}
-              </DropdownMenuItem>
-            )}
-            {kind === 'users' && writable && (
-              <DropdownMenuItem onSelect={() => onAction('password', item)}>
-                {t('rbac.resetPassword')}
-              </DropdownMenuItem>
-            )}
-            {writable && !builtin && item.id !== identity?.user.id && (
-              <>
-                <DropdownMenuSeparator />
-                <DropdownMenuItem onSelect={() => onAction('status', item)}>
-                  {t(item.enabled ? 'rbac.disableAction' : 'rbac.enableAction')}
-                </DropdownMenuItem>
-                <DropdownMenuItem
-                  className="text-destructive"
-                  onSelect={() => onAction('delete', item)}
-                >
-                  {t('rbac.delete')}
-                </DropdownMenuItem>
-              </>
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
+        <ActionMenu
+          ariaLabel={t('rbac.moreActions', {
+            name: 'username' in item ? item.username : item.name,
+          })}
+        >
+          <ActionMenuItem asChild>
+            <Link to={`/rbac/${kind}/${item.id}`}>{t('rbac.details')}</Link>
+          </ActionMenuItem>
+          {kind === 'roles' && can(identity, 'rbac.users.read') && (
+            <ActionMenuItem asChild>
+              <Link to={`/rbac/roles/${item.id}/members`}>
+                {t('rbac.memberManagement')}
+              </Link>
+            </ActionMenuItem>
+          )}
+          {kind === 'roles' && can(identity, 'rbac.roles.read') && (
+            <ActionMenuItem onSelect={() => onAction('scopes', item)}>
+              {t('rbac.dataScopes')}
+            </ActionMenuItem>
+          )}
+          {kind === 'users' && writable && (
+            <ActionMenuItem onSelect={() => onAction('password', item)}>
+              {t('rbac.resetPassword')}
+            </ActionMenuItem>
+          )}
+          {writable && !builtin && item.id !== identity?.user.id && (
+            <>
+              <ActionMenuSeparator />
+              <ActionMenuItem onSelect={() => onAction('status', item)}>
+                {t(item.enabled ? 'rbac.disableAction' : 'rbac.enableAction')}
+              </ActionMenuItem>
+              <ActionMenuItem
+                variant="destructive"
+                onSelect={() => onAction('delete', item)}
+              >
+                {t('rbac.delete')}
+              </ActionMenuItem>
+            </>
+          )}
+        </ActionMenu>
       </div>
     );
   return (

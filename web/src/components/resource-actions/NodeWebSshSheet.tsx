@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import {
+  FolderUp,
   KeyRound,
   Lock,
   Maximize2,
@@ -33,6 +34,7 @@ import {
   getTerminalStatusDotClass,
   type TerminalConnectionStatus,
 } from './terminal-utils';
+import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
 const SAVED_SECRET_MASK = '************';
 
@@ -92,6 +94,21 @@ function NodeWebSshModal({
   const [showAuthPanel, setShowAuthPanel] = useState(true);
   const [authError, setAuthError] = useState('');
   const [fullscreen, setFullscreen] = useState(false);
+  const [fileManagerOpen, setFileManagerOpen] = useState(false);
+
+  const listNodeFiles = useCallback(
+    (dirPath: string) => clustersApi.listNodeSSHFiles(clusterId, node.name, dirPath),
+    [clusterId, node.name],
+  );
+  const uploadNodeFile = useCallback(
+    (destDir: string, file: File, onProgress?: (percent: number) => void) =>
+      clustersApi.uploadNodeSSHFile(clusterId, node.name, destDir, file, onProgress),
+    [clusterId, node.name],
+  );
+  const downloadNodeFile = useCallback(
+    (filePath: string) => clustersApi.downloadNodeSSHFile(clusterId, node.name, filePath),
+    [clusterId, node.name],
+  );
 
   // 打开时拉取已保存的连接配置（回显 IP/端口/用户名，绝不回显密码或私钥）
   useEffect(() => {
@@ -386,6 +403,17 @@ function NodeWebSshModal({
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {(savedProfile?.saved || status === 'connected') && (
+              <button
+                type="button"
+                title={t('fileTransfer.openButton')}
+                onClick={() => setFileManagerOpen(true)}
+                className="inline-flex h-7 shrink-0 whitespace-nowrap items-center gap-1.5 rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white"
+              >
+                <FolderUp className="h-3.5 w-3.5 shrink-0 text-sky-400" />
+                <span className="hidden sm:inline">{t('fileTransfer.openButton')}</span>
+              </button>
+            )}
             {!showAuthPanel && (
               <>
                 {status === 'connected' ? (
@@ -674,6 +702,17 @@ function NodeWebSshModal({
           <div ref={containerRef} className="min-h-0 flex-1 w-full bg-[#0b0d12] p-2.5" />
         )}
       </div>
+
+      <RemoteFileManagerDialog
+        open={fileManagerOpen}
+        onOpenChange={setFileManagerOpen}
+        title={t('fileTransfer.nodeTitle', { name: node.name })}
+        subtitle={displayHost ? `${username.trim() || 'root'}@${displayHost}:${port || '22'}` : undefined}
+        initialPath="/"
+        listFiles={listNodeFiles}
+        uploadFile={uploadNodeFile}
+        downloadFile={downloadNodeFile}
+      />
     </div>
   );
 }

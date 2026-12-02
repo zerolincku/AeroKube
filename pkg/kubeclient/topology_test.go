@@ -22,6 +22,14 @@ func TestGetWorkloadTopologyFullChain(t *testing.T) {
 			Name:      "demo-web",
 			Namespace: "prod",
 			UID:       depUID,
+			OwnerReferences: []metav1.OwnerReference{
+				{
+					APIVersion: "serving.kserve.io/v1alpha1",
+					Kind:       "LLMInferenceService",
+					Name:       "qwen3-0-6b",
+					UID:        types.UID("llmisvc-uid-1"),
+				},
+			},
 		},
 		Spec: appsv1.DeploymentSpec{
 			Replicas: &replicas,
@@ -70,7 +78,12 @@ func TestGetWorkloadTopologyFullChain(t *testing.T) {
 			Labels:          map[string]string{"app": "demo-web"},
 			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "demo-web-abc12", UID: rsUID}},
 		},
-		Spec: corev1.PodSpec{NodeName: "worker-1"},
+		Spec: corev1.PodSpec{
+			NodeName:         "worker-1",
+			Volumes:          dep.Spec.Template.Spec.Volumes,
+			ImagePullSecrets: dep.Spec.Template.Spec.ImagePullSecrets,
+			Containers:       dep.Spec.Template.Spec.Containers,
+		},
 		Status: corev1.PodStatus{
 			Phase:  corev1.PodRunning,
 			PodIP:  "10.42.0.10",
@@ -128,12 +141,32 @@ func TestGetWorkloadTopologyFullChain(t *testing.T) {
 	for _, n := range topo.Nodes {
 		kinds[n.Kind] = true
 	}
-	for _, want := range []string{"Ingress", "Service", "Deployment", "ReplicaSet", "Pod", "ConfigMap", "Secret", "PVC", "Node"} {
+	for _, want := range []string{"LLMInferenceService", "Ingress", "Service", "Deployment", "ReplicaSet", "Pod", "ConfigMap", "Secret", "PVC", "Node"} {
 		if !kinds[want] {
 			t.Errorf("expected topology node kind %q, got kinds=%v", want, kinds)
 		}
 	}
 	if len(topo.Edges) < 7 {
 		t.Errorf("expected at least 7 edges, got %d", len(topo.Edges))
+	}
+
+	podTopo, err := GetPodTopology(context.Background(), client, "prod", "demo-web-abc12-xyz")
+	if err != nil {
+		t.Fatalf("GetPodTopology failed: %v", err)
+	}
+	if podTopo.RootID != "Pod/prod/demo-web-abc12-xyz" {
+		t.Fatalf("unexpected pod topology root_id: %s", podTopo.RootID)
+	}
+	podKinds := map[string]bool{}
+	for _, n := range podTopo.Nodes {
+		podKinds[n.Kind] = true
+	}
+	for _, want := range []string{"LLMInferenceService", "Ingress", "Service", "Deployment", "ReplicaSet", "Pod", "ConfigMap", "Secret", "PVC", "Node"} {
+		if !podKinds[want] {
+			t.Errorf("expected pod topology node kind %q, got kinds=%v", want, podKinds)
+		}
+	}
+	if len(podTopo.Edges) < 7 {
+		t.Errorf("expected at least 7 edges in pod topology, got %d", len(podTopo.Edges))
 	}
 }
