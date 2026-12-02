@@ -1,12 +1,15 @@
 package app
 
 import (
+	"log/slog"
 	"strings"
 
 	"aero-kube/internal/handler"
 	"aero-kube/internal/repository"
 	"aero-kube/internal/service"
+	"aero-kube/internal/worker"
 	"aero-kube/pkg/lock"
+	"aero-kube/pkg/queue"
 )
 
 type dependencies struct {
@@ -14,6 +17,8 @@ type dependencies struct {
 	rbacService    *service.RBACService
 	clusterHandler *handler.ClusterHandler
 	clusterService *service.ClusterService
+	taskHandler    *handler.TaskHandler
+	taskService    *service.TaskService
 }
 
 func (a *App) wire() dependencies {
@@ -29,6 +34,8 @@ func (a *App) wire() dependencies {
 			RequireEncryptionKey: strings.EqualFold(a.cfg.Server.Mode, "release"),
 			SyncInterval:         a.cfg.Cluster.SyncInterval,
 			RequestTimeout:       a.cfg.Cluster.RequestTimeout,
+			IdleClusterTTL:       a.cfg.Cluster.IdleClusterTTL,
+			MaxCachedClusters:    a.cfg.Cluster.MaxCachedClusters,
 		}
 	}
 	if a.bgPool != nil {
@@ -38,6 +45,7 @@ func (a *App) wire() dependencies {
 	}
 
 	rbacService := service.NewRBACService(repository.NewRBACRepository(a.pool), policy)
+	clusterOpts.Authorizer = rbacService
 	clusterService, err := service.NewClusterService(repository.NewClusterRepository(a.pool), clusterOpts)
 	if err != nil {
 		panic(err)
@@ -49,10 +57,34 @@ func (a *App) wire() dependencies {
 		}
 	}
 
+	var taskQueue queue.TaskQueue
+	if a.queueRuntime != nil {
+		taskQueue = a.queueRuntime.Tasks
+	}
+	taskService := service.NewTaskService(
+		repository.NewTaskRepository(a.pool),
+		taskQueue,
+		service.DefaultAsyncTaskQueue,
+		clusterService,
+	)
+	if taskQueue != nil && a.appCtx != nil && a.pool != nil {
+		if tw, wErr := worker.NewTaskWorker(taskQueue, taskService.QueueName(), taskService); wErr != nil {
+			slog.Warn("failed to initialize async task worker", "err", wErr)
+		} else {
+			if startErr := tw.Start(a.appCtx); startErr != nil {
+				slog.Warn("failed to start async task worker", "err", startErr)
+			} else {
+				a.registerCloser(tw.Close)
+			}
+		}
+	}
+
 	return dependencies{
 		rbacHandler:    handler.NewRBACHandler(rbacService),
 		rbacService:    rbacService,
 		clusterHandler: handler.NewClusterHandler(clusterService),
 		clusterService: clusterService,
+		taskHandler:    handler.NewTaskHandler(taskService),
+		taskService:    taskService,
 	}
 }

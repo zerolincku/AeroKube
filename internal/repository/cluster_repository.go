@@ -18,6 +18,8 @@ import (
 var (
 	// ErrClusterNotFound 表示集群不存在或已软删除。
 	ErrClusterNotFound = errors.New("cluster not found")
+	// ErrRoleNotFound 表示角色不存在。
+	ErrRoleNotFound = errors.New("role not found")
 	// ErrClusterConflict 表示集群编码、UID 重复或乐观锁版本冲突。
 	ErrClusterConflict = errors.New("cluster conflict")
 )
@@ -449,6 +451,10 @@ func (r *ClusterRepository) SoftDelete(ctx context.Context, id string, expectedV
 	}
 	if tag.RowsAffected() == 0 {
 		return r.resolveMissingOrVersionConflict(ctx, id)
+	}
+	// 软删除集群时同步清理残留的加密节点 SSH 凭证（不删 rbac_role_cluster_scopes 以保持受限角色的 fail-closed 语义）
+	if _, err := tx.Exec(ctx, "DELETE FROM cluster_node_ssh_profiles WHERE cluster_id = $1::uuid", id); err != nil {
+		return mapClusterErr(err)
 	}
 	if err := insertAuditTx(ctx, tx, "clusters.delete", id, auditDetails); err != nil {
 		return err

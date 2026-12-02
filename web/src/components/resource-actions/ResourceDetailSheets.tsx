@@ -87,7 +87,10 @@ function ResourceDetailBody({
 }) {
   const { t } = useTranslation();
   const identity = useStore((s) => s.identity);
-  const canWrite = can(identity, 'workloads.write');
+  const canWrite =
+    target.kind === 'secret'
+      ? can(identity, 'resources.secrets.write')
+      : can(identity, 'resources.write');
   const [service, setService] = useState<ServiceDetail | null>(null);
   const [configMap, setConfigMap] = useState<ConfigMapDetail | null>(null);
   const [secret, setSecret] = useState<SecretDetail | null>(null);

@@ -35,6 +35,7 @@ func DefaultClientBuilder(rawKubeconfig []byte, proxyURL string, insecureSkipTLS
 // ManagerOptions 配置多集群连接池与 Informer 缓存的生命周期参数。
 type ManagerOptions struct {
 	IdleTTL     time.Duration
+	MaxClusters int
 	SyncTimeout time.Duration
 	Resync      time.Duration
 }
@@ -60,8 +61,20 @@ func (h *ClusterHandle) ApplyMultiDocYAML(
 	defaultNamespace string,
 	dryRun bool,
 ) (ApplyYAMLResult, error) {
+	return h.ApplyMultiDocYAMLWithValidator(ctx, restCfg, rawYAML, defaultNamespace, dryRun, nil)
+}
+
+// ApplyMultiDocYAMLWithValidator 复用缓存的 Discovery RESTMapper 与 Dynamic Client 执行带权限/范围预检的多文档 YAML Apply。
+func (h *ClusterHandle) ApplyMultiDocYAMLWithValidator(
+	ctx context.Context,
+	restCfg *rest.Config,
+	rawYAML string,
+	defaultNamespace string,
+	dryRun bool,
+	validator ApplyObjectValidator,
+) (ApplyYAMLResult, error) {
 	h.touch()
-	return h.applyCache.Apply(ctx, restCfg, rawYAML, defaultNamespace, dryRun)
+	return h.applyCache.ApplyWithValidator(ctx, restCfg, rawYAML, defaultNamespace, dryRun, validator)
 }
 
 // DynamicClient 返回该集群缓存的 Kubernetes Dynamic Client，用于 CRD 与任意 CR 实例的通用访问。
@@ -109,6 +122,7 @@ type Manager struct {
 	mu                sync.RWMutex
 	timeout           time.Duration
 	idleTTL           time.Duration
+	maxClusters       int
 	syncTimeout       time.Duration
 	resync            time.Duration
 	builder           ClientBuilder
@@ -143,6 +157,7 @@ func NewManagerWithOptions(timeout time.Duration, builder ClientBuilder, opts Ma
 	m := &Manager{
 		timeout:           timeout,
 		idleTTL:           opts.IdleTTL,
+		maxClusters:       opts.MaxClusters,
 		syncTimeout:       syncTimeout,
 		resync:            opts.Resync,
 		builder:           builder,
@@ -199,7 +214,7 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 	}
 	next.touch()
 
-	var toClose *ClusterHandle
+	var toClose []*ClusterHandle
 	m.mu.Lock()
 	if cur, exists := m.entries[clusterID]; exists &&
 		cur.version == version &&
@@ -208,16 +223,36 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 		cur.client != nil {
 		// 并发构建去重：沿用已生效的句柄，回收本次冗余实例
 		cur.touch()
-		toClose = next
+		toClose = append(toClose, next)
 		next = cur
 	} else {
-		toClose = cur
+		if cur != nil {
+			toClose = append(toClose, cur)
+		}
 		m.entries[clusterID] = next
+		// LRU 容量上限治理：当缓存集群数超过 maxClusters 时淘汰最久未访问的集群句柄
+		if m.maxClusters > 0 && len(m.entries) > m.maxClusters {
+			var oldestID string
+			var oldest *ClusterHandle
+			for id, h := range m.entries {
+				if id == clusterID {
+					continue
+				}
+				if oldest == nil || h.lastAccess().Before(oldest.lastAccess()) {
+					oldestID = id
+					oldest = h
+				}
+			}
+			if oldest != nil {
+				delete(m.entries, oldestID)
+				toClose = append(toClose, oldest)
+			}
+		}
 	}
 	m.mu.Unlock()
 
-	if toClose != nil {
-		toClose.Close()
+	for _, h := range toClose {
+		h.Close()
 	}
 	return next, nil
 }
@@ -242,7 +277,7 @@ func (m *Manager) GetClientNoTouch(clusterID string, version int64, rawKubeconfi
 		entry.proxyURL == proxyURL &&
 		entry.insecureSkipTLSVerify == insecureSkipTLSVerify &&
 		entry.client != nil {
-		return entry.Client(), entry.APIServerURL(), nil
+		return entry.client, entry.APIServerURL(), nil
 	}
 	return m.BuildTransient(rawKubeconfig, proxyURL, insecureSkipTLSVerify)
 }

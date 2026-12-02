@@ -9,6 +9,10 @@ import (
 	"aero-kube/internal/model"
 	"aero-kube/internal/response"
 	"aero-kube/pkg/kubeclient"
+
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
 // DrainNode 执行节点安全排空（先 Cordon，再通过 Eviction API 逐一驱逐 Pod）并写入审计日志。
@@ -114,38 +118,58 @@ func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, node
 	}, nil
 }
 
+// requiredApplyPermission 根据资源的真实 GVK 与作用域（集群级/命名空间级）返回所需的细粒度 RBAC 权限码。
+func requiredApplyPermission(gvk schema.GroupVersionKind, isClusterScoped bool) string {
+	group := strings.ToLower(strings.TrimSpace(gvk.Group))
+	kind := strings.ToLower(strings.TrimSpace(gvk.Kind))
+
+	if group == "" {
+		switch kind {
+		case "secret":
+			return "resources.secrets.write"
+		case "namespace":
+			return "namespaces.write"
+		case "node", "persistentvolume":
+			return "clusters.write"
+		case "pod", "replicationcontroller":
+			return "workloads.write"
+		case "service", "configmap", "persistentvolumeclaim":
+			return "resources.write"
+		}
+	}
+
+	if isClusterScoped {
+		switch {
+		case group == "storage.k8s.io" && kind == "storageclass":
+			return "resources.write"
+		default:
+			// 包含 ClusterRole/ClusterRoleBinding/MutatingWebhookConfiguration/ValidatingWebhookConfiguration/
+			// CertificateSigningRequest/APIService/CustomResourceDefinition 及各类集群级 CRD
+			return "clusters.write"
+		}
+	}
+
+	switch group {
+	case "apps", "batch", "autoscaling":
+		return "workloads.write"
+	case "policy":
+		if kind == "poddisruptionbudget" {
+			return "workloads.write"
+		}
+		return "resources.write"
+	case "networking.k8s.io", "storage.k8s.io":
+		return "resources.write"
+	default:
+		return "resources.write"
+	}
+}
+
 // ApplyClusterYAML 通过 Server-Side Apply 执行多文档 YAML 创建/更新或 Dry-Run 预检（复用集群级 Discovery 缓存）。
+// 所有文档均在解析真实 RESTMapping 后、提交任何写入前完成数据范围与细粒度 RBAC 权限全量预检。
 func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error) {
 	scope, err := s.requireClusterRead(ctx, clusterID)
 	if err != nil {
 		return model.ApplyYAMLResult{}, err
-	}
-	if !scope.Unrestricted {
-		objs, parseErr := kubeclient.ParseMultiDocYAML(input.YAML)
-		if parseErr != nil {
-			return model.ApplyYAMLResult{}, mapResourceErr(parseErr)
-		}
-		defNS := strings.TrimSpace(input.DefaultNamespace)
-		if defNS == "" || defNS == kubeclient.AllNamespaces {
-			defNS = "default"
-		}
-		for _, obj := range objs {
-			targetNS := strings.TrimSpace(obj.GetNamespace())
-			if targetNS == "" {
-				targetNS = defNS
-			}
-			// 集群级资源（Namespace/ClusterRole/StorageClass/CRD 等）要求全集群写权限；命名空间资源要求目标 NS 写权限
-			switch obj.GetKind() {
-			case "Namespace", "Node", "StorageClass", "PersistentVolume", "ClusterRole", "ClusterRoleBinding", "CustomResourceDefinition":
-				if !scope.CanWriteCluster(clusterID) {
-					return model.ApplyYAMLResult{}, response.Forbidden("无权应用集群级资源 " + obj.GetKind())
-				}
-			default:
-				if !scope.CanWriteNamespace(clusterID, targetNS) {
-					return model.ApplyYAMLResult{}, response.Forbidden(fmt.Sprintf("无权向命名空间 %q 应用资源 %s", targetNS, obj.GetKind()))
-				}
-			}
-		}
 	}
 	cluster, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
@@ -160,7 +184,34 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 		return model.ApplyYAMLResult{}, mapKubeconfigErr(err)
 	}
 
-	res, err := handle.ApplyMultiDocYAML(ctx, restCfg, input.YAML, input.DefaultNamespace, input.DryRun)
+	actor, hasActor := model.UserFromContext(ctx)
+	checkRBAC := s.authorizer != nil && hasActor && strings.TrimSpace(actor.UserID) != ""
+	checkedPerms := make(map[string]bool)
+
+	validator := func(gvk schema.GroupVersionKind, mapping *apimeta.RESTMapping, ns string, _ *unstructured.Unstructured) error {
+		isClusterScoped := mapping.Scope.Name() != apimeta.RESTScopeNameNamespace
+		if !scope.Unrestricted {
+			if isClusterScoped {
+				if !scope.CanWriteCluster(clusterID) {
+					return response.Forbidden("无权应用集群级资源 " + gvk.Kind)
+				}
+			} else if !scope.CanWriteNamespace(clusterID, ns) {
+				return response.Forbidden(fmt.Sprintf("无权向命名空间 %q 应用资源 %s", ns, gvk.Kind))
+			}
+		}
+		if checkRBAC {
+			perm := requiredApplyPermission(gvk, isClusterScoped)
+			if !checkedPerms[perm] {
+				if authErr := s.authorizer.Authorize(ctx, perm); authErr != nil {
+					return response.Forbidden(fmt.Sprintf("应用资源 %s 缺少所需权限 %s", gvk.Kind, perm))
+				}
+				checkedPerms[perm] = true
+			}
+		}
+		return nil
+	}
+
+	res, err := handle.ApplyMultiDocYAMLWithValidator(ctx, restCfg, input.YAML, input.DefaultNamespace, input.DryRun, validator)
 	if err != nil {
 		return model.ApplyYAMLResult{}, mapResourceErr(err)
 	}

@@ -30,6 +30,7 @@ components:
   sshclient: { in: pkg/sshclient }
   sqlcgen: { in: internal/sqlcgen }
   webui: { in: internal/webui }
+  worker: { in: internal/worker }
   server: { in: cmd/server }
 
 deps:
@@ -98,6 +99,10 @@ deps:
   webui:
     mayDependOn:
       - response
+  worker:
+    mayDependOn:
+      - model
+      - queue
   server:
     anyProjectDeps: true
     anyVendorDeps: true

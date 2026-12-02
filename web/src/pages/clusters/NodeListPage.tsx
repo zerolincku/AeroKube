@@ -80,6 +80,7 @@ export default function NodeListPage() {
   const navigate = useNavigate();
   const identity = useStore((s) => s.identity);
   const canWrite = can(identity, 'clusters.write');
+  const canSSH = can(identity, 'nodes.ssh');
   const canReadWorkloads = can(identity, 'workloads.read');
 
   const { clusters, clustersLoaded, selectedClusterId, setClusterId } =
@@ -410,12 +411,14 @@ export default function NodeListPage() {
                                       ? t('nodes.actions.uncordon')
                                       : t('nodes.actions.cordon')}
                                   </ActionMenuItem>
-                                  <ActionMenuItem
-                                    icon={<SquareTerminal className="h-4 w-4" />}
-                                    onClick={() => setSshTarget(node)}
-                                  >
-                                    {t('nodes.actions.ssh')}
-                                  </ActionMenuItem>
+                                  {canSSH && (
+                                    <ActionMenuItem
+                                      icon={<SquareTerminal className="h-4 w-4" />}
+                                      onClick={() => setSshTarget(node)}
+                                    >
+                                      {t('nodes.actions.ssh')}
+                                    </ActionMenuItem>
+                                  )}
                                   <ActionMenuItem
                                     icon={<Tags className="h-4 w-4" />}
                                     onClick={() => openMetaEditor(node)}

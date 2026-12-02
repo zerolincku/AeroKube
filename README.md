@@ -32,7 +32,7 @@ export APP_BOOTSTRAP_PASSWORD
 go run ./cmd/server bootstrap-admin -c config.yaml -username admin
 unset APP_BOOTSTRAP_PASSWORD
 
-# 3. Run control-plane server (:8080)
+# 3. Run control-plane server (:8090 by default via config.yaml.example)
 make run
 
 # 4. Run web console in another terminal
@@ -82,7 +82,12 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
   - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`
   - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / GET .../topology / DELETE .../:podName` · `GET .../metrics/pods`
   - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../:podName/files` · `POST .../files/upload` · `GET .../files/download` · `GET .../events`
-- **Network, Config, Storage & CRDs** (`resources.read` / `resources.secrets.read` / `workloads.write`)
+- **Network, Config, Storage & CRDs** (`resources.read` / `resources.write` / `resources.secrets.read` / `resources.secrets.write`)
   - `services` / `ingresses` / `pvcs` / `storageclasses`: list, detail, apply YAML, delete
   - `configmaps` / `secrets`: list, detail, `PUT .../data`, apply YAML, delete; Secrets support masked read & audited `POST .../reveal`
   - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / GET .../topology / PUT .../yaml / DELETE .../:objectName`
+- **Privileged Terminal & File Transfer Guards** (`nodes.ssh` / `pods.exec`)
+  - Node WebSSH (with HostKey TOFU fingerprint verification) and host file transfer require `nodes.ssh`; Pod Web Terminal and container file transfer require `pods.exec`
+- **Async Task Center** (`clusters.read` / `clusters.write` / `workloads.write`, see [http/tasks.http](./http/tasks.http))
+  - `GET /api/v1/tasks` · `GET /api/v1/tasks/:taskId`: paginated async task list & execution detail
+  - `POST /api/v1/tasks/node-drain` · `POST /api/v1/tasks/apply-yaml` · `POST /api/v1/tasks/cluster-sync`: enqueue long-running ops via PGMQ/RabbitMQ (`202 Accepted` with `task_id`)

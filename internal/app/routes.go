@@ -7,6 +7,7 @@ import (
 	"aero-kube/internal/metrics"
 	"aero-kube/internal/middleware"
 	"aero-kube/internal/response"
+	"aero-kube/pkg/cache"
 
 	"github.com/gin-gonic/gin"
 )
@@ -47,7 +48,11 @@ func (a *App) registerRoutes(r *gin.Engine) {
 				}
 			})
 		}
-		wsTickets := middleware.NewWSTicketStore(30 * time.Second)
+		var wsTicketCache cache.Cache
+		if a.cacheRuntime != nil {
+			wsTicketCache = a.cacheRuntime.Store
+		}
+		wsTickets := middleware.NewWSTicketStoreWithCache(30*time.Second, wsTicketCache)
 		auth := middleware.RBACAuthWithWSTickets(deps.rbacService, wsTickets)
 		perm := func(permission string) gin.HandlerFunc {
 			return middleware.RBACPermission(deps.rbacService, permission)
@@ -55,5 +60,6 @@ func (a *App) registerRoutes(r *gin.Engine) {
 		api.POST("/auth/ws-ticket", auth, middleware.IssueWSTicketHandler(wsTickets))
 		deps.rbacHandler.Register(api, auth)
 		deps.clusterHandler.Register(api, auth, perm)
+		deps.taskHandler.Register(api, auth, perm)
 	}
 }

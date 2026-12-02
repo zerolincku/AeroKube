@@ -27,12 +27,12 @@ type UserDataScope struct {
 	nsWrite        map[string]map[string]bool
 }
 
-// BuildUserDataScope 根据用户是否为 superadmin 及其绑定角色的 scope 规则构造数据权限视图。
+// BuildUserDataScope 根据用户是否拥有不受限角色及其绑定角色的 scope 规则构造数据权限视图。
 // 规则：
-//   - superadmin 或未绑定任何 scope 规则的角色：Unrestricted = true（向下兼容现有角色）
-//   - 只要用户有效角色中配置了至少一条 scope 规则：严格启用白名单模式，write 自动蕴含 read。
-func BuildUserDataScope(isSuperAdmin bool, rules []model.RoleClusterScope) UserDataScope {
-	if isSuperAdmin || len(rules) == 0 {
+//   - unrestricted == true（superadmin 或用户任一已启用角色未配置任何 scope 规则）：Unrestricted = true
+//   - unrestricted == false：严格启用白名单模式（fail-closed）；即使 rules 为空（例如所绑定集群均已软删除或无启用角色）也拒绝所有访问，write 自动蕴含 read。
+func BuildUserDataScope(unrestricted bool, rules []model.RoleClusterScope) UserDataScope {
+	if unrestricted {
 		return UserDataScope{Unrestricted: true}
 	}
 	scope := UserDataScope{
@@ -125,6 +125,14 @@ func (s UserDataScope) CanWriteNamespace(clusterID, namespace string) bool {
 		return false
 	}
 	return s.nsWrite[clusterID][ns]
+}
+
+// CanReadAllNamespaces 判断用户是否拥有指定集群下全命名空间（namespace="*"）的读取权限。
+func (s UserDataScope) CanReadAllNamespaces(clusterID string) bool {
+	if s.Unrestricted {
+		return true
+	}
+	return s.clusterAllNS[clusterID]
 }
 
 // AllowedReadNamespaces 返回用户在指定集群允许读取的命名空间集合；all=true 表示全部命名空间。
@@ -240,6 +248,34 @@ func (s *ClusterService) ReplaceRoleClusterScopes(ctx context.Context, roleID st
 			AccessLevel: level,
 		})
 	}
+	// 防提权校验：受限数据范围管理员不得清空角色规则（否则会提权为全集群不受限），且不能分配超出自身数据范围的规则
+	actorScope, err := s.resolveDataScope(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if !actorScope.Unrestricted {
+		if len(clean) == 0 {
+			return nil, response.Forbidden("受限数据范围管理员禁止清空角色数据范围（避免提权为全集群不受限）")
+		}
+		for _, rule := range clean {
+			if rule.Namespace == model.ScopeAllNamespaces {
+				if rule.AccessLevel == "write" && !actorScope.CanWriteCluster(rule.ClusterID) {
+					return nil, response.Forbidden("无权为角色分配超出自身范围的全集群读写权限")
+				}
+				if rule.AccessLevel == "read" && !actorScope.CanReadAllNamespaces(rule.ClusterID) {
+					return nil, response.Forbidden("无权为角色分配超出自身范围的全命名空间只读权限")
+				}
+				continue
+			}
+			if rule.AccessLevel == "write" && !actorScope.CanWriteNamespace(rule.ClusterID, rule.Namespace) {
+				return nil, response.Forbidden(fmt.Sprintf("无权为角色分配超出自身范围的命名空间 %q 写权限", rule.Namespace))
+			}
+			if rule.AccessLevel == "read" && !actorScope.CanReadNamespace(rule.ClusterID, rule.Namespace) {
+				return nil, response.Forbidden(fmt.Sprintf("无权为角色分配超出自身范围的命名空间 %q 读权限", rule.Namespace))
+			}
+		}
+	}
+
 	audit := map[string]any{
 		"role_id": roleID,
 		"count":   len(clean),
@@ -249,6 +285,9 @@ func (s *ClusterService) ReplaceRoleClusterScopes(ctx context.Context, roleID st
 	if err != nil {
 		if strings.Contains(err.Error(), "superadmin") {
 			return nil, response.BadRequest(err.Error(), nil)
+		}
+		if strings.Contains(err.Error(), "内置角色") {
+			return nil, response.Forbidden(err.Error())
 		}
 		return nil, mapStoreErr(err)
 	}

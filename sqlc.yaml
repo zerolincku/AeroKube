@@ -10,7 +10,11 @@ sql:
       - "db/migrations/000009_harden_rbac_lifecycle.up.sql"
       - "db/migrations/000011_create_clusters.up.sql"
       - "db/migrations/000012_enhance_clusters_tls_and_code.up.sql"
+      - "db/migrations/000014_create_node_ssh_profiles.up.sql"
       - "db/migrations/000015_create_role_cluster_scopes.up.sql"
+      - "db/migrations/000016_add_granular_k8s_permissions.up.sql"
+      - "db/migrations/000017_add_node_ssh_host_key_fingerprint.up.sql"
+      - "db/migrations/000018_create_async_tasks.up.sql"
     queries: "db/queries"
     gen:
       go:

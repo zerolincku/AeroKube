@@ -31,7 +31,7 @@ func RBACAuthWithWSTickets(authorizer RBACAuthorizer, tickets *WSTicketStore) gi
 
 		if isWS && tickets != nil {
 			if ticket := strings.TrimSpace(ctx.Query("ticket")); ticket != "" {
-				user, ok := tickets.Consume(ticket)
+				user, ok := tickets.ConsumeCtx(ctx.Request.Context(), ticket)
 				if !ok {
 					response.Error(ctx, response.New(http.StatusUnauthorized, "UNAUTHORIZED", "WebSocket 握手票据无效或已过期", nil))
 					ctx.Abort()

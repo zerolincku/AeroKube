@@ -310,13 +310,14 @@ func (s *ClusterService) GetNodeSSHProfile(ctx context.Context, clusterID, nodeN
 		return model.NodeSSHProfile{}, response.Internal("读取节点 SSH 配置失败", err)
 	}
 	return model.NodeSSHProfile{
-		Saved:         true,
-		Host:          rec.Host,
-		Port:          rec.Port,
-		Username:      rec.Username,
-		AuthType:      rec.AuthType,
-		HasSecret:     rec.SecretEncrypted != "",
-		HasPassphrase: rec.PassphraseEncrypted != "",
+		Saved:              true,
+		Host:               rec.Host,
+		Port:               rec.Port,
+		Username:           rec.Username,
+		AuthType:           rec.AuthType,
+		HasSecret:          rec.SecretEncrypted != "",
+		HasPassphrase:      rec.PassphraseEncrypted != "",
+		HostKeyFingerprint: rec.HostKeyFingerprint,
 	}, nil
 }
 
@@ -440,7 +441,11 @@ func (s *ClusterService) SSHNode(
 		}
 	}
 
-	// 若勾选了「记住连接信息」，将 IP、端口、用户名及 AES-GCM 密文凭证持久化到数据库
+	// 预加密待持久化的 SSH 凭证，仅在 SSH 握手与认证彻底成功后再落库（避免认证失败或恶意输入覆盖已保存的共享配置）
+	var (
+		pendingProfile    model.NodeSSHProfileRecord
+		hasPendingProfile bool
+	)
 	if input.Remember && hasProfileStore {
 		var secretEnc, passEnc string
 		if authType == "key" && strings.TrimSpace(privateKey) != "" {
@@ -467,7 +472,7 @@ func (s *ClusterService) SSHNode(
 			passEnc = existingRec.PassphraseEncrypted
 		}
 
-		_ = profileStore.UpsertNodeSSHProfile(ctx, model.NodeSSHProfileRecord{
+		pendingProfile = model.NodeSSHProfileRecord{
 			ClusterID:           clusterID,
 			NodeName:            nodeName,
 			Host:                hostIP,
@@ -476,7 +481,11 @@ func (s *ClusterService) SSHNode(
 			AuthType:            authType,
 			SecretEncrypted:     secretEnc,
 			PassphraseEncrypted: passEnc,
-		})
+		}
+		if hasExisting && existingRec.Host == hostIP && existingRec.Port == port {
+			pendingProfile.HostKeyFingerprint = existingRec.HostKeyFingerprint
+		}
+		hasPendingProfile = true
 	}
 
 	// 审计日志仅记录连接元数据，严禁记录密码或私钥
@@ -516,14 +525,47 @@ func (s *ClusterService) SSHNode(
 		}()
 	}
 
+	// 若存在已保存配置且目标地址与端口一致，启用 TOFU 指纹强校验；首次连接时暂存指纹并在认证成功后一并持久化
+	expectedFingerprint := ""
+	if hasExisting && existingRec.Host == hostIP && existingRec.Port == port {
+		expectedFingerprint = existingRec.HostKeyFingerprint
+	}
+	var observedFingerprint string
+	onHostKey := func(fp string) {
+		if fp != "" {
+			observedFingerprint = fp
+		}
+	}
+	var onConnected func()
+	if hasProfileStore && (hasPendingProfile || (hasExisting && expectedFingerprint == "")) {
+		onConnected = func() {
+			if hasPendingProfile {
+				rec := pendingProfile
+				if rec.HostKeyFingerprint == "" && observedFingerprint != "" {
+					rec.HostKeyFingerprint = observedFingerprint
+				}
+				_ = profileStore.UpsertNodeSSHProfile(ctx, rec)
+				return
+			}
+			if hasExisting && expectedFingerprint == "" && observedFingerprint != "" {
+				rec := existingRec
+				rec.HostKeyFingerprint = observedFingerprint
+				_ = profileStore.UpsertNodeSSHProfile(ctx, rec)
+			}
+		}
+	}
+
 	return sshclient.StartShell(ctx, sshclient.Config{
-		Host:       hostIP,
-		Port:       port,
-		Username:   username,
-		Password:   password,
-		PrivateKey: privateKey,
-		Passphrase: passphrase,
-		Cols:       input.Cols,
-		Rows:       input.Rows,
+		Host:                       hostIP,
+		Port:                       port,
+		Username:                   username,
+		Password:                   password,
+		PrivateKey:                 privateKey,
+		Passphrase:                 passphrase,
+		ExpectedHostKeyFingerprint: expectedFingerprint,
+		OnHostKey:                  onHostKey,
+		OnConnected:                onConnected,
+		Cols:                       input.Cols,
+		Rows:                       input.Rows,
 	}, stdin, stdout, stderr, sshResize)
 }

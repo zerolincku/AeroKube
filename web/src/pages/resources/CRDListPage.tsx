@@ -203,7 +203,7 @@ function CustomObjectDetailSheet({
 export default function CRDListPage() {
   const { t } = useTranslation();
   const identity = useStore((s) => s.identity);
-  const canWrite = can(identity, 'workloads.write');
+  const canWrite = can(identity, 'resources.write');
 
   const {
     clusters,

@@ -89,7 +89,7 @@ func (w *wsOutputWriter) Write(p []byte) (int, error) {
 
 func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm PermissionGuard) {
 	// 节点 SSH 记忆配置查询与清除（仅返回非敏感元信息，绝不回显密码或私钥）
-	clusters.GET("/:clusterId/nodes/:nodeName/ssh/profile", perm("clusters.write"), func(ctx *gin.Context) {
+	clusters.GET("/:clusterId/nodes/:nodeName/ssh/profile", perm("nodes.ssh"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -103,7 +103,7 @@ func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/nodes/:nodeName/ssh/profile", perm("clusters.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/nodes/:nodeName/ssh/profile", perm("nodes.ssh"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -121,7 +121,7 @@ func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm
 	})
 
 	// 节点直连 WebSSH 终端（支持自定义主机 IP 与加密凭证记忆，凭证通过首帧传递不走 URL）
-	clusters.GET("/:clusterId/nodes/:nodeName/ssh", perm("clusters.write"), func(ctx *gin.Context) {
+	clusters.GET("/:clusterId/nodes/:nodeName/ssh", perm("nodes.ssh"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -345,7 +345,7 @@ func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm
 		}
 	})
 
-	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/exec", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/exec", perm("pods.exec"), func(ctx *gin.Context) {
 		clusterID, ns, podName, ok := parseClusterNsResource(ctx, "podName")
 		if !ok {
 			return

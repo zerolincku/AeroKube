@@ -22,15 +22,38 @@ type TerminalSize struct {
 
 // Config 定义直连宿主机 SSH 会话参数。
 type Config struct {
-	Host       string
-	Port       int
-	Username   string
-	Password   string
-	PrivateKey string
-	Passphrase string
-	Cols       uint16
-	Rows       uint16
-	Timeout    time.Duration
+	Host                       string
+	Port                       int
+	Username                   string
+	Password                   string
+	PrivateKey                 string
+	Passphrase                 string
+	ExpectedHostKeyFingerprint string
+	OnHostKey                  func(fingerprint string)
+	OnConnected                func()
+	Cols                       uint16
+	Rows                       uint16
+	Timeout                    time.Duration
+}
+
+// BuildHostKeyCallback 构造支持 TOFU（Trust On First Use）的 SSH 主机密钥校验回调。
+// 当 expectedFingerprint 非空时严格比对 SHA256 指纹，防止中间人攻击；
+// 首次连接（expectedFingerprint 为空）接受并通过 onHostKey 回调上报指纹供持久化。
+func BuildHostKeyCallback(expectedFingerprint string, onHostKey func(fingerprint string)) ssh.HostKeyCallback {
+	expected := strings.TrimSpace(expectedFingerprint)
+	return func(hostname string, _ net.Addr, key ssh.PublicKey) error {
+		fp := ssh.FingerprintSHA256(key)
+		if expected != "" && fp != expected {
+			return fmt.Errorf(
+				"SSH 主机 %s 公钥指纹校验失败（期望 %s，实际 %s）；若节点已重装请清除已保存 SSH 配置后重试",
+				hostname, expected, fp,
+			)
+		}
+		if onHostKey != nil {
+			onHostKey(fp)
+		}
+		return nil
+	}
 }
 
 // validateResolvedIP 校验最终连接 IP，阻止回环、云元数据(169.254.0.0/16)及组播等危险网段，防止 DNS Rebinding SSRF。
@@ -138,7 +161,7 @@ func dialClient(ctx context.Context, cfg Config) (*ssh.Client, error) {
 	sshCfg := &ssh.ClientConfig{
 		User:            strings.TrimSpace(cfg.Username),
 		Auth:            authMethods,
-		HostKeyCallback: ssh.InsecureIgnoreHostKey(), // 内网 K8s 节点动态重建频繁，交互终端采用免 known_hosts 模式
+		HostKeyCallback: BuildHostKeyCallback(cfg.ExpectedHostKeyFingerprint, cfg.OnHostKey),
 		Timeout:         timeout,
 	}
 
@@ -180,6 +203,9 @@ func StartShell(
 		return err
 	}
 	defer func() { _ = client.Close() }()
+	if cfg.OnConnected != nil {
+		cfg.OnConnected()
+	}
 
 	session, err := client.NewSession()
 	if err != nil {

@@ -182,7 +182,11 @@ func ApplySecretYAML(ctx context.Context, client kubernetes.Interface, namespace
 	obj.ManagedFields = nil
 
 	cur, getErr := client.CoreV1().Secrets(namespace).Get(ctx, name, metav1.GetOptions{})
-	if getErr == nil && cur != nil {
+	if getErr != nil {
+		// 严禁在 Get 失败时继续 Update，否则脱敏占位符 "***REDACTED***" 会直接覆盖生产 Secret 明文
+		return SecretDetail{}, getErr
+	}
+	if cur != nil {
 		if obj.ResourceVersion == "" {
 			obj.ResourceVersion = cur.ResourceVersion
 		}
@@ -195,6 +199,19 @@ func ApplySecretYAML(ctx context.Context, client kubernetes.Interface, namespace
 						}
 						obj.Data[k] = append([]byte(nil), orig...)
 						delete(obj.StringData, k)
+					} else {
+						return SecretDetail{}, fmt.Errorf("%w: secret key %q contains redacted placeholder without existing value", ErrInvalidYAMLPayload, k)
+					}
+				}
+			}
+		}
+		if len(obj.Data) > 0 {
+			for k, v := range obj.Data {
+				if string(v) == secretRedactedValue {
+					if orig, ok := cur.Data[k]; ok {
+						obj.Data[k] = append([]byte(nil), orig...)
+					} else {
+						return SecretDetail{}, fmt.Errorf("%w: secret key %q contains redacted placeholder without existing value", ErrInvalidYAMLPayload, k)
 					}
 				}
 			}

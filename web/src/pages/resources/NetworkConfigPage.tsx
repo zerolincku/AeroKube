@@ -54,7 +54,10 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
   const { t } = useTranslation();
   const identity = useStore((state) => state.identity);
   const canRevealSecret = can(identity, 'resources.secrets.read');
-  const canWrite = can(identity, 'workloads.write');
+  const canWrite =
+    resourceType === 'secrets'
+      ? can(identity, 'resources.secrets.write')
+      : can(identity, 'resources.write');
 
   const {
     clusters,

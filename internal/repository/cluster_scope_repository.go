@@ -61,16 +61,23 @@ func (r *ClusterRepository) ReplaceRoleClusterScopes(
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// 校验角色存在且禁止给 superadmin 绑定受限数据范围
-	var roleCode string
-	if err := tx.QueryRow(ctx, `SELECT code FROM rbac_roles WHERE id = $1::uuid`, roleID).Scan(&roleCode); err != nil {
+	// 校验角色存在、禁止给 superadmin 绑定受限数据范围，且非超管禁止修改内置角色的数据范围
+	var (
+		roleCode  string
+		isBuiltin bool
+	)
+	if err := tx.QueryRow(ctx, `SELECT code, is_builtin FROM rbac_roles WHERE id = $1::uuid`, roleID).Scan(&roleCode, &isBuiltin); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrClusterNotFound
+			return nil, ErrRoleNotFound
 		}
 		return nil, err
 	}
 	if roleCode == "superadmin" && len(rules) > 0 {
 		return nil, errors.New("superadmin 角色默认拥有全集群读写权限，不支持配置受限数据范围")
+	}
+	actorID, hasActor := model.UserFromContext(ctx)
+	if isBuiltin && hasActor && strings.TrimSpace(actorID.UserID) != "" && actorID.Role != "superadmin" {
+		return nil, errors.New("内置角色的数据权限仅允许超级管理员修改")
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM rbac_role_cluster_scopes WHERE role_id = $1::uuid`, roleID); err != nil {
@@ -92,7 +99,6 @@ func (r *ClusterRepository) ReplaceRoleClusterScopes(
 		}
 	}
 
-	actorID, _ := model.UserFromContext(ctx)
 	detailsBytes, _ := json.Marshal(auditDetails)
 	_, err = tx.Exec(ctx, `
 		INSERT INTO rbac_audit_logs (actor_id, action, target_id, request_id, details)
@@ -108,24 +114,33 @@ func (r *ClusterRepository) ReplaceRoleClusterScopes(
 	return r.ListRoleClusterScopes(ctx, roleID)
 }
 
-// ListUserClusterScopes 查询指定用户通过已启用角色获得的数据权限集合，以及是否为 superadmin。
+// ListUserClusterScopes 查询指定用户通过已启用角色获得的数据权限集合，以及是否拥有不受限数据范围。
+// 语义：
+//   - 若用户任一已启用角色为 superadmin，或该角色未配置任何 rbac_role_cluster_scopes 规则（含已软删集群的规则），则 unrestricted = true（多角色取并集）。
+//   - 若用户所有已启用角色均配置了 scope 规则（即使所绑定的集群已被软删除），则 unrestricted = false，并仅返回未软删集群的有效规则（全部软删时返回空切片 -> fail-closed 拒绝访问）。
 func (r *ClusterRepository) ListUserClusterScopes(ctx context.Context, userID string) (bool, []model.RoleClusterScope, error) {
 	if r == nil || r.pool == nil {
-		return true, nil, nil
+		return false, nil, errors.New("cluster repository database pool is nil")
 	}
-	var isSuperAdmin bool
+	var isUnrestricted bool
 	err := r.pool.QueryRow(ctx, `
 		SELECT EXISTS(
 			SELECT 1
 			FROM rbac_user_roles ur
 			JOIN rbac_roles ro ON ro.id = ur.role_id AND ro.enabled = true
-			WHERE ur.user_id = $1::uuid AND ro.code = 'superadmin'
+			WHERE ur.user_id = $1::uuid
+			  AND (
+				  ro.code = 'superadmin'
+				  OR NOT EXISTS (
+					  SELECT 1 FROM rbac_role_cluster_scopes s WHERE s.role_id = ro.id
+				  )
+			  )
 		)
-	`, userID).Scan(&isSuperAdmin)
+	`, userID).Scan(&isUnrestricted)
 	if err != nil {
 		return false, nil, err
 	}
-	if isSuperAdmin {
+	if isUnrestricted {
 		return true, nil, nil
 	}
 

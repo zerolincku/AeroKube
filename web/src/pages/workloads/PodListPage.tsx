@@ -79,6 +79,7 @@ export default function PodListPage() {
   const { t } = useTranslation();
   const identity = useStore((s) => s.identity);
   const canWrite = can(identity, 'workloads.write');
+  const canExec = can(identity, 'pods.exec');
   const [searchParams, setSearchParams] = useSearchParams();
   const labelSelector = searchParams.get('label_selector') ?? '';
   const nodeFilter = searchParams.get('node') ?? '';
@@ -555,7 +556,7 @@ export default function PodListPage() {
                                 >
                                   {t('pods.actions.logs')}
                                 </ActionMenuItem>
-                                {canWrite && (
+                                {canExec && (
                                   <ActionMenuItem
                                     icon={<SquareTerminal className="h-4 w-4" />}
                                     onClick={() => setTerminalPod(pod)}

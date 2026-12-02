@@ -39,7 +39,7 @@ func (w *lazyDownloadWriter) Write(p []byte) (int, error) {
 
 func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, perm PermissionGuard) {
 	// Node WebSSH 文件列表 / 上传 / 下载
-	clusters.GET("/:clusterId/nodes/:nodeName/ssh/files", perm("clusters.write"), func(ctx *gin.Context) {
+	clusters.GET("/:clusterId/nodes/:nodeName/ssh/files", perm("nodes.ssh"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -54,7 +54,7 @@ func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, p
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.POST("/:clusterId/nodes/:nodeName/ssh/files/upload", perm("clusters.write"), func(ctx *gin.Context) {
+	clusters.POST("/:clusterId/nodes/:nodeName/ssh/files/upload", perm("nodes.ssh"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -89,7 +89,7 @@ func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, p
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.GET("/:clusterId/nodes/:nodeName/ssh/files/download", perm("clusters.write"), func(ctx *gin.Context) {
+	clusters.GET("/:clusterId/nodes/:nodeName/ssh/files/download", perm("nodes.ssh"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -118,7 +118,7 @@ func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, p
 	})
 
 	// Pod 容器终端文件列表 / 上传 / 下载
-	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/files", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/files", perm("pods.exec"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -135,7 +135,7 @@ func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, p
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.POST("/:clusterId/namespaces/:name/pods/:podName/files/upload", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.POST("/:clusterId/namespaces/:name/pods/:podName/files/upload", perm("pods.exec"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -172,7 +172,7 @@ func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, p
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/files/download", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/files/download", perm("pods.exec"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return

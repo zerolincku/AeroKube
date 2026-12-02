@@ -17,7 +17,7 @@ func (r *ClusterRepository) GetNodeSSHProfile(ctx context.Context, clusterID, no
 	var rec model.NodeSSHProfileRecord
 	err := r.pool.QueryRow(ctx, `
 		SELECT cluster_id::text, node_name, host, port, username, auth_type,
-		       secret_encrypted, passphrase_encrypted, updated_by::text, created_at, updated_at
+		       secret_encrypted, passphrase_encrypted, host_key_fingerprint, updated_by::text, created_at, updated_at
 		FROM cluster_node_ssh_profiles
 		WHERE cluster_id = $1::uuid AND node_name = $2
 	`, clusterID, nodeName).Scan(
@@ -29,6 +29,7 @@ func (r *ClusterRepository) GetNodeSSHProfile(ctx context.Context, clusterID, no
 		&rec.AuthType,
 		&rec.SecretEncrypted,
 		&rec.PassphraseEncrypted,
+		&rec.HostKeyFingerprint,
 		&rec.UpdatedBy,
 		&rec.CreatedAt,
 		&rec.UpdatedAt,
@@ -51,9 +52,9 @@ func (r *ClusterRepository) UpsertNodeSSHProfile(ctx context.Context, rec model.
 	_, err := r.pool.Exec(ctx, `
 		INSERT INTO cluster_node_ssh_profiles (
 			cluster_id, node_name, host, port, username, auth_type,
-			secret_encrypted, passphrase_encrypted, updated_by
+			secret_encrypted, passphrase_encrypted, host_key_fingerprint, updated_by
 		) VALUES (
-			$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9::uuid
+			$1::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10::uuid
 		)
 		ON CONFLICT (cluster_id, node_name) DO UPDATE SET
 			host = EXCLUDED.host,
@@ -62,10 +63,14 @@ func (r *ClusterRepository) UpsertNodeSSHProfile(ctx context.Context, rec model.
 			auth_type = EXCLUDED.auth_type,
 			secret_encrypted = EXCLUDED.secret_encrypted,
 			passphrase_encrypted = EXCLUDED.passphrase_encrypted,
+			host_key_fingerprint = CASE
+				WHEN EXCLUDED.host_key_fingerprint <> '' THEN EXCLUDED.host_key_fingerprint
+				ELSE cluster_node_ssh_profiles.host_key_fingerprint
+			END,
 			updated_by = EXCLUDED.updated_by,
 			updated_at = NOW()
 	`, rec.ClusterID, rec.NodeName, rec.Host, rec.Port, rec.Username, rec.AuthType,
-		rec.SecretEncrypted, rec.PassphraseEncrypted, updatedBy)
+		rec.SecretEncrypted, rec.PassphraseEncrypted, rec.HostKeyFingerprint, updatedBy)
 	return err
 }
 

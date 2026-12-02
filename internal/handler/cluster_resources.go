@@ -265,7 +265,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/namespaces/:name/services/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/namespaces/:name/services/:resourceName/yaml", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -278,7 +278,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/namespaces/:name/services/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/namespaces/:name/services/:resourceName", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -313,7 +313,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/namespaces/:name/configmaps/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/namespaces/:name/configmaps/:resourceName/yaml", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -326,7 +326,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/namespaces/:name/configmaps/:resourceName/data", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/namespaces/:name/configmaps/:resourceName/data", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -339,7 +339,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/namespaces/:name/configmaps/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/namespaces/:name/configmaps/:resourceName", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -383,7 +383,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/namespaces/:name/secrets/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/namespaces/:name/secrets/:resourceName/yaml", perm("resources.secrets.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -396,7 +396,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/namespaces/:name/secrets/:resourceName/data", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/namespaces/:name/secrets/:resourceName/data", perm("resources.secrets.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -409,7 +409,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/namespaces/:name/secrets/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/namespaces/:name/secrets/:resourceName", perm("resources.secrets.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -445,7 +445,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/namespaces/:name/ingresses/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/namespaces/:name/ingresses/:resourceName/yaml", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -458,7 +458,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/namespaces/:name/ingresses/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/namespaces/:name/ingresses/:resourceName", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -493,7 +493,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/namespaces/:name/pvcs/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/namespaces/:name/pvcs/:resourceName/yaml", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -506,7 +506,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/namespaces/:name/pvcs/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/namespaces/:name/pvcs/:resourceName", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ns, resName, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
@@ -546,7 +546,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/storageclasses/:resourceName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/storageclasses/:resourceName/yaml", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -564,7 +564,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/storageclasses/:resourceName", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/storageclasses/:resourceName", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return

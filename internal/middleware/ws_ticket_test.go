@@ -2,6 +2,7 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -117,5 +118,64 @@ func TestRBACAuthWithWSTicketsRejectsQueryTokenAndAcceptsOneTimeTicket(t *testin
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("expected 401 when using ?ticket= on regular HTTP request, got %d", rec.Code)
+	}
+}
+
+type fakeSharedCache struct {
+	data map[string][]byte
+}
+
+func (c *fakeSharedCache) Set(_ context.Context, key string, value any, _ time.Duration) error {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return err
+	}
+	c.data[key] = raw
+	return nil
+}
+
+func (c *fakeSharedCache) Get(_ context.Context, key string, dest any) (bool, error) {
+	raw, ok := c.data[key]
+	if !ok {
+		return false, nil
+	}
+	return true, json.Unmarshal(raw, dest)
+}
+
+func (c *fakeSharedCache) Take(_ context.Context, key string, dest any) (bool, error) {
+	raw, ok := c.data[key]
+	if !ok {
+		return false, nil
+	}
+	delete(c.data, key)
+	return true, json.Unmarshal(raw, dest)
+}
+
+func (c *fakeSharedCache) Delete(_ context.Context, key string) error {
+	delete(c.data, key)
+	return nil
+}
+
+func (c *fakeSharedCache) Incr(_ context.Context, _ string, _ time.Duration) (int64, time.Duration, error) {
+	return 1, time.Minute, nil
+}
+
+func TestWSTicketStoreWithSharedCacheCrossReplica(t *testing.T) {
+	shared := &fakeSharedCache{data: make(map[string][]byte)}
+	replicaA := NewWSTicketStoreWithCache(30*time.Second, shared)
+	replicaB := NewWSTicketStoreWithCache(30*time.Second, shared)
+
+	user := model.UserContext{UserID: "u-99", Username: "sre"}
+	ticket, _, err := replicaA.IssueCtx(context.Background(), user)
+	if err != nil {
+		t.Fatalf("replicaA IssueCtx error: %v", err)
+	}
+
+	got, ok := replicaB.ConsumeCtx(context.Background(), ticket)
+	if !ok || got.UserID != "u-99" || got.Username != "sre" {
+		t.Fatalf("expected replicaB to consume ticket from shared cache, got ok=%v user=%+v", ok, got)
+	}
+	if _, ok := replicaA.ConsumeCtx(context.Background(), ticket); ok {
+		t.Fatalf("expected replay after cross-replica consume to fail")
 	}
 }

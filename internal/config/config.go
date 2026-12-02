@@ -24,11 +24,13 @@ type Config struct {
 	Cluster  ClusterConfig  `mapstructure:"cluster"`
 }
 
-// ClusterConfig 保存多集群凭证加密与巡检参数。
+// ClusterConfig 保存多集群凭证加密、巡检与 Informer 内存治理参数。
 type ClusterConfig struct {
-	EncryptionKey  string        `mapstructure:"encryption_key"`
-	SyncInterval   time.Duration `mapstructure:"sync_interval"`
-	RequestTimeout time.Duration `mapstructure:"request_timeout"`
+	EncryptionKey     string        `mapstructure:"encryption_key"`
+	SyncInterval      time.Duration `mapstructure:"sync_interval"`
+	RequestTimeout    time.Duration `mapstructure:"request_timeout"`
+	IdleClusterTTL    time.Duration `mapstructure:"idle_cluster_ttl"`
+	MaxCachedClusters int           `mapstructure:"max_cached_clusters"`
 }
 
 // AuthConfig 配置登录会话期限和每用户有效会话上限，零值使用默认值。
@@ -159,6 +161,8 @@ func Load(configPaths ...string) (*Config, error) {
 	v.SetDefault("cluster.encryption_key", "")
 	v.SetDefault("cluster.sync_interval", "30s")
 	v.SetDefault("cluster.request_timeout", "10s")
+	v.SetDefault("cluster.idle_cluster_ttl", "30m")
+	v.SetDefault("cluster.max_cached_clusters", 64)
 
 	if err := v.BindEnv("database.dsn", "APP_DATABASE_DSN"); err != nil {
 		return nil, fmt.Errorf("bind env failed: %w", err)

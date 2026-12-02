@@ -22,6 +22,7 @@ import {
   ShieldCheck,
   KeyRound,
   ScrollText,
+  ListChecks,
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
@@ -306,6 +307,15 @@ export const navRoutes: RouteConfig[] = [
     component: lazy(() =>
       import('@/pages/rbac/Resources').then((module) => ({ default: module.PermissionsPage }))
     ),
+  },
+  {
+    path: '/tasks',
+    label: 'Task center',
+    labelKey: 'tasks.nav',
+    group: 'governance',
+    icon: ListChecks,
+    permission: 'clusters.read',
+    component: lazy(() => import('@/pages/tasks/TaskListPage')),
   },
   {
     path: '/rbac/audit-logs',

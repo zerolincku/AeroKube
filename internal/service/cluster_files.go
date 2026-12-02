@@ -69,10 +69,11 @@ func (s *ClusterService) resolveSavedNodeSSHConfig(ctx context.Context, clusterI
 	}
 
 	cfg := sshclient.Config{
-		Host:     hostIP,
-		Port:     rec.Port,
-		Username: rec.Username,
-		Timeout:  15 * time.Second,
+		Host:                       hostIP,
+		Port:                       rec.Port,
+		Username:                   rec.Username,
+		ExpectedHostKeyFingerprint: rec.HostKeyFingerprint,
+		Timeout:                    15 * time.Second,
 	}
 	if cfg.Port <= 0 {
 		cfg.Port = 22

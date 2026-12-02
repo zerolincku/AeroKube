@@ -165,8 +165,15 @@ func (s *ClusterService) GetCustomObjectTopology(ctx context.Context, clusterID,
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
+	var scope UserDataScope
 	if strings.EqualFold(crd.Scope, "Namespaced") {
-		if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+		scope, err = s.requireNamespaceRead(ctx, clusterID, namespace)
+		if err != nil {
+			return model.WorkloadTopology{}, err
+		}
+	} else {
+		scope, err = s.requireClusterRead(ctx, clusterID)
+		if err != nil {
 			return model.WorkloadTopology{}, err
 		}
 	}
@@ -178,7 +185,27 @@ func (s *ClusterService) GetCustomObjectTopology(ctx context.Context, clusterID,
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
-	return toModelTopology(topo), nil
+	result := toModelTopology(topo)
+	if !scope.Unrestricted {
+		allowedIDs := make(map[string]bool, len(result.Nodes))
+		filteredNodes := make([]model.TopologyNode, 0, len(result.Nodes))
+		for _, n := range result.Nodes {
+			if n.Namespace != "" && !scope.CanReadNamespace(clusterID, n.Namespace) {
+				continue
+			}
+			allowedIDs[n.ID] = true
+			filteredNodes = append(filteredNodes, n)
+		}
+		filteredEdges := make([]model.TopologyEdge, 0, len(result.Edges))
+		for _, e := range result.Edges {
+			if allowedIDs[e.Source] && allowedIDs[e.Target] {
+				filteredEdges = append(filteredEdges, e)
+			}
+		}
+		result.Nodes = filteredNodes
+		result.Edges = filteredEdges
+	}
+	return result, nil
 }
 
 // ApplyCustomObjectYAML 在线更新指定 CR 实例的 YAML 并写入审计日志。

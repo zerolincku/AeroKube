@@ -17,6 +17,10 @@ const manualChunkGroups: Record<string, string[]> = {
   icons: [
     'lucide-react',
   ],
+  terminal: [
+    '@xterm/xterm',
+    '@xterm/addon-fit',
+  ],
 }
 
 const resolveManualChunk = (id: string) =>

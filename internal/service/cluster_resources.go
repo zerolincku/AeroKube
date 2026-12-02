@@ -842,6 +842,10 @@ func toModelSecretItem(sec kubeclient.SecretSummary) model.SecretItem {
 }
 
 func mapResourceErr(err error) error {
+	var appErr *response.AppError
+	if errors.As(err, &appErr) {
+		return appErr
+	}
 	if errors.Is(err, kubeclient.ErrInvalidWorkloadKind) {
 		return response.BadRequest("不支持的工作负载类型，仅支持 deployments、statefulsets、daemonsets、jobs 或 cronjobs", err)
 	}

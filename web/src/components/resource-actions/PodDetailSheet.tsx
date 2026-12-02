@@ -78,7 +78,7 @@ function PodDetailBody({
 }) {
   const { t } = useTranslation();
   const identity = useStore((s) => s.identity);
-  const canWrite = can(identity, 'workloads.write');
+  const canWrite = can(identity, 'pods.exec');
   const [tab, setTab] = useState<PodDetailTab>(initialTab);
   const [detail, setDetail] = useState<PodDetail | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(true);

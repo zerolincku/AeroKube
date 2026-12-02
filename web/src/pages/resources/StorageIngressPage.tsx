@@ -199,7 +199,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const identity = useStore((s) => s.identity);
-  const canWrite = can(identity, 'workloads.write');
+  const canWrite = can(identity, 'resources.write');
   const {
     clusters,
     clustersLoaded,

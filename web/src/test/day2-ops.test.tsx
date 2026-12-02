@@ -82,9 +82,13 @@ describe('Day-2 Ops: Nodes, Storage/Ingress, and Pod deletion', () => {
         permissions: [
           'clusters.read',
           'clusters.write',
+          'nodes.ssh',
           'namespaces.read',
           'workloads.read',
           'workloads.write',
+          'resources.write',
+          'resources.secrets.write',
+          'pods.exec',
           'resources.read',
         ],
       },

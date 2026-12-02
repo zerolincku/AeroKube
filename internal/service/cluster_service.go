@@ -40,14 +40,22 @@ type ClusterStore interface {
 	RecordAudit(ctx context.Context, action string, targetID string, details map[string]any) error
 }
 
-// ClusterOptions 配置集群管理服务的密钥、超时与后台巡检间隔。
+// PermissionAuthorizer 抽象细粒度 RBAC 权限校验器（由 RBACService 实现），用于 Apply YAML 等跨资源类型接口的按 GVK 鉴权。
+type PermissionAuthorizer interface {
+	Authorize(ctx context.Context, permission string) error
+}
+
+// ClusterOptions 配置集群管理服务的密钥、超时、后台巡检与 Informer 内存治理参数。
 type ClusterOptions struct {
 	EncryptionKey        string
 	RequireEncryptionKey bool
 	SyncInterval         time.Duration
 	RequestTimeout       time.Duration
+	IdleClusterTTL       time.Duration
+	MaxCachedClusters    int
 	Locker               lock.DistributedLock
 	ClientManager        *kubeclient.Manager
+	Authorizer           PermissionAuthorizer
 }
 
 type crdListCacheEntry struct {
@@ -61,6 +69,7 @@ type ClusterService struct {
 	cipher       *crypto.Cipher
 	clients      *kubeclient.Manager
 	locker       lock.DistributedLock
+	authorizer   PermissionAuthorizer
 	syncInterval time.Duration
 	crdCacheMu   sync.RWMutex
 	crdCache     map[string]crdListCacheEntry
@@ -91,7 +100,14 @@ func NewClusterService(store ClusterStore, opts ClusterOptions) (*ClusterService
 	}
 	mgr := opts.ClientManager
 	if mgr == nil {
-		mgr = kubeclient.NewManager(timeout, nil)
+		idleTTL := opts.IdleClusterTTL
+		if idleTTL <= 0 {
+			idleTTL = 30 * time.Minute
+		}
+		mgr = kubeclient.NewManagerWithOptions(timeout, nil, kubeclient.ManagerOptions{
+			IdleTTL:     idleTTL,
+			MaxClusters: opts.MaxCachedClusters,
+		})
 	}
 
 	return &ClusterService{
@@ -99,6 +115,7 @@ func NewClusterService(store ClusterStore, opts ClusterOptions) (*ClusterService
 		cipher:       ciph,
 		clients:      mgr,
 		locker:       opts.Locker,
+		authorizer:   opts.Authorizer,
 		syncInterval: syncInterval,
 	}, nil
 }
@@ -1104,6 +1121,9 @@ func mapKubeconfigErr(err error) error {
 func mapStoreErr(err error) error {
 	if errors.Is(err, repository.ErrClusterNotFound) {
 		return response.NotFound("集群不存在")
+	}
+	if errors.Is(err, repository.ErrRoleNotFound) {
+		return response.NotFound("角色不存在")
 	}
 	if errors.Is(err, repository.ErrClusterConflict) {
 		return response.New(http.StatusConflict, "CONFLICT", "集群编码已存在或数据版本已变更，请刷新后重试", err)

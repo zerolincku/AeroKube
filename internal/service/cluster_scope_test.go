@@ -1,29 +1,33 @@
 package service
 
 import (
+	"context"
 	"testing"
 
 	"aero-kube/internal/model"
 	"aero-kube/pkg/kubeclient"
+
+	"k8s.io/apimachinery/pkg/runtime/schema"
 )
 
-func TestBuildUserDataScope_SuperAdminAndEmptyUnrestricted(t *testing.T) {
+func TestBuildUserDataScope_UnrestrictedAndFailClosed(t *testing.T) {
 	superScope := BuildUserDataScope(true, []model.RoleClusterScope{
 		{ClusterID: "c1", Namespace: "default", AccessLevel: "read"},
 	})
 	if !superScope.Unrestricted {
-		t.Fatalf("expected superadmin scope to be unrestricted")
+		t.Fatalf("expected unrestricted scope when unrestricted=true")
 	}
 	if !superScope.CanWriteCluster("any-cluster") || !superScope.CanWriteNamespace("any-cluster", "kube-system") {
-		t.Fatalf("expected superadmin to have full cluster/namespace access")
+		t.Fatalf("expected unrestricted scope to have full cluster/namespace access")
 	}
 
-	emptyScope := BuildUserDataScope(false, nil)
-	if !emptyScope.Unrestricted {
-		t.Fatalf("expected user with no scope rules to remain unrestricted for backward compatibility")
+	// 受限角色关联集群全部软删除（或无启用角色）时：unrestricted=false 且 rules 为空 -> 必须 fail-closed 拒绝所有访问
+	failClosedScope := BuildUserDataScope(false, nil)
+	if failClosedScope.Unrestricted {
+		t.Fatalf("expected restricted scope with empty active rules to fail-closed")
 	}
-	if !emptyScope.CanReadCluster("c1") || !emptyScope.CanWriteCluster("c1") {
-		t.Fatalf("expected unrestricted scope to allow cluster read/write")
+	if failClosedScope.CanReadCluster("c1") || failClosedScope.CanWriteCluster("c1") || failClosedScope.CanReadNamespace("c1", "default") {
+		t.Fatalf("expected fail-closed scope to deny all cluster/namespace access")
 	}
 }
 
@@ -89,5 +93,80 @@ func TestBuildUserDataScope_StrictWhitelistAndUnion(t *testing.T) {
 	// Cluster c4: unlisted cluster
 	if scope.CanReadCluster("c4") || scope.CanWriteCluster("c4") || scope.CanReadNamespace("c4", "default") {
 		t.Fatalf("expected unlisted cluster c4 to be denied")
+	}
+}
+
+type stubScopeStore struct {
+	ClusterStore
+	unrestricted bool
+	userRules    []model.RoleClusterScope
+	replaced     []model.RoleClusterScopeRuleInput
+}
+
+func (s *stubScopeStore) ListRoleClusterScopes(_ context.Context, _ string) ([]model.RoleClusterScope, error) {
+	return nil, nil
+}
+
+func (s *stubScopeStore) ReplaceRoleClusterScopes(_ context.Context, _ string, rules []model.RoleClusterScopeRuleInput, _ map[string]any) ([]model.RoleClusterScope, error) {
+	s.replaced = rules
+	return nil, nil
+}
+
+func (s *stubScopeStore) ListUserClusterScopes(_ context.Context, _ string) (bool, []model.RoleClusterScope, error) {
+	return s.unrestricted, s.userRules, nil
+}
+
+func TestReplaceRoleClusterScopes_PreventsPrivilegeEscalation(t *testing.T) {
+	store := &stubScopeStore{
+		unrestricted: false,
+		userRules: []model.RoleClusterScope{
+			{ClusterID: "c1", Namespace: "dev", AccessLevel: "write"},
+		},
+	}
+	svc := &ClusterService{store: store}
+	ctx := model.WithUser(context.Background(), model.UserContext{UserID: "u-restricted", Role: "operator"})
+
+	// 1. 受限管理员试图清空规则（提权为不受限）必须被拒
+	if _, err := svc.ReplaceRoleClusterScopes(ctx, "role-1", model.RoleClusterScopesUpdateInput{Items: nil}); err == nil {
+		t.Fatalf("expected clearing scopes by restricted admin to be rejected")
+	}
+
+	// 2. 受限管理员试图分配超出自身范围的集群/命名空间必须被拒
+	if _, err := svc.ReplaceRoleClusterScopes(ctx, "role-1", model.RoleClusterScopesUpdateInput{
+		Items: []model.RoleClusterScopeRuleInput{{ClusterID: "c1", Namespace: "*", AccessLevel: "write"}},
+	}); err == nil {
+		t.Fatalf("expected assigning cluster-wide write by namespace-restricted admin to be rejected")
+	}
+	if _, err := svc.ReplaceRoleClusterScopes(ctx, "role-1", model.RoleClusterScopesUpdateInput{
+		Items: []model.RoleClusterScopeRuleInput{{ClusterID: "c2", Namespace: "prod", AccessLevel: "read"}},
+	}); err == nil {
+		t.Fatalf("expected assigning unauthorized cluster by restricted admin to be rejected")
+	}
+
+	// 3. 在自身范围子集内允许分配
+	if _, err := svc.ReplaceRoleClusterScopes(ctx, "role-1", model.RoleClusterScopesUpdateInput{
+		Items: []model.RoleClusterScopeRuleInput{{ClusterID: "c1", Namespace: "dev", AccessLevel: "read"}},
+	}); err != nil {
+		t.Fatalf("expected subset scope assignment to succeed, got %v", err)
+	}
+}
+
+func TestRequiredApplyPermission(t *testing.T) {
+	cases := []struct {
+		gvk           schema.GroupVersionKind
+		clusterScoped bool
+		want          string
+	}{
+		{schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Secret"}, false, "resources.secrets.write"},
+		{schema.GroupVersionKind{Group: "", Version: "v1", Kind: "Namespace"}, true, "namespaces.write"},
+		{schema.GroupVersionKind{Group: "apps", Version: "v1", Kind: "Deployment"}, false, "workloads.write"},
+		{schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "MutatingWebhookConfiguration"}, true, "clusters.write"},
+		{schema.GroupVersionKind{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass"}, true, "resources.write"},
+		{schema.GroupVersionKind{Group: "example.io", Version: "v1", Kind: "ClusterPolicy"}, true, "clusters.write"},
+	}
+	for _, tc := range cases {
+		if got := requiredApplyPermission(tc.gvk, tc.clusterScoped); got != tc.want {
+			t.Fatalf("requiredApplyPermission(%v, clusterScoped=%v) = %q, want %q", tc.gvk, tc.clusterScoped, got, tc.want)
+		}
 	}
 }

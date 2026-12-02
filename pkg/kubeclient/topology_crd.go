@@ -4,13 +4,22 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
+)
+
+const (
+	maxCRDTopoClusterScopedListLimit int64 = 500
+	maxCRDTopoPods                         = 20
 )
 
 // GetCustomObjectTopology 构建以指定 CRD CustomObject 为中心的多层资源关系拓扑图。
@@ -73,10 +82,48 @@ func GetCustomObjectTopology(
 		attachUpstreamOwners(ctx, client, dynClient, g, crNS, rootID, owners, 0, 4, map[string]bool{rootID: true})
 	}
 
+	isClusterScoped := crNS == ""
 	queryNS := crNS
-	if queryNS == "" {
+	listOpts := metav1.ListOptions{ResourceVersion: "0"}
+	if isClusterScoped {
 		queryNS = metav1.NamespaceAll
+		// 集群级 CR 查询强制施加 Limit 与 watch-cache 读取，防止大集群全量拉取触发 OOM
+		listOpts.Limit = maxCRDTopoClusterScopedListLimit
 	}
+
+	// 并发拉取各层关联资源（集群级 CR 严禁全集群拉取 ConfigMaps/Secrets，避免大集群 OOM 与敏感信息泛读）
+	var (
+		depList *appsv1.DeploymentList
+		stsList *appsv1.StatefulSetList
+		dsList  *appsv1.DaemonSetList
+		cjList  *batchv1.CronJobList
+		rsList  *appsv1.ReplicaSetList
+		jobList *batchv1.JobList
+		podList *corev1.PodList
+		svcList *corev1.ServiceList
+		ingList *networkingv1.IngressList
+		cmList  *corev1.ConfigMapList
+		secList *corev1.SecretList
+		pvcList *corev1.PersistentVolumeClaimList
+		wg      sync.WaitGroup
+	)
+	wg.Add(10)
+	go func() { defer wg.Done(); depList, _ = client.AppsV1().Deployments(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); stsList, _ = client.AppsV1().StatefulSets(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); dsList, _ = client.AppsV1().DaemonSets(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); cjList, _ = client.BatchV1().CronJobs(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); rsList, _ = client.AppsV1().ReplicaSets(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); jobList, _ = client.BatchV1().Jobs(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); podList, _ = client.CoreV1().Pods(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); svcList, _ = client.CoreV1().Services(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); ingList, _ = client.NetworkingV1().Ingresses(queryNS).List(ctx, listOpts) }()
+	go func() { defer wg.Done(); pvcList, _ = client.CoreV1().PersistentVolumeClaims(queryNS).List(ctx, listOpts) }()
+	if !isClusterScoped {
+		wg.Add(2)
+		go func() { defer wg.Done(); cmList, _ = client.CoreV1().ConfigMaps(queryNS).List(ctx, listOpts) }()
+		go func() { defer wg.Done(); secList, _ = client.CoreV1().Secrets(queryNS).List(ctx, listOpts) }()
+	}
+	wg.Wait()
 
 	deploymentUIDs := make(map[types.UID]string)
 	cronJobUIDs := make(map[types.UID]string)
@@ -84,7 +131,7 @@ func GetCustomObjectTopology(
 	podOwnerUIDs[crUID] = rootID
 
 	// Layer 2: Owned Deployments / StatefulSets / DaemonSets / Jobs / CronJobs
-	if depList, dErr := client.AppsV1().Deployments(queryNS).List(ctx, metav1.ListOptions{}); dErr == nil {
+	if depList != nil {
 		for i := range depList.Items {
 			dep := &depList.Items[i]
 			if !isOwnedByCR(dep.OwnerReferences, crUID, crKind, obj.GetName()) {
@@ -115,7 +162,7 @@ func GetCustomObjectTopology(
 		}
 	}
 
-	if stsList, sErr := client.AppsV1().StatefulSets(queryNS).List(ctx, metav1.ListOptions{}); sErr == nil {
+	if stsList != nil {
 		for i := range stsList.Items {
 			sts := &stsList.Items[i]
 			if !isOwnedByCR(sts.OwnerReferences, crUID, crKind, obj.GetName()) {
@@ -146,7 +193,7 @@ func GetCustomObjectTopology(
 		}
 	}
 
-	if dsList, dsErr := client.AppsV1().DaemonSets(queryNS).List(ctx, metav1.ListOptions{}); dsErr == nil {
+	if dsList != nil {
 		for i := range dsList.Items {
 			ds := &dsList.Items[i]
 			if !isOwnedByCR(ds.OwnerReferences, crUID, crKind, obj.GetName()) {
@@ -171,7 +218,7 @@ func GetCustomObjectTopology(
 		}
 	}
 
-	if cjList, cjErr := client.BatchV1().CronJobs(queryNS).List(ctx, metav1.ListOptions{}); cjErr == nil {
+	if cjList != nil {
 		for i := range cjList.Items {
 			cj := &cjList.Items[i]
 			if !isOwnedByCR(cj.OwnerReferences, crUID, crKind, obj.GetName()) {
@@ -197,7 +244,7 @@ func GetCustomObjectTopology(
 	}
 
 	// Layer 3: Owned ReplicaSets & Jobs
-	if rsList, rsErr := client.AppsV1().ReplicaSets(queryNS).List(ctx, metav1.ListOptions{}); rsErr == nil {
+	if rsList != nil {
 		for i := range rsList.Items {
 			rs := &rsList.Items[i]
 			parentID := ""
@@ -240,7 +287,7 @@ func GetCustomObjectTopology(
 		}
 	}
 
-	if jobList, jErr := client.BatchV1().Jobs(queryNS).List(ctx, metav1.ListOptions{}); jErr == nil {
+	if jobList != nil {
 		for i := range jobList.Items {
 			job := &jobList.Items[i]
 			parentID := ""
@@ -280,10 +327,13 @@ func GetCustomObjectTopology(
 		}
 	}
 
-	// Layer 4: Pods + Layer 5: Node & Pod Dependencies
+	// Layer 4: Pods + Layer 5: Node & Pod Dependencies（最多渲染 20 个 Pod 避免拓扑图膨胀）
 	matchedPods := make([]*corev1.Pod, 0)
-	if podList, pErr := client.CoreV1().Pods(queryNS).List(ctx, metav1.ListOptions{}); pErr == nil {
+	if podList != nil {
 		for i := range podList.Items {
+			if len(matchedPods) >= maxCRDTopoPods {
+				break
+			}
 			pod := &podList.Items[i]
 			ownerNodeID := ""
 			for _, ref := range pod.OwnerReferences {
@@ -344,21 +394,20 @@ func GetCustomObjectTopology(
 
 	// Services（CR 直接拥有，或 Selector 匹配到 CR 旗下 Pod）
 	matchedServices := make(map[string]string) // ns/name -> nodeID
-	if svcList, sErr := client.CoreV1().Services(queryNS).List(ctx, metav1.ListOptions{}); sErr == nil {
+	if svcList != nil {
 		for i := range svcList.Items {
 			svc := &svcList.Items[i]
 			owned := isOwnedByCR(svc.OwnerReferences, crUID, crKind, obj.GetName())
-			selectedPodID := ""
+			selectedPodIDs := make([]string, 0)
 			if len(svc.Spec.Selector) > 0 {
 				sel := labels.SelectorFromSet(svc.Spec.Selector)
 				for _, pod := range matchedPods {
 					if pod.Namespace == svc.Namespace && sel.Matches(labels.Set(pod.Labels)) {
-						selectedPodID = topoNodeID("Pod", pod.Namespace, pod.Name)
-						break
+						selectedPodIDs = append(selectedPodIDs, topoNodeID("Pod", pod.Namespace, pod.Name))
 					}
 				}
 			}
-			if !owned && selectedPodID == "" {
+			if !owned && len(selectedPodIDs) == 0 {
 				continue
 			}
 			sID := topoNodeID("Service", svc.Namespace, svc.Name)
@@ -378,7 +427,7 @@ func GetCustomObjectTopology(
 			if owned {
 				g.addEdge(rootID, sID, "owns")
 			}
-			if selectedPodID != "" {
+			for _, selectedPodID := range selectedPodIDs {
 				g.addEdge(sID, selectedPodID, "selects")
 			}
 			matchedServices[svc.Namespace+"/"+svc.Name] = sID
@@ -386,7 +435,7 @@ func GetCustomObjectTopology(
 	}
 
 	// Ingresses（CR 直接拥有，或路由指向已匹配的 Service）
-	if ingList, iErr := client.NetworkingV1().Ingresses(queryNS).List(ctx, metav1.ListOptions{}); iErr == nil {
+	if ingList != nil {
 		for i := range ingList.Items {
 			ing := &ingList.Items[i]
 			owned := isOwnedByCR(ing.OwnerReferences, crUID, crKind, obj.GetName())
@@ -436,8 +485,8 @@ func GetCustomObjectTopology(
 		}
 	}
 
-	// 直接由 CR 拥有的 ConfigMap / Secret / PVC（即使尚未挂载到 Pod）
-	if cmList, cErr := client.CoreV1().ConfigMaps(queryNS).List(ctx, metav1.ListOptions{}); cErr == nil {
+	// 直接由 CR 拥有的 ConfigMap / Secret / PVC（集群级 CR 仅扫描 PVC，不进行全集群 ConfigMap/Secret 拉取）
+	if cmList != nil {
 		for i := range cmList.Items {
 			cm := &cmList.Items[i]
 			if !isOwnedByCR(cm.OwnerReferences, crUID, crKind, obj.GetName()) {
@@ -448,7 +497,7 @@ func GetCustomObjectTopology(
 			g.addEdge(rootID, id, "owns")
 		}
 	}
-	if secList, secErr := client.CoreV1().Secrets(queryNS).List(ctx, metav1.ListOptions{}); secErr == nil {
+	if secList != nil {
 		for i := range secList.Items {
 			sec := &secList.Items[i]
 			if !isOwnedByCR(sec.OwnerReferences, crUID, crKind, obj.GetName()) {
@@ -459,7 +508,7 @@ func GetCustomObjectTopology(
 			g.addEdge(rootID, id, "owns")
 		}
 	}
-	if pvcList, pvcErr := client.CoreV1().PersistentVolumeClaims(queryNS).List(ctx, metav1.ListOptions{}); pvcErr == nil {
+	if pvcList != nil {
 		for i := range pvcList.Items {
 			pvc := &pvcList.Items[i]
 			if !isOwnedByCR(pvc.OwnerReferences, crUID, crKind, obj.GetName()) {
@@ -476,8 +525,11 @@ func GetCustomObjectTopology(
 
 func isOwnedByCR(refs []metav1.OwnerReference, crUID types.UID, crKind, crName string) bool {
 	for _, ref := range refs {
-		if crUID != "" && ref.UID == crUID {
-			return true
+		if crUID != "" {
+			if ref.UID == crUID {
+				return true
+			}
+			continue
 		}
 		if ref.Kind == crKind && ref.Name == crName {
 			return true

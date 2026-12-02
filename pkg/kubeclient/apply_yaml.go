@@ -95,6 +95,10 @@ func (c *discoveryApplyCache) getDynamicClient(restCfg *rest.Config) (dynamic.In
 	return dynClient, nil
 }
 
+// ApplyObjectValidator 在 RESTMapping 解析后、实际提交 Apply 前对每个资源对象执行权限/数据范围预检。
+// namespace 对于命名空间级资源为实际生效的命名空间（含 defaultNamespace 兜底），对于集群级资源为空字符串。
+type ApplyObjectValidator func(gvk schema.GroupVersionKind, mapping *apimeta.RESTMapping, namespace string, obj *unstructured.Unstructured) error
+
 func (c *discoveryApplyCache) getOrBuild(restCfg *rest.Config, forceRefresh bool) (dynamic.Interface, apimeta.RESTMapper, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -106,7 +110,7 @@ func (c *discoveryApplyCache) getOrBuild(restCfg *rest.Config, forceRefresh bool
 		return nil, nil, err
 	}
 	groupResources, err := restmapper.GetAPIGroupResources(discoClient)
-	if err != nil {
+	if err != nil && (!discovery.IsGroupDiscoveryFailedError(err) || len(groupResources) == 0) {
 		return nil, nil, err
 	}
 	mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
@@ -128,6 +132,18 @@ func (c *discoveryApplyCache) Apply(
 	defaultNamespace string,
 	dryRun bool,
 ) (ApplyYAMLResult, error) {
+	return c.ApplyWithValidator(ctx, restCfg, rawYAML, defaultNamespace, dryRun, nil)
+}
+
+// ApplyWithValidator 在预解析全部 RESTMapping 后通过 validator 逐一校验权限与范围，全部通过后才执行 Apply。
+func (c *discoveryApplyCache) ApplyWithValidator(
+	ctx context.Context,
+	restCfg *rest.Config,
+	rawYAML string,
+	defaultNamespace string,
+	dryRun bool,
+	validator ApplyObjectValidator,
+) (ApplyYAMLResult, error) {
 	if restCfg == nil {
 		return ApplyYAMLResult{}, errors.New("kubernetes rest config is nil")
 	}
@@ -139,11 +155,11 @@ func (c *discoveryApplyCache) Apply(
 	if err != nil {
 		return ApplyYAMLResult{}, err
 	}
-	res, err := applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun)
+	res, err := applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun, validator)
 	if err != nil && apimeta.IsNoMatchError(err) {
 		dynClient, mapper, refreshErr := c.getOrBuild(restCfg, true)
 		if refreshErr == nil {
-			return applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun)
+			return applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun, validator)
 		}
 	}
 	return res, err
@@ -156,6 +172,18 @@ func ApplyMultiDocYAML(
 	rawYAML string,
 	defaultNamespace string,
 	dryRun bool,
+) (ApplyYAMLResult, error) {
+	return ApplyMultiDocYAMLWithValidator(ctx, restCfg, rawYAML, defaultNamespace, dryRun, nil)
+}
+
+// ApplyMultiDocYAMLWithValidator 使用临时 Discovery 客户端执行带预检回调的多文档 YAML Apply。
+func ApplyMultiDocYAMLWithValidator(
+	ctx context.Context,
+	restCfg *rest.Config,
+	rawYAML string,
+	defaultNamespace string,
+	dryRun bool,
+	validator ApplyObjectValidator,
 ) (ApplyYAMLResult, error) {
 	if restCfg == nil {
 		return ApplyYAMLResult{}, errors.New("kubernetes rest config is nil")
@@ -170,7 +198,7 @@ func ApplyMultiDocYAML(
 		return ApplyYAMLResult{}, err
 	}
 	groupResources, err := restmapper.GetAPIGroupResources(discoClient)
-	if err != nil {
+	if err != nil && (!discovery.IsGroupDiscoveryFailedError(err) || len(groupResources) == 0) {
 		return ApplyYAMLResult{}, err
 	}
 	mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
@@ -180,7 +208,13 @@ func ApplyMultiDocYAML(
 		return ApplyYAMLResult{}, err
 	}
 
-	return applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun)
+	return applyUnstructuredObjects(ctx, dynClient, mapper, objs, defaultNamespace, dryRun, validator)
+}
+
+type resolvedApplyTarget struct {
+	obj     *unstructured.Unstructured
+	mapping *apimeta.RESTMapping
+	ns      string
 }
 
 func applyUnstructuredObjects(
@@ -190,10 +224,39 @@ func applyUnstructuredObjects(
 	objs []*unstructured.Unstructured,
 	defaultNamespace string,
 	dryRun bool,
+	validator ApplyObjectValidator,
 ) (ApplyYAMLResult, error) {
 	defaultNamespace = strings.TrimSpace(defaultNamespace)
 	if defaultNamespace == "" || defaultNamespace == "_all" {
 		defaultNamespace = "default"
+	}
+
+	// 阶段 1：在产生任何集群写入副作用之前，先解析全部文档的真实 RESTMapping 并执行权限/范围预检
+	targets := make([]resolvedApplyTarget, 0, len(objs))
+	for _, obj := range objs {
+		gvk := obj.GroupVersionKind()
+		mapping, err := mapper.RESTMapping(schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}, gvk.Version)
+		if err != nil {
+			return ApplyYAMLResult{DryRun: dryRun}, fmt.Errorf("%w: unknown resource %s/%s: %w", ErrInvalidYAMLPayload, gvk.GroupVersion().String(), gvk.Kind, err)
+		}
+		ns := strings.TrimSpace(obj.GetNamespace())
+		if mapping.Scope.Name() == apimeta.RESTScopeNameNamespace {
+			if ns == "" {
+				ns = defaultNamespace
+			}
+		} else {
+			ns = ""
+		}
+		if validator != nil {
+			if err := validator(gvk, mapping, ns, obj); err != nil {
+				return ApplyYAMLResult{DryRun: dryRun}, err
+			}
+		}
+		targets = append(targets, resolvedApplyTarget{
+			obj:     obj,
+			mapping: mapping,
+			ns:      ns,
+		})
 	}
 
 	applyOpts := metav1.ApplyOptions{
@@ -206,13 +269,11 @@ func applyUnstructuredObjects(
 		actionLabel = "validated"
 	}
 
-	items := make([]ApplyYAMLItemResult, 0, len(objs))
-	for _, obj := range objs {
-		gvk := obj.GroupVersionKind()
-		mapping, err := mapper.RESTMapping(schema.GroupKind{Group: gvk.Group, Kind: gvk.Kind}, gvk.Version)
-		if err != nil {
-			return ApplyYAMLResult{DryRun: dryRun, Items: items}, fmt.Errorf("%w: unknown resource %s/%s: %w", ErrInvalidYAMLPayload, gvk.GroupVersion().String(), gvk.Kind, err)
-		}
+	// 阶段 2：逐一清理只读字段并提交 Server-Side Apply
+	items := make([]ApplyYAMLItemResult, 0, len(targets))
+	for _, target := range targets {
+		obj := target.obj
+		mapping := target.mapping
 
 		// 清理从实时集群复制的只读/冲突字段，避免 Server-Side Apply 触发 UID / resourceVersion / status 报错
 		obj.SetManagedFields(nil)
@@ -222,15 +283,10 @@ func applyUnstructuredObjects(
 		obj.SetGeneration(0)
 		unstructured.RemoveNestedField(obj.Object, "status")
 		var dr dynamic.ResourceInterface
-		ns := strings.TrimSpace(obj.GetNamespace())
 		if mapping.Scope.Name() == apimeta.RESTScopeNameNamespace {
-			if ns == "" {
-				ns = defaultNamespace
-				obj.SetNamespace(ns)
-			}
-			dr = dynClient.Resource(mapping.Resource).Namespace(ns)
+			obj.SetNamespace(target.ns)
+			dr = dynClient.Resource(mapping.Resource).Namespace(target.ns)
 		} else {
-			ns = ""
 			obj.SetNamespace("")
 			dr = dynClient.Resource(mapping.Resource)
 		}

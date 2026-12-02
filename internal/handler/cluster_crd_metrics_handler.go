@@ -79,7 +79,7 @@ func (h *ClusterHandler) registerCRDAndMetricsRoutes(clusters *gin.RouterGroup, 
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.PUT("/:clusterId/crds/:crdName/objects/:objectName/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.PUT("/:clusterId/crds/:crdName/objects/:objectName/yaml", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return
@@ -100,7 +100,7 @@ func (h *ClusterHandler) registerCRDAndMetricsRoutes(clusters *gin.RouterGroup, 
 		writeResult(ctx, http.StatusOK, res, err)
 	})
 
-	clusters.DELETE("/:clusterId/crds/:crdName/objects/:objectName", perm("workloads.write"), func(ctx *gin.Context) {
+	clusters.DELETE("/:clusterId/crds/:crdName/objects/:objectName", perm("resources.write"), func(ctx *gin.Context) {
 		clusterID, ok := parseClusterUUID(ctx)
 		if !ok {
 			return

@@ -300,13 +300,14 @@ type NodeSSHInput struct {
 
 // NodeSSHProfile 返回给前端的已记忆 SSH 连接信息（绝不回显密码或私钥明文）。
 type NodeSSHProfile struct {
-	Saved         bool   `json:"saved"`
-	Host          string `json:"host"`
-	Port          int    `json:"port"`
-	Username      string `json:"username"`
-	AuthType      string `json:"auth_type"`
-	HasSecret     bool   `json:"has_secret"`
-	HasPassphrase bool   `json:"has_passphrase"`
+	Saved              bool   `json:"saved"`
+	Host               string `json:"host"`
+	Port               int    `json:"port"`
+	Username           string `json:"username"`
+	AuthType           string `json:"auth_type"`
+	HasSecret          bool   `json:"has_secret"`
+	HasPassphrase      bool   `json:"has_passphrase"`
+	HostKeyFingerprint string `json:"host_key_fingerprint,omitempty"`
 }
 
 // NodeSSHProfileRecord 为数据库持久化模型，密码与私钥均以 AES-GCM 密文存储。
@@ -319,6 +320,7 @@ type NodeSSHProfileRecord struct {
 	AuthType            string
 	SecretEncrypted     string
 	PassphraseEncrypted string
+	HostKeyFingerprint  string
 	UpdatedBy           *string
 	CreatedAt           time.Time
 	UpdatedAt           time.Time

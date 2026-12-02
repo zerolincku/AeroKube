@@ -46,15 +46,15 @@ export APP_BOOTSTRAP_PASSWORD
 go run ./cmd/server bootstrap-admin -c config.yaml -username admin
 unset APP_BOOTSTRAP_PASSWORD
 
-# 启动控制面服务（默认监听 :8080）
+# 启动控制面服务（默认本地配置监听 :8090）
 make run
 ```
 
 健康与就绪检查：
 
 ```bash
-curl -fsSL http://127.0.0.1:8080/healthz
-curl -fsSL http://127.0.0.1:8080/readyz
+curl -fsSL http://127.0.0.1:8090/healthz
+curl -fsSL http://127.0.0.1:8090/readyz
 ```
 
 ### 3. 启动前端控制台
@@ -64,7 +64,7 @@ make web-install
 make web-dev
 ```
 
-默认开发服务器会将 `/api` 代理至 `http://127.0.0.1:8080`（可通过 `BACKEND_URL=http://127.0.0.1:18080 make web-dev` 覆盖）。
+默认开发服务器会将 `/api` 代理至 `http://127.0.0.1:8090`（可通过 `BACKEND_URL=http://127.0.0.1:18080 make web-dev` 覆盖）。
 
 ## 常用构建与验证命令
 
@@ -146,7 +146,12 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
   - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`：扩缩容、滚动重启、CronJob 触发、暂停恢复与 Deployment 版本回滚
   - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / GET .../topology / DELETE .../:podName` · `GET .../metrics/pods`：Pod 列表、详情、资源关系拓扑图、删除与实时指标
   - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../:podName/files` · `POST .../files/upload` · `GET .../files/download` · `GET .../events`：Pod 日志、实时日志流、Web Terminal、容器文件浏览/上传/下载与事件查询
-- **网络、配置、存储与 CRD 扩展**（`resources.read` / `resources.secrets.read` / `workloads.write`）
+- **网络、配置、存储与 CRD 扩展**（`resources.read` / `resources.write` / `resources.secrets.read` / `resources.secrets.write`）
   - `services` / `ingresses` / `pvcs` / `storageclasses`：列表、详情、YAML 更新与删除
   - `configmaps` / `secrets`：列表、详情、KV 数据更新（`PUT .../data`）、YAML 更新与删除；Secret 支持脱敏查看与显式审计解密（`POST .../reveal`）
   - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / GET .../topology / PUT .../yaml / DELETE .../:objectName`：CRD 与 CustomObject 浏览、资源关系拓扑图及 CRUD
+- **高危终端与文件传输细粒度权限**（`nodes.ssh` / `pods.exec`）
+  - 节点 WebSSH、SSH 凭证（支持 HostKey TOFU 指纹校验）及宿主机文件传输受 `nodes.ssh` 独立守卫；Pod Web Terminal 与容器文件传输受 `pods.exec` 独立守卫
+- **异步任务中心**（`clusters.read` / `clusters.write` / `workloads.write`，详见 [http/tasks.http](./http/tasks.http)）
+  - `GET /api/v1/tasks` · `GET /api/v1/tasks/:taskId`：异步任务分页筛选与执行详情查询
+  - `POST /api/v1/tasks/node-drain` · `POST /api/v1/tasks/apply-yaml` · `POST /api/v1/tasks/cluster-sync`：基于 PGMQ/RabbitMQ 队列异步提交耗时运维任务（HTTP `202 Accepted`，返回 `task_id`）

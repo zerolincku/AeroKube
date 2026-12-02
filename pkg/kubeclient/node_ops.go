@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
@@ -21,7 +22,13 @@ var (
 	ErrDrainBlocked = errors.New("node drain blocked by pod safety policy")
 	// ErrInvalidNodeTaint 表示节点污点配置不合法。
 	ErrInvalidNodeTaint = errors.New("invalid node taint")
+
+	// drainPDBRetryInterval / drainPollInterval 作为包内可调变量便于单元测试加速。
+	drainPDBRetryInterval = 5 * time.Second
+	drainPollInterval     = 500 * time.Millisecond
 )
+
+const maxConcurrentEvictions = 8
 
 // DrainNodeOptions 定义节点安全驱逐选项（对齐 kubectl drain / KubeSphere 排空语义）。
 type DrainNodeOptions struct {
@@ -48,7 +55,9 @@ type DrainNodeResult struct {
 	FailedPods  []DrainPodFailure `json:"failed_pods"`
 }
 
-// DrainNode 先将节点设为不可调度（Cordon），再通过 Kubernetes Eviction API 逐一安全驱逐可迁移 Pod（尊重 PDB）。
+// DrainNode 先将节点设为不可调度（Cordon），再重列 Pod 完成安全预检（预检不通过时自动回滚 Uncordon），
+// 随后通过 Kubernetes Eviction API 并发安全驱逐可迁移 Pod（遇 PDB 429 持续重试直至超时），
+// 最后轮询等待所有被驱逐与终止中的 Pod 彻底消失后返回。
 func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string, opts DrainNodeOptions) (DrainNodeResult, error) {
 	nodeName = strings.TrimSpace(nodeName)
 	if nodeName == "" {
@@ -64,20 +73,41 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 	drainCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// 1. 先拉取调度在该节点上的全部 Pod 并完成安全预检（预检拦截时不应误封锁生产节点）
+	// 1. 先检查节点原调度状态并立即执行 Cordon，消除「列 Pod -> Cordon」窗口期内新 Pod 调度上来的竞态
+	nodeObj, err := client.CoreV1().Nodes().Get(drainCtx, nodeName, metav1.GetOptions{})
+	if err != nil {
+		return DrainNodeResult{}, err
+	}
+	wasUnschedulable := nodeObj.Spec.Unschedulable
+	if !wasUnschedulable {
+		if _, err := SetNodeUnschedulable(drainCtx, client, nodeName, true); err != nil {
+			return DrainNodeResult{}, err
+		}
+	}
+	rollbackCordon := func() {
+		if !wasUnschedulable {
+			rbCtx, rbCancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+			defer rbCancel()
+			_, _ = SetNodeUnschedulable(rbCtx, client, nodeName, false)
+		}
+	}
+
+	// 2. Cordon 生效后再拉取节点上全部 Pod 并完成安全预检（若被预检策略拦截且原本可调度，则回滚 Uncordon）
 	podList, err := client.CoreV1().Pods(metav1.NamespaceAll).List(drainCtx, metav1.ListOptions{
 		FieldSelector: "spec.nodeName=" + nodeName,
 	})
 	if err != nil {
+		rollbackCordon()
 		return DrainNodeResult{}, err
 	}
 
 	var (
-		toEvict        []corev1.Pod
-		skipped        = make([]string, 0)
-		daemonSetBlock []string
-		unmanagedBlock []string
-		emptyDirBlock  []string
+		toEvict            []corev1.Pod
+		alreadyTerminating []corev1.Pod
+		skipped            = make([]string, 0)
+		daemonSetBlock     []string
+		unmanagedBlock     []string
+		emptyDirBlock      []string
 	)
 
 	for _, pod := range podList.Items {
@@ -92,6 +122,11 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		}
 		if pod.Annotations[corev1.MirrorPodAnnotationKey] != "" {
 			skipped = append(skipped, ref+" (mirror)")
+			continue
+		}
+		// 已处于 Terminating 状态的 Pod 不重复发起 Evict，直接纳入后续终止等待集合
+		if pod.DeletionTimestamp != nil {
+			alreadyTerminating = append(alreadyTerminating, pod)
 			continue
 		}
 
@@ -116,25 +151,20 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 	}
 
 	if len(daemonSetBlock) > 0 {
-		return DrainNodeResult{Node: nodeName, Cordoned: false},
+		rollbackCordon()
+		return DrainNodeResult{Node: nodeName, Cordoned: wasUnschedulable},
 			fmt.Errorf("%w: DaemonSet-managed pods found (%s); enable ignore_daemonsets to skip them", ErrDrainBlocked, strings.Join(daemonSetBlock, ", "))
 	}
 	if len(unmanagedBlock) > 0 {
-		return DrainNodeResult{Node: nodeName, Cordoned: false},
+		rollbackCordon()
+		return DrainNodeResult{Node: nodeName, Cordoned: wasUnschedulable},
 			fmt.Errorf("%w: standalone pods without controller found (%s); enable force to evict", ErrDrainBlocked, strings.Join(unmanagedBlock, ", "))
 	}
 	if len(emptyDirBlock) > 0 {
-		return DrainNodeResult{Node: nodeName, Cordoned: false},
+		rollbackCordon()
+		return DrainNodeResult{Node: nodeName, Cordoned: wasUnschedulable},
 			fmt.Errorf("%w: pods using emptyDir local storage found (%s); enable delete_emptydir_data to proceed", ErrDrainBlocked, strings.Join(emptyDirBlock, ", "))
 	}
-
-	// 2. 预检通过后执行 Cordon，防止驱逐过程中继续调度新 Pod
-	if _, err := SetNodeUnschedulable(drainCtx, client, nodeName, true); err != nil {
-		return DrainNodeResult{}, err
-	}
-
-	evicted := make([]string, 0, len(toEvict))
-	failed := make([]DrainPodFailure, 0)
 
 	var delOpts *metav1.DeleteOptions
 	if opts.GracePeriodSeconds != nil && *opts.GracePeriodSeconds >= 0 {
@@ -142,59 +172,147 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		delOpts = &metav1.DeleteOptions{GracePeriodSeconds: &gp}
 	}
 
+	// 3. 并发执行 Eviction（受限并发池），遇到 PDB 429 持续退避重试直至 drainCtx 超时
+	var (
+		mu       sync.Mutex
+		evicted  = make([]string, 0, len(toEvict)+len(alreadyTerminating))
+		failed   = make([]DrainPodFailure, 0)
+		waitPods = append(make([]corev1.Pod, 0, len(toEvict)+len(alreadyTerminating)), alreadyTerminating...)
+		sem      = make(chan struct{}, maxConcurrentEvictions)
+		wg       sync.WaitGroup
+	)
+
 	for _, pod := range toEvict {
-		ref := pod.Namespace + "/" + pod.Name
-		if drainCtx.Err() != nil {
-			failed = append(failed, DrainPodFailure{
-				Namespace: pod.Namespace,
-				Name:      pod.Name,
-				Reason:    "drain timeout exceeded",
-			})
-			continue
-		}
-		eviction := &policyv1.Eviction{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      pod.Name,
-				Namespace: pod.Namespace,
-			},
-			DeleteOptions: delOpts,
-		}
-		var evictErr error
-		for attempt := 0; attempt < 4; attempt++ {
-			evictErr = client.PolicyV1().Evictions(pod.Namespace).Evict(drainCtx, eviction)
-			if evictErr == nil || apierrors.IsNotFound(evictErr) || !apierrors.IsTooManyRequests(evictErr) {
-				break
-			}
-			// PDB 429 临时受阻时按退避重试（对齐 kubectl drain 行为）
-			backoff := time.Duration(attempt+1) * time.Second
-			timer := time.NewTimer(backoff)
+		wg.Add(1)
+		go func(p corev1.Pod) {
+			defer wg.Done()
 			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
 			case <-drainCtx.Done():
-				timer.Stop()
-				evictErr = drainCtx.Err()
-			case <-timer.C:
+				mu.Lock()
+				failed = append(failed, DrainPodFailure{
+					Namespace: p.Namespace,
+					Name:      p.Name,
+					Reason:    "drain timeout exceeded",
+				})
+				mu.Unlock()
+				return
 			}
-			if drainCtx.Err() != nil {
-				break
+
+			ref := p.Namespace + "/" + p.Name
+			eviction := &policyv1.Eviction{
+				ObjectMeta: metav1.ObjectMeta{
+					Name:      p.Name,
+					Namespace: p.Namespace,
+				},
+				DeleteOptions: delOpts,
+			}
+
+			var evictErr error
+			for {
+				if drainCtx.Err() != nil {
+					if evictErr == nil {
+						evictErr = drainCtx.Err()
+					}
+					break
+				}
+				evictErr = client.PolicyV1().Evictions(p.Namespace).Evict(drainCtx, eviction)
+				if evictErr == nil || apierrors.IsNotFound(evictErr) || !apierrors.IsTooManyRequests(evictErr) {
+					break
+				}
+				// PDB 429 受阻时持续等待后重试，直到成功或 drainCtx 到期
+				timer := time.NewTimer(drainPDBRetryInterval)
+				select {
+				case <-drainCtx.Done():
+					timer.Stop()
+					goto doneEvict
+				case <-timer.C:
+				}
+			}
+
+		doneEvict:
+			mu.Lock()
+			defer mu.Unlock()
+			if apierrors.IsNotFound(evictErr) {
+				evicted = append(evicted, ref)
+				return
+			}
+			if evictErr == nil {
+				waitPods = append(waitPods, p)
+				return
+			}
+			reason := evictErr.Error()
+			if apierrors.IsTooManyRequests(evictErr) {
+				reason = "blocked by PodDisruptionBudget (PDB): " + reason
+			}
+			failed = append(failed, DrainPodFailure{
+				Namespace: p.Namespace,
+				Name:      p.Name,
+				Reason:    reason,
+			})
+		}(pod)
+	}
+	wg.Wait()
+
+	// 4. 轮询等待所有已接受驱逐（以及原本正在 Terminating）的 Pod 彻底终止消失（404 或 UID 变更）
+	if len(waitPods) > 0 {
+		pending := make(map[string]corev1.Pod, len(waitPods))
+		for _, p := range waitPods {
+			pending[p.Namespace+"/"+p.Name] = p
+		}
+
+		checkPending := func() {
+			for ref, p := range pending {
+				cur, getErr := client.CoreV1().Pods(p.Namespace).Get(drainCtx, p.Name, metav1.GetOptions{})
+				if apierrors.IsNotFound(getErr) {
+					evicted = append(evicted, ref)
+					delete(pending, ref)
+					continue
+				}
+				if getErr == nil && cur != nil {
+					if (p.UID != "" && cur.UID != p.UID) ||
+						cur.Status.Phase == corev1.PodSucceeded ||
+						cur.Status.Phase == corev1.PodFailed {
+						evicted = append(evicted, ref)
+						delete(pending, ref)
+					}
+				}
 			}
 		}
-		if evictErr == nil || apierrors.IsNotFound(evictErr) {
-			evicted = append(evicted, ref)
-			continue
+
+		checkPending()
+		if len(pending) > 0 {
+			ticker := time.NewTicker(drainPollInterval)
+			defer ticker.Stop()
+		waitLoop:
+			for len(pending) > 0 {
+				select {
+				case <-drainCtx.Done():
+					break waitLoop
+				case <-ticker.C:
+					checkPending()
+				}
+			}
 		}
-		reason := evictErr.Error()
-		if apierrors.IsTooManyRequests(evictErr) {
-			reason = "blocked by PodDisruptionBudget (PDB): " + reason
+
+		for _, p := range pending {
+			failed = append(failed, DrainPodFailure{
+				Namespace: p.Namespace,
+				Name:      p.Name,
+				Reason:    "timed out waiting for pod to terminate after eviction",
+			})
 		}
-		failed = append(failed, DrainPodFailure{
-			Namespace: pod.Namespace,
-			Name:      pod.Name,
-			Reason:    reason,
-		})
 	}
 
 	slices.Sort(evicted)
 	slices.Sort(skipped)
+	slices.SortFunc(failed, func(a, b DrainPodFailure) int {
+		if a.Namespace != b.Namespace {
+			return strings.Compare(a.Namespace, b.Namespace)
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	return DrainNodeResult{
 		Node:        nodeName,
 		Cordoned:    true,

@@ -1,0 +1,51 @@
+### 异步任务中心示例
+@token = replace-with-bearer-token
+@clusterId = 00000000-0000-0000-0000-000000000000
+@taskId = 00000000-0000-0000-0000-000000000000
+
+### 分页查询异步任务列表
+GET {{baseUrl}}/api/v1/tasks?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 按状态筛选异步任务
+GET {{baseUrl}}/api/v1/tasks?status=running&page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 查询单条异步任务详情
+GET {{baseUrl}}/api/v1/tasks/{{taskId}}
+Authorization: Bearer {{token}}
+
+### 提交异步集群同步任务
+POST {{baseUrl}}/api/v1/tasks/cluster-sync
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "cluster_id": "{{clusterId}}"
+}
+
+### 提交异步节点驱逐任务
+POST {{baseUrl}}/api/v1/tasks/node-drain
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "cluster_id": "{{clusterId}}",
+  "node_name": "worker-1",
+  "ignore_daemonsets": true,
+  "delete_emptydir_data": false,
+  "force": false,
+  "timeout_seconds": 120
+}
+
+### 提交异步 Apply YAML 任务
+POST {{baseUrl}}/api/v1/tasks/apply-yaml
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "cluster_id": "{{clusterId}}",
+  "default_namespace": "default",
+  "dry_run": true,
+  "yaml": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: demo-async\ndata:\n  env: dev\n"
+}

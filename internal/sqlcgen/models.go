@@ -27,6 +27,24 @@ type AppRuntimeLockLease struct {
 	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
 }
 
+type AsyncTask struct {
+	ID            pgtype.UUID        `json:"id"`
+	Type          string             `json:"type"`
+	Status        string             `json:"status"`
+	ClusterID     pgtype.UUID        `json:"cluster_id"`
+	Target        string             `json:"target"`
+	Payload       []byte             `json:"payload"`
+	Result        []byte             `json:"result"`
+	ErrorMessage  string             `json:"error_message"`
+	Progress      int16              `json:"progress"`
+	CreatedBy     pgtype.UUID        `json:"created_by"`
+	CreatedByName string             `json:"created_by_name"`
+	StartedAt     *time.Time         `json:"started_at"`
+	FinishedAt    *time.Time         `json:"finished_at"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Cluster struct {
 	ID                     pgtype.UUID        `json:"id"`
 	Code                   string             `json:"code"`
@@ -63,6 +81,21 @@ type Cluster struct {
 	CreatedAt              pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
 	InsecureSkipTlsVerify  bool               `json:"insecure_skip_tls_verify"`
+}
+
+type ClusterNodeSshProfile struct {
+	ClusterID           pgtype.UUID        `json:"cluster_id"`
+	NodeName            string             `json:"node_name"`
+	Host                string             `json:"host"`
+	Port                int32              `json:"port"`
+	Username            string             `json:"username"`
+	AuthType            string             `json:"auth_type"`
+	SecretEncrypted     string             `json:"secret_encrypted"`
+	PassphraseEncrypted string             `json:"passphrase_encrypted"`
+	UpdatedBy           pgtype.UUID        `json:"updated_by"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	HostKeyFingerprint  string             `json:"host_key_fingerprint"`
 }
 
 type OutboxEvent struct {
