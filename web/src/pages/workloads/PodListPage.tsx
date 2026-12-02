@@ -350,8 +350,8 @@ export default function PodListPage() {
                       <TableHead className="w-[6%] pr-4 text-right">{t('pods.columns.actions')}</TableHead>
                     </TableRow>
                   </TableHeader>
-                  <TableBody>
-                    {loading ? (
+                  <TableBody className={loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+                    {loading && pods.length === 0 ? (
                       <TableRow>
                         <TableCell colSpan={showPodMetrics ? 10 : 9} className="h-24 text-center text-muted-foreground">
                           {t('rbac.loading')}
@@ -410,10 +410,10 @@ export default function PodListPage() {
                             </TableCell>
                             {showPodMetrics && (
                               <TableCell className="font-mono text-[11px]">
-                                {liveMetric ? (
-                                  <TooltipProvider delayDuration={150}>
-                                    <Tooltip>
-                                      <TooltipTrigger asChild>
+                                <TooltipProvider delayDuration={150}>
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      {liveMetric ? (
                                         <div className="inline-block cursor-help space-y-0.5">
                                           <div className="text-emerald-600 dark:text-emerald-400">
                                             {formatCPUMilli(liveMetric.cpu_milli)}
@@ -422,49 +422,97 @@ export default function PodListPage() {
                                             {formatBytes(liveMetric.memory_bytes)}
                                           </div>
                                         </div>
-                                      </TooltipTrigger>
-                                      <TooltipContent side="top" align="start" className="w-64 space-y-2 p-3 text-xs">
-                                        <div className="font-semibold">{t('metrics.tooltip.podTitle')}</div>
-                                        <div className="space-y-1 font-mono text-[11px]">
+                                      ) : (
+                                        <span className="cursor-help text-muted-foreground">—</span>
+                                      )}
+                                    </TooltipTrigger>
+                                    <TooltipContent side="top" align="start" className="w-72 space-y-2 p-3 text-xs">
+                                      <div className="font-semibold">{t('metrics.tooltip.podTitle')}</div>
+                                      <div className="space-y-1.5 font-mono text-[11px]">
+                                        <div className="space-y-0.5">
                                           <div className="flex items-center justify-between gap-3">
-                                            <span className="opacity-80">CPU</span>
-                                            <span className="font-semibold">{formatCPUMilli(liveMetric.cpu_milli)}</span>
+                                            <span className="font-semibold">CPU</span>
+                                            {liveMetric && (
+                                              <span className="font-semibold">
+                                                {t('metrics.liveLabel')} {formatCPUMilli(liveMetric.cpu_milli)}
+                                              </span>
+                                            )}
                                           </div>
-                                          <div className="flex items-center justify-between gap-3">
-                                            <span className="opacity-80">Memory</span>
-                                            <span className="font-semibold">{formatBytes(liveMetric.memory_bytes)}</span>
+                                          <div className="flex items-center justify-between gap-3 opacity-85">
+                                            <span>Request / Limit</span>
+                                            <span>
+                                              {pod.cpu_request_milli ? formatCPUMilli(pod.cpu_request_milli) : t('metrics.tooltip.unset')}
+                                              {' / '}
+                                              {pod.cpu_limit_milli ? formatCPUMilli(pod.cpu_limit_milli) : t('metrics.tooltip.unlimited')}
+                                            </span>
                                           </div>
                                         </div>
-                                        {liveMetric.containers && liveMetric.containers.length > 0 && (
-                                          <div className="space-y-1 border-t border-background/20 pt-1.5">
-                                            <div className="text-[11px] font-medium opacity-80">
-                                              {t('metrics.tooltip.podContainers')}
-                                            </div>
-                                            <div className="space-y-1 font-mono text-[11px]">
-                                              {liveMetric.containers.map((c) => (
-                                                <div key={c.name} className="flex items-center justify-between gap-2">
-                                                  <span className="truncate opacity-85">{c.name}</span>
-                                                  <span className="shrink-0">
-                                                    {formatCPUMilli(c.cpu_milli)} · {formatBytes(c.memory_bytes)}
-                                                  </span>
-                                                </div>
-                                              ))}
-                                            </div>
+
+                                        <div className="space-y-0.5 border-t border-background/20 pt-1.5">
+                                          <div className="flex items-center justify-between gap-3">
+                                            <span className="font-semibold">Memory</span>
+                                            {liveMetric && (
+                                              <span className="font-semibold">
+                                                {t('metrics.liveLabel')} {formatBytes(liveMetric.memory_bytes)}
+                                              </span>
+                                            )}
                                           </div>
-                                        )}
-                                        {liveMetric.timestamp && (
-                                          <div className="border-t border-background/20 pt-1.5 text-[10px] opacity-75">
-                                            {t('metrics.tooltip.sampledAt', {
-                                              time: formatDateTime(liveMetric.timestamp),
+                                          <div className="flex items-center justify-between gap-3 opacity-85">
+                                            <span>Request / Limit</span>
+                                            <span>
+                                              {pod.memory_request_bytes ? formatBytes(pod.memory_request_bytes) : t('metrics.tooltip.unset')}
+                                              {' / '}
+                                              {pod.memory_limit_bytes ? formatBytes(pod.memory_limit_bytes) : t('metrics.tooltip.unlimited')}
+                                            </span>
+                                          </div>
+                                        </div>
+                                      </div>
+
+                                      {liveMetric?.containers && liveMetric.containers.length > 0 && (
+                                        <div className="space-y-1 border-t border-background/20 pt-1.5">
+                                          <div className="text-[11px] font-medium opacity-80">
+                                            {t('metrics.tooltip.podContainers')}
+                                          </div>
+                                          <div className="space-y-1 font-mono text-[11px]">
+                                            {liveMetric.containers.map((c) => {
+                                              const spec = pod.containers.find((pc) => !pc.init && pc.name === c.name);
+                                              return (
+                                                <div key={c.name} className="space-y-0.5">
+                                                  <div className="flex items-center justify-between gap-2">
+                                                    <span className="truncate font-medium opacity-90">{c.name}</span>
+                                                    <span className="shrink-0">
+                                                      {formatCPUMilli(c.cpu_milli)} · {formatBytes(c.memory_bytes)}
+                                                    </span>
+                                                  </div>
+                                                  {spec && (spec.cpu_request_milli || spec.cpu_limit_milli || spec.memory_request_bytes || spec.memory_limit_bytes) ? (
+                                                    <div className="flex items-center justify-between gap-2 text-[10px] opacity-70">
+                                                      <span>Req / Lim</span>
+                                                      <span>
+                                                        {spec.cpu_request_milli ? formatCPUMilli(spec.cpu_request_milli) : '—'}/
+                                                        {spec.cpu_limit_milli ? formatCPUMilli(spec.cpu_limit_milli) : '∞'}
+                                                        {' · '}
+                                                        {spec.memory_request_bytes ? formatBytes(spec.memory_request_bytes) : '—'}/
+                                                        {spec.memory_limit_bytes ? formatBytes(spec.memory_limit_bytes) : '∞'}
+                                                      </span>
+                                                    </div>
+                                                  ) : null}
+                                                </div>
+                                              );
                                             })}
                                           </div>
-                                        )}
-                                      </TooltipContent>
-                                    </Tooltip>
-                                  </TooltipProvider>
-                                ) : (
-                                  <span className="text-muted-foreground">—</span>
-                                )}
+                                        </div>
+                                      )}
+
+                                      {liveMetric?.timestamp && (
+                                        <div className="border-t border-background/20 pt-1.5 text-[10px] opacity-75">
+                                          {t('metrics.tooltip.sampledAt', {
+                                            time: formatDateTime(liveMetric.timestamp),
+                                          })}
+                                        </div>
+                                      )}
+                                    </TooltipContent>
+                                  </Tooltip>
+                                </TooltipProvider>
                               </TableCell>
                             )}
                             <TableCell className="truncate font-mono text-xs text-muted-foreground">

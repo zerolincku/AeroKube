@@ -27,29 +27,37 @@ type PodContainerStatus struct {
 	Ready        bool   `json:"ready"`
 	RestartCount int32  `json:"restart_count"`
 	State        string `json:"state"`
-	Reason       string `json:"reason,omitempty"`
-	Message      string `json:"message,omitempty"`
-	Init         bool   `json:"init,omitempty"`
+	Reason             string `json:"reason,omitempty"`
+	Message            string `json:"message,omitempty"`
+	Init               bool   `json:"init,omitempty"`
+	CPURequestMilli    int64  `json:"cpu_request_milli,omitempty"`
+	CPULimitMilli      int64  `json:"cpu_limit_milli,omitempty"`
+	MemoryRequestBytes int64  `json:"memory_request_bytes,omitempty"`
+	MemoryLimitBytes   int64  `json:"memory_limit_bytes,omitempty"`
 }
 
 // PodSummary 表示 Pod 列表项，突出就绪比、重启次数、Pod IP 与调度节点。
 type PodSummary struct {
-	Name            string                 `json:"name"`
-	Namespace       string                 `json:"namespace"`
-	Status          string                 `json:"status"`
-	Phase           string                 `json:"phase"`
-	ReadyContainers int                    `json:"ready_containers"`
-	TotalContainers int                    `json:"total_containers"`
-	Restarts        int32                  `json:"restarts"`
-	PodIP           string                 `json:"pod_ip"`
-	HostIP          string                 `json:"host_ip"`
-	NodeName        string                 `json:"node_name"`
-	QoSClass        string                 `json:"qos_class"`
-	OwnerKind       string                 `json:"owner_kind,omitempty"`
-	OwnerName       string                 `json:"owner_name,omitempty"`
-	Containers      []PodContainerStatus   `json:"containers"`
-	Labels          map[string]string      `json:"labels"`
-	CreatedAt       time.Time              `json:"created_at"`
+	Name               string               `json:"name"`
+	Namespace          string               `json:"namespace"`
+	Status             string               `json:"status"`
+	Phase              string               `json:"phase"`
+	ReadyContainers    int                  `json:"ready_containers"`
+	TotalContainers    int                  `json:"total_containers"`
+	Restarts           int32                `json:"restarts"`
+	PodIP              string               `json:"pod_ip"`
+	HostIP             string               `json:"host_ip"`
+	NodeName           string               `json:"node_name"`
+	QoSClass           string               `json:"qos_class"`
+	OwnerKind          string               `json:"owner_kind,omitempty"`
+	OwnerName          string               `json:"owner_name,omitempty"`
+	CPURequestMilli    int64                `json:"cpu_request_milli"`
+	CPULimitMilli      int64                `json:"cpu_limit_milli"`
+	MemoryRequestBytes int64                `json:"memory_request_bytes"`
+	MemoryLimitBytes   int64                `json:"memory_limit_bytes"`
+	Containers         []PodContainerStatus `json:"containers"`
+	Labels             map[string]string    `json:"labels"`
+	CreatedAt          time.Time            `json:"created_at"`
 }
 
 // PodDetail 表示单个 Pod 的完整排障信息与干净 YAML。
@@ -404,9 +412,31 @@ func toPodSummary(pod *corev1.Pod) PodSummary {
 	}
 
 	readyCount := 0
+	var (
+		totalCPUReq int64
+		totalCPULim int64
+		totalMemReq int64
+		totalMemLim int64
+	)
 	for _, c := range pod.Spec.Containers {
 		st, ok := appStatuses[c.Name]
 		item := buildContainerStatus(c.Name, c.Image, false, st, ok)
+		if q, ok := c.Resources.Requests[corev1.ResourceCPU]; ok {
+			item.CPURequestMilli = q.MilliValue()
+			totalCPUReq += item.CPURequestMilli
+		}
+		if q, ok := c.Resources.Limits[corev1.ResourceCPU]; ok {
+			item.CPULimitMilli = q.MilliValue()
+			totalCPULim += item.CPULimitMilli
+		}
+		if q, ok := c.Resources.Requests[corev1.ResourceMemory]; ok {
+			item.MemoryRequestBytes = q.Value()
+			totalMemReq += item.MemoryRequestBytes
+		}
+		if q, ok := c.Resources.Limits[corev1.ResourceMemory]; ok {
+			item.MemoryLimitBytes = q.Value()
+			totalMemLim += item.MemoryLimitBytes
+		}
 		if item.Ready {
 			readyCount++
 		}
@@ -439,9 +469,13 @@ func toPodSummary(pod *corev1.Pod) PodSummary {
 		HostIP:          pod.Status.HostIP,
 		NodeName:        pod.Spec.NodeName,
 		QoSClass:        string(pod.Status.QOSClass),
-		OwnerKind:       ownerKind,
-		OwnerName:       ownerName,
-		Containers:      containers,
+		OwnerKind:          ownerKind,
+		OwnerName:          ownerName,
+		CPURequestMilli:    totalCPUReq,
+		CPULimitMilli:      totalCPULim,
+		MemoryRequestBytes: totalMemReq,
+		MemoryLimitBytes:   totalMemLim,
+		Containers:         containers,
 		Labels:          copyStringMap(pod.Labels),
 		CreatedAt:       pod.CreationTimestamp.Time,
 	}

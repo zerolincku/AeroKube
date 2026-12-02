@@ -76,6 +76,10 @@ export interface PodContainerStatus {
   reason?: string;
   message?: string;
   init?: boolean;
+  cpu_request_milli?: number;
+  cpu_limit_milli?: number;
+  memory_request_bytes?: number;
+  memory_limit_bytes?: number;
 }
 
 export interface PodItem {
@@ -92,6 +96,10 @@ export interface PodItem {
   qos_class: string;
   owner_kind?: string;
   owner_name?: string;
+  cpu_request_milli?: number;
+  cpu_limit_milli?: number;
+  memory_request_bytes?: number;
+  memory_limit_bytes?: number;
   containers: PodContainerStatus[];
   labels: Record<string, string>;
   created_at: string;

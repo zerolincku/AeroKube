@@ -33,15 +33,44 @@ func (s *ClusterService) activeClusterDynamicClient(ctx context.Context, cluster
 	return cluster.Code, dynClient, nil
 }
 
-// ListCRDs 分页列出集群内全部已安装的 CustomResourceDefinition。
-func (s *ClusterService) ListCRDs(ctx context.Context, clusterID string, query model.CRDQuery) (model.RBACPage[model.CRDItem], error) {
+const crdListCacheTTL = 30 * time.Second
+
+func (s *ClusterService) getCachedCRDs(ctx context.Context, clusterID string) ([]kubeclient.CRDSummary, error) {
+	now := time.Now()
+	s.crdCacheMu.RLock()
+	if entry, ok := s.crdCache[clusterID]; ok && now.Before(entry.expiresAt) {
+		items := entry.items
+		s.crdCacheMu.RUnlock()
+		return items, nil
+	}
+	s.crdCacheMu.RUnlock()
+
 	_, dynClient, err := s.activeClusterDynamicClient(ctx, clusterID)
 	if err != nil {
-		return model.RBACPage[model.CRDItem]{}, err
+		return nil, err
 	}
 	crds, err := kubeclient.ListCRDs(ctx, dynClient)
 	if err != nil {
-		return model.RBACPage[model.CRDItem]{}, mapResourceErr(err)
+		return nil, mapResourceErr(err)
+	}
+
+	s.crdCacheMu.Lock()
+	if s.crdCache == nil {
+		s.crdCache = make(map[string]crdListCacheEntry)
+	}
+	s.crdCache[clusterID] = crdListCacheEntry{
+		items:     crds,
+		expiresAt: time.Now().Add(crdListCacheTTL),
+	}
+	s.crdCacheMu.Unlock()
+	return crds, nil
+}
+
+// ListCRDs 分页列出集群内全部已安装的 CustomResourceDefinition（带 30s 轻量缓存避免翻页重复拉取全量 OpenAPI Schema）。
+func (s *ClusterService) ListCRDs(ctx context.Context, clusterID string, query model.CRDQuery) (model.RBACPage[model.CRDItem], error) {
+	crds, err := s.getCachedCRDs(ctx, clusterID)
+	if err != nil {
+		return model.RBACPage[model.CRDItem]{}, err
 	}
 
 	q := strings.ToLower(strings.TrimSpace(query.Q))

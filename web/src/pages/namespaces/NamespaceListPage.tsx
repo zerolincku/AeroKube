@@ -293,8 +293,8 @@ export default function NamespaceListPage() {
                     <TableHead className="w-16 pr-4 text-right">{t('namespaces.columns.actions')}</TableHead>
                   </TableRow>
                 </TableHeader>
-                <TableBody>
-                  {loading ? (
+                <TableBody className={loading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
+                  {loading && items.length === 0 ? (
                     <TableRow>
                       <TableCell colSpan={8} className="h-24 text-center text-muted-foreground">
                         {t('rbac.loading')}

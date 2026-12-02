@@ -440,7 +440,7 @@ export default function CRDListPage() {
                           <TableHead className="text-right">{t('crds.columns.actions')}</TableHead>
                         </TableRow>
                       </TableHeader>
-                      <TableBody>
+                      <TableBody className={crdLoading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
                         {crdItems.map((crd) => (
                           <TableRow key={crd.name}>
                             <TableCell>
@@ -593,7 +593,7 @@ export default function CRDListPage() {
                           <TableHead className="text-right">{t('crds.columns.actions')}</TableHead>
                         </TableRow>
                       </TableHeader>
-                      <TableBody>
+                      <TableBody className={objLoading ? 'opacity-60 transition-opacity' : 'transition-opacity'}>
                         {objItems.map((obj) => (
                           <TableRow key={`${obj.namespace ?? ''}:${obj.name}`}>
                             <TableCell className="font-mono text-xs font-medium">

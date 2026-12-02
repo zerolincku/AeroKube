@@ -1195,6 +1195,13 @@ export const en = {
             columns: {
                 taints: 'Taints',
             },
+            podDensity: {
+                title: 'Node Pod Density',
+                scheduled: 'Scheduled Pods',
+                capacity: 'Max Pod Capacity',
+                available: 'Available Slots',
+                clickHint: 'Click to inspect Pods on this node',
+            },
             actions: {
                 viewPods: 'View Node Pods',
                 cordon: 'Cordon',
@@ -1321,6 +1328,8 @@ export const en = {
                 podTitle: 'Pod Live Resource Usage',
                 podContainers: 'Per-Container Breakdown',
                 sampledAt: 'Sampled at: {{time}}',
+                unset: 'Unset',
+                unlimited: 'Unlimited',
             },
         },
         yamlEditor: {

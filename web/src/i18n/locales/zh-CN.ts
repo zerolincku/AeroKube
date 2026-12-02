@@ -1195,6 +1195,13 @@ export const zhCN = {
             columns: {
                 taints: '污点 (Taints)',
             },
+            podDensity: {
+                title: '节点 Pod 密度',
+                scheduled: '已调度 Pod',
+                capacity: '节点可容纳上限',
+                available: '剩余可调度',
+                clickHint: '点击查看该节点上的 Pod 列表',
+            },
             actions: {
                 viewPods: '查看节点 Pod',
                 cordon: '禁止调度 (Cordon)',
@@ -1321,6 +1328,8 @@ export const zhCN = {
                 podTitle: 'Pod 实时资源消耗',
                 podContainers: '容器级用量明细',
                 sampledAt: 'Metrics 采集时间：{{time}}',
+                unset: '未设置',
+                unlimited: '无限制',
             },
         },
         yamlEditor: {

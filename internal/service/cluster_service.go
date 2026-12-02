@@ -50,6 +50,11 @@ type ClusterOptions struct {
 	ClientManager        *kubeclient.Manager
 }
 
+type crdListCacheEntry struct {
+	items     []kubeclient.CRDSummary
+	expiresAt time.Time
+}
+
 // ClusterService 提供多集群纳管、后台健康巡检以及集群原生命名空间编排逻辑。
 type ClusterService struct {
 	store        ClusterStore
@@ -57,6 +62,8 @@ type ClusterService struct {
 	clients      *kubeclient.Manager
 	locker       lock.DistributedLock
 	syncInterval time.Duration
+	crdCacheMu   sync.RWMutex
+	crdCache     map[string]crdListCacheEntry
 }
 
 // NewClusterService 创建集群与命名空间业务服务实例。

@@ -36,6 +36,12 @@ import { NodeWebSshSheet } from '@/components/resource-actions/NodeWebSshSheet';
 import { ALL_NAMESPACES, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { Badge } from '@/components/ui/badge';
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipProvider,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -308,23 +314,56 @@ export default function NodeListPage() {
                             )}
                           </TableCell>
                           <TableCell className="font-mono text-xs">
-                            {canReadWorkloads ? (
-                              <button
-                                type="button"
-                                className="font-medium text-primary hover:underline"
-                                onClick={() =>
-                                  navigate(
-                                    `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${ALL_NAMESPACES}&node=${encodeURIComponent(node.name)}`,
-                                  )
-                                }
-                              >
-                                {node.pod_count} / {node.pod_capacity}
-                              </button>
-                            ) : (
-                              <span>
-                                {node.pod_count} / {node.pod_capacity}
-                              </span>
-                            )}
+                            <TooltipProvider delayDuration={150}>
+                              <Tooltip>
+                                <TooltipTrigger asChild>
+                                  {canReadWorkloads ? (
+                                    <button
+                                      type="button"
+                                      className="font-medium text-primary hover:underline"
+                                      onClick={() =>
+                                        navigate(
+                                          `${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${ALL_NAMESPACES}&node=${encodeURIComponent(node.name)}`,
+                                        )
+                                      }
+                                    >
+                                      {node.pod_count} / {node.pod_capacity}
+                                    </button>
+                                  ) : (
+                                    <span className="cursor-help">
+                                      {node.pod_count} / {node.pod_capacity}
+                                    </span>
+                                  )}
+                                </TooltipTrigger>
+                                <TooltipContent side="top" align="start" className="w-60 space-y-1.5 p-3 text-xs">
+                                  <div className="font-semibold">{t('nodes.podDensity.title')}</div>
+                                  <div className="space-y-1 font-mono text-[11px]">
+                                    <div className="flex items-center justify-between gap-3">
+                                      <span className="opacity-80">{t('nodes.podDensity.scheduled')}</span>
+                                      <span className="font-semibold">{node.pod_count}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-3">
+                                      <span className="opacity-80">{t('nodes.podDensity.capacity')}</span>
+                                      <span>{node.pod_capacity}</span>
+                                    </div>
+                                    <div className="flex items-center justify-between gap-3">
+                                      <span className="opacity-80">{t('nodes.podDensity.available')}</span>
+                                      <span>
+                                        {Math.max(0, node.pod_capacity - node.pod_count)}
+                                        {node.pod_capacity > 0
+                                          ? ` (${Math.round((node.pod_count / node.pod_capacity) * 100)}%)`
+                                          : ''}
+                                      </span>
+                                    </div>
+                                  </div>
+                                  {canReadWorkloads && (
+                                    <div className="border-t border-background/20 pt-1.5 text-[11px] opacity-75">
+                                      {t('nodes.podDensity.clickHint')}
+                                    </div>
+                                  )}
+                                </TooltipContent>
+                              </Tooltip>
+                            </TooltipProvider>
                           </TableCell>
                           <TableCell>
                             <NodeResourceUsageBar

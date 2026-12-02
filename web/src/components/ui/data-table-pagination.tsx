@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { CardFooter } from './card';
 import { Input } from './input';
@@ -27,42 +27,61 @@ interface DataTablePaginationProps<T> {
   className?: string;
 }
 
+function scrollPageToTop(anchorEl?: HTMLElement | null) {
+  const main = anchorEl?.closest('main') ?? document.querySelector('main');
+  if (main && typeof main.scrollTo === 'function') {
+    main.scrollTo({ top: 0, behavior: 'smooth' });
+    return;
+  }
+  if (typeof window !== 'undefined' && typeof window.scrollTo === 'function') {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+}
+
 export function DataTablePagination<T>({ table, className }: DataTablePaginationProps<T>) {
+  const navRef = useRef<HTMLDivElement | null>(null);
+  const goTo = (nextPage: number) => {
+    table.setPage(nextPage);
+    scrollPageToTop(navRef.current);
+  };
+
   return (
-    <Pagination className={className}>
-      <PaginationContent>
-        <PaginationItem>
-          <PaginationPrevious
-            onClick={() => table.setPage(table.currentPage - 1)}
-            className={table.currentPage === 1 ? 'pointer-events-none opacity-50' : 'cursor-pointer'}
-          />
-        </PaginationItem>
-        {table.paginationTokens.map((token, index) =>
-          typeof token === 'number' ? (
-            <PaginationItem key={`page-${token}`}>
-              <PaginationLink
-                isActive={table.currentPage === token}
-                onClick={() => table.setPage(token)}
-              >
-                {token}
-              </PaginationLink>
-            </PaginationItem>
-          ) : (
-            <PaginationItem key={`ellipsis-${index}`}>
-              <PaginationEllipsis />
-            </PaginationItem>
-          )
-        )}
-        <PaginationItem>
-          <PaginationNext
-            onClick={() => table.setPage(table.currentPage + 1)}
-            className={
-              table.currentPage === table.totalPages ? 'pointer-events-none opacity-50' : 'cursor-pointer'
-            }
-          />
-        </PaginationItem>
-      </PaginationContent>
-    </Pagination>
+    <div ref={navRef}>
+      <Pagination className={className}>
+        <PaginationContent>
+          <PaginationItem>
+            <PaginationPrevious
+              onClick={() => goTo(table.currentPage - 1)}
+              className={table.currentPage === 1 ? 'pointer-events-none opacity-50' : 'cursor-pointer'}
+            />
+          </PaginationItem>
+          {table.paginationTokens.map((token, index) =>
+            typeof token === 'number' ? (
+              <PaginationItem key={`page-${token}`}>
+                <PaginationLink
+                  isActive={table.currentPage === token}
+                  onClick={() => goTo(token)}
+                >
+                  {token}
+                </PaginationLink>
+              </PaginationItem>
+            ) : (
+              <PaginationItem key={`ellipsis-${index}`}>
+                <PaginationEllipsis />
+              </PaginationItem>
+            )
+          )}
+          <PaginationItem>
+            <PaginationNext
+              onClick={() => goTo(table.currentPage + 1)}
+              className={
+                table.currentPage === table.totalPages ? 'pointer-events-none opacity-50' : 'cursor-pointer'
+              }
+            />
+          </PaginationItem>
+        </PaginationContent>
+      </Pagination>
+    </div>
   );
 }
 
@@ -129,10 +148,16 @@ export function ServerPaginationBar({
 }: ServerPaginationBarProps) {
   const { t } = useTranslation();
   const [jumpInput, setJumpInput] = useState('');
+  const barRef = useRef<HTMLDivElement | null>(null);
 
   const totalPages = Math.max(1, Math.ceil(total / Math.max(1, pageSize)));
   const safePage = Math.min(Math.max(1, page), totalPages);
   const tokens = buildPaginationTokens(safePage, totalPages);
+
+  const changePage = (target: number) => {
+    onPageChange(target);
+    scrollPageToTop(barRef.current);
+  };
 
   const commitJump = () => {
     const raw = jumpInput.trim();
@@ -142,12 +167,13 @@ export function ServerPaginationBar({
     if (Number.isNaN(parsed)) return;
     const target = Math.min(Math.max(1, parsed), totalPages);
     if (target !== safePage) {
-      onPageChange(target);
+      changePage(target);
     }
   };
 
   return (
     <div
+      ref={barRef}
       className={cn(
         'flex flex-col gap-3 border-t px-4 py-3 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between',
         className,
@@ -162,6 +188,7 @@ export function ServerPaginationBar({
               const nextSize = Number.parseInt(value, 10);
               if (!Number.isNaN(nextSize) && nextSize > 0) {
                 onPageSizeChange(nextSize);
+                scrollPageToTop(barRef.current);
               }
             }}
           >
@@ -184,7 +211,7 @@ export function ServerPaginationBar({
           <PaginationContent>
             <PaginationItem>
               <PaginationPrevious
-                onClick={() => safePage > 1 && onPageChange(safePage - 1)}
+                onClick={() => safePage > 1 && changePage(safePage - 1)}
                 className={safePage <= 1 ? 'pointer-events-none opacity-50' : 'cursor-pointer'}
               />
             </PaginationItem>
@@ -193,7 +220,7 @@ export function ServerPaginationBar({
                 <PaginationItem key={`page-${token}`}>
                   <PaginationLink
                     isActive={safePage === token}
-                    onClick={() => token !== safePage && onPageChange(token)}
+                    onClick={() => token !== safePage && changePage(token)}
                     className="cursor-pointer"
                   >
                     {token}
@@ -207,7 +234,7 @@ export function ServerPaginationBar({
             )}
             <PaginationItem>
               <PaginationNext
-                onClick={() => safePage < totalPages && onPageChange(safePage + 1)}
+                onClick={() => safePage < totalPages && changePage(safePage + 1)}
                 className={
                   safePage >= totalPages ? 'pointer-events-none opacity-50' : 'cursor-pointer'
                 }
