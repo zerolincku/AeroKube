@@ -9,10 +9,11 @@ import { THEME_COLORS, THEME_SWATCH_COLOR } from '@/theme/palette';
 import { SidebarMenu, SidebarMenuItem, SidebarMenuButton } from './ui/sidebar';
 
 interface ThemePickerProps {
-    isCollapsed: boolean;
+    isCollapsed?: boolean;
+    variant?: 'sidebar' | 'header';
 }
 
-export function ThemePicker({ isCollapsed }: ThemePickerProps) {
+export function ThemePicker({ isCollapsed = false, variant = 'sidebar' }: ThemePickerProps) {
     const { t } = useTranslation();
 
     const { theme, setTheme, themeColor, setThemeColor } = useStore(
@@ -26,25 +27,38 @@ export function ThemePicker({ isCollapsed }: ThemePickerProps) {
 
     return (
         <Popover>
-            <SidebarMenu>
-                <SidebarMenuItem>
-                    <PopoverTrigger asChild>
-                        <SidebarMenuButton
-                            tooltip={t('sidebar.appearance')}
-                            className="h-10 rounded-lg px-2.5 justify-start gap-3 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:px-0"
-                        >
-                            <div className="flex h-7 w-7 shrink-0 items-center justify-center group-data-[collapsible=icon]:h-[18px] group-data-[collapsible=icon]:w-[18px]">
-                                <Palette className="h-[18px] w-[18px] shrink-0" />
-                            </div>
-                            <span className="truncate group-data-[collapsible=icon]:hidden">{t('sidebar.appearance')}</span>
-                        </SidebarMenuButton>
-                    </PopoverTrigger>
-                </SidebarMenuItem>
-            </SidebarMenu>
+            {variant === 'header' ? (
+                <PopoverTrigger asChild>
+                    <button
+                        type="button"
+                        className="h-8 w-10 inline-flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors hover:bg-accent/50 rounded-md"
+                        aria-label={t('sidebar.appearance')}
+                        title={t('sidebar.appearance')}
+                    >
+                        <Palette className="h-5 w-5" />
+                    </button>
+                </PopoverTrigger>
+            ) : (
+                <SidebarMenu>
+                    <SidebarMenuItem>
+                        <PopoverTrigger asChild>
+                            <SidebarMenuButton
+                                tooltip={t('sidebar.appearance')}
+                                className="h-10 rounded-lg px-2.5 justify-start gap-3 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:gap-0 group-data-[collapsible=icon]:px-0"
+                            >
+                                <div className="flex h-7 w-7 shrink-0 items-center justify-center group-data-[collapsible=icon]:h-[18px] group-data-[collapsible=icon]:w-[18px]">
+                                    <Palette className="h-[18px] w-[18px] shrink-0" />
+                                </div>
+                                <span className="truncate group-data-[collapsible=icon]:hidden">{t('sidebar.appearance')}</span>
+                            </SidebarMenuButton>
+                        </PopoverTrigger>
+                    </SidebarMenuItem>
+                </SidebarMenu>
+            )}
 
             <PopoverContent
-                side={isCollapsed ? 'right' : 'top'}
-                align={isCollapsed ? 'end' : 'start'}
+                side={variant === 'header' ? 'bottom' : isCollapsed ? 'right' : 'top'}
+                align={variant === 'header' ? 'end' : isCollapsed ? 'end' : 'start'}
                 sideOffset={8}
                 className="w-64 rounded-xl p-4 shadow-xl"
             >

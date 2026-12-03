@@ -1,6 +1,7 @@
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { LogOut, ChevronsUpDown } from 'lucide-react';
+import { LogOut, ChevronsUpDown, UserRound } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { cn } from '../lib/utils';
 import { Button } from './ui/button';
@@ -16,6 +17,7 @@ interface UserMenuProps {
 export function UserMenu({ isCollapsed }: UserMenuProps) {
     const { t } = useTranslation();
     const navigate = useNavigate();
+    const [open, setOpen] = useState(false);
 
     const { currentUser, logout } = useStore(
         useShallow((store) => ({
@@ -40,7 +42,7 @@ export function UserMenu({ isCollapsed }: UserMenuProps) {
     };
 
     return (
-        <Popover>
+        <Popover open={open} onOpenChange={setOpen}>
             <PopoverTrigger asChild>
                 <Button
                     variant="ghost"
@@ -83,7 +85,20 @@ export function UserMenu({ isCollapsed }: UserMenuProps) {
                 </div>
                 <button
                     type="button"
-                    onClick={handleLogout}
+                    onClick={() => {
+                        setOpen(false);
+                        navigate('/account');
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-sm text-foreground hover:bg-accent rounded-md transition-colors"
+                >
+                    <UserRound className="h-4 w-4 text-muted-foreground" /> {t('rbac.account')}
+                </button>
+                <button
+                    type="button"
+                    onClick={() => {
+                        setOpen(false);
+                        void handleLogout();
+                    }}
                     className="flex w-full items-center gap-2 px-3 py-2 text-sm text-destructive hover:bg-destructive/10 rounded-md transition-colors"
                 >
                     <LogOut className="h-4 w-4" /> {t('common.actions.signOut')}

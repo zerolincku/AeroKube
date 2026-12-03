@@ -462,7 +462,8 @@ export const zhCN = {
                 resources: '服务与配置',
                 storage: '存储',
                 extensions: '扩展资源',
-                governance: '平台治理与安全',
+                governance: '访问控制',
+                system: '系统管理',
             },
         },
         overview: {

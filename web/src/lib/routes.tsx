@@ -30,7 +30,7 @@ import {
 import { can, type Identity } from '@/api/modules/rbac';
 import { matchPath } from 'react-router-dom';
 
-export type RouteGroup = 'workspace' | 'infra' | 'workloads' | 'resources' | 'storage' | 'extensions' | 'governance';
+export type RouteGroup = 'workspace' | 'infra' | 'workloads' | 'resources' | 'storage' | 'extensions' | 'governance' | 'system';
 
 export type RouteConfig = {
   path: string;
@@ -42,6 +42,7 @@ export type RouteConfig = {
   children?: RouteConfig[];
   permission?: string;
   hidden?: boolean;
+  hideInSidebar?: boolean;
   parentPath?: string;
 };
 export const navRoutes: RouteConfig[] = [
@@ -87,6 +88,15 @@ export const navRoutes: RouteConfig[] = [
     group: 'workspace',
     icon: LayoutDashboard,
     component: lazy(() => import('@/pages/rbac/Overview')),
+  },
+  {
+    path: '/tasks',
+    label: 'Task center',
+    labelKey: 'tasks.nav',
+    group: 'workspace',
+    icon: ListChecks,
+    permission: 'clusters.read',
+    component: lazy(() => import('@/pages/tasks/TaskListPage')),
   },
   {
     path: '/clusters',
@@ -310,15 +320,6 @@ export const navRoutes: RouteConfig[] = [
     ),
   },
   {
-    path: '/tasks',
-    label: 'Task center',
-    labelKey: 'tasks.nav',
-    group: 'governance',
-    icon: ListChecks,
-    permission: 'clusters.read',
-    component: lazy(() => import('@/pages/tasks/TaskListPage')),
-  },
-  {
     path: '/rbac/audit-logs',
     label: 'Audit logs',
     labelKey: 'rbac.audits',
@@ -331,7 +332,7 @@ export const navRoutes: RouteConfig[] = [
     path: '/settings',
     label: 'System settings',
     labelKey: 'systemSettings.nav',
-    group: 'governance',
+    group: 'system',
     icon: Settings,
     permission: 'ai.config.write',
     component: lazy(() => import('@/pages/settings/SystemSettingsPage')),
@@ -340,7 +341,8 @@ export const navRoutes: RouteConfig[] = [
     path: '/account',
     label: 'Account security',
     labelKey: 'rbac.account',
-    group: 'governance',
+    group: 'system',
+    hideInSidebar: true,
     icon: UserRound,
     component: lazy(() => import('@/pages/rbac/Account')),
   },

@@ -25,7 +25,6 @@ import {
     useSidebar,
 } from './ui/sidebar';
 
-import { ThemePicker } from './ThemePicker';
 import { UserMenu } from './UserMenu';
 import { CommandPalette } from './CommandPalette';
 import { useKeyboardShortcut } from '../hooks/use-keyboard-shortcut';
@@ -142,8 +141,8 @@ export default function Sidebar() {
                 </SidebarHeader>
 
                 <SidebarContent className="px-2.5 pb-2 group-data-[collapsible=icon]:px-2">
-                    {(['workspace', 'infra', 'workloads', 'extensions', 'resources', 'storage', 'governance'] as const).map((groupKey) => {
-                        const groupRoutes = navRoutes.filter((r) => (r.group ?? 'governance') === groupKey);
+                    {(['workspace', 'infra', 'workloads', 'extensions', 'resources', 'storage', 'governance', 'system'] as const).map((groupKey) => {
+                        const groupRoutes = navRoutes.filter((r) => !r.hideInSidebar && (r.group ?? 'governance') === groupKey);
                         if (groupRoutes.length === 0) return null;
                         return (
                             <div key={groupKey} className="mb-1">
@@ -266,7 +265,6 @@ export default function Sidebar() {
                 </SidebarContent>
 
                 <SidebarFooter className="border-t px-2.5 py-2 group-data-[collapsible=icon]:px-2">
-                    <ThemePicker isCollapsed={isCollapsed} />
                     <UserMenu isCollapsed={isCollapsed} />
                 </SidebarFooter>
             </SidebarRoot>

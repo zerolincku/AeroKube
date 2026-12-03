@@ -462,7 +462,8 @@ export const en = {
                 resources: 'Services & Config',
                 storage: 'Storage',
                 extensions: 'Extensions',
-                governance: 'Governance & Security',
+                governance: 'Access Control',
+                system: 'System',
             },
         },
         overview: {
