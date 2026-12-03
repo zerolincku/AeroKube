@@ -165,15 +165,15 @@ func TestWSTicketStoreWithSharedCacheCrossReplica(t *testing.T) {
 	replicaA := NewWSTicketStoreWithCache(30*time.Second, shared)
 	replicaB := NewWSTicketStoreWithCache(30*time.Second, shared)
 
-	user := model.UserContext{UserID: "u-99", Username: "sre"}
+	user := model.UserContext{UserID: "u-99", Username: "sre", SessionHash: "sha256-session-hash-abc", MustChangePassword: true}
 	ticket, _, err := replicaA.IssueCtx(context.Background(), user)
 	if err != nil {
 		t.Fatalf("replicaA IssueCtx error: %v", err)
 	}
 
 	got, ok := replicaB.ConsumeCtx(context.Background(), ticket)
-	if !ok || got.UserID != "u-99" || got.Username != "sre" {
-		t.Fatalf("expected replicaB to consume ticket from shared cache, got ok=%v user=%+v", ok, got)
+	if !ok || got.UserID != "u-99" || got.Username != "sre" || got.SessionHash != "sha256-session-hash-abc" || !got.MustChangePassword {
+		t.Fatalf("expected replicaB to consume full user context from shared cache, got ok=%v user=%+v", ok, got)
 	}
 	if _, ok := replicaA.ConsumeCtx(context.Background(), ticket); ok {
 		t.Fatalf("expected replay after cross-replica consume to fail")

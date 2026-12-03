@@ -186,7 +186,7 @@ it('keeps cross-page selection when a members request fails and is retried', asy
   fireEvent.click(screen.getByRole('button', { name: 'Search' }));
   expect(await screen.findByRole('alert')).toHaveTextContent('Members unavailable');
   expect(screen.queryByText('No records')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'Next' })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Go to next page' })).not.toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Remove operator from selection' })).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Reload' }));
   expect(await screen.findByRole('checkbox', { name: 'Select operator' })).toBeChecked();
@@ -205,7 +205,7 @@ it('switches member tabs with the keyboard and sends page size to the backend', 
   expect(screen.getByRole('tabpanel')).toHaveAccessibleName('Unassigned users');
   act(() => screen.getByRole('combobox', { name: 'Page size' }).focus());
   await user.keyboard('[ArrowDown]');
-  await user.click(await screen.findByRole('option', { name: '50' }));
+  await user.click(await screen.findByRole('option', { name: '50 / page' }));
   await waitFor(() => expect(apiClient.get).toHaveBeenLastCalledWith('/rbac/roles/role-1/users', expect.objectContaining({ params: expect.objectContaining({ page_size: 50, assigned: false, page: 1 }) })));
 });
 
@@ -224,7 +224,7 @@ it('explains the batch limit and lets users reduce cross-page selection', async 
   for (let page = 1; page <= 6; page++) {
     await screen.findByRole('checkbox', { name: `Select member-${page}-0` });
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select current page' }));
-    if (page < 6) fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+    if (page < 6) fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
   }
   expect(screen.getByRole('alert')).toHaveTextContent('More than 100 users selected');
   expect(screen.getByRole('button', { name: 'Remove selected (120)' })).toBeDisabled();

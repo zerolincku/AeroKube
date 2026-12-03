@@ -167,7 +167,7 @@ func (m *Manager) StartRun(ctx context.Context, id auth.Identity, sessionID, use
 		})
 	}
 
-	m.launchBackgroundRun(id, sess, run, modelCfg, policyCfg, userMessage, contextClusterID, contextNamespace)
+	m.launchBackgroundRun(id, sess, run, modelCfg, policyCfg, userMessage, contextClusterID, contextNamespace, nil)
 	return run, nil
 }
 
@@ -180,9 +180,9 @@ func (m *Manager) DecideApproval(ctx context.Context, id auth.Identity, approval
 	if approval.Status != store.ApprovalPending {
 		return store.Approval{}, nil, store.ErrConflict
 	}
-	if time.Now().After(approval.ExpiresAt) {
+	if approval.ExpiresAt != nil && time.Now().After(*approval.ExpiresAt) {
 		_ = m.store.MarkApprovalStatus(ctx, approval.ID, store.ApprovalExpired, "审批已超时")
-		return store.Approval{}, nil, errors.New("审批单已过期")
+		return store.Approval{}, nil, store.ErrConflict
 	}
 
 	sess, err := m.store.GetSession(ctx, approval.SessionID, id.User.ID)
@@ -219,55 +219,17 @@ func (m *Manager) DecideApproval(ctx context.Context, id auth.Identity, approval
 		return updated, nil, nil
 	}
 
-	// approve: 使用审批人当前最新 Bearer Token 通过平台 MCP 执行已批准的操作
+	// approve: 先立即标记为已批准并创建后台续跑 Run，避免长耗时 SSH/K8s 工具阻塞 HTTP 请求触发前端超时
 	updated, err := m.store.DecideApproval(ctx, approval.ID, id.User.ID, store.ApprovalApproved, reason)
 	if err != nil {
 		return store.Approval{}, nil, err
 	}
 
-	var args map[string]any
-	_ = json.Unmarshal(approval.Args, &args)
-
-	meta := mcpclient.CallMetadata{
-		BearerToken: id.BearerToken,
-		SessionID:   sess.ID,
-		RunID:       approval.RunID,
-		ApprovalID:  approval.ID,
-		Mode:        sess.ExecutionMode,
-	}
-	text, isErr, execErr := m.mcpClient.CallTool(ctx, meta, approval.ToolName, args)
-	finalStatus := store.ApprovalExecuted
-	execMsg := text
-	if execErr != nil {
-		finalStatus = store.ApprovalFailed
-		execMsg = execErr.Error()
-	} else if isErr {
-		finalStatus = store.ApprovalFailed
-	}
-	_ = m.store.MarkApprovalStatus(ctx, approval.ID, finalStatus, execMsg)
-	updated.Status = finalStatus
-
-	resPayload, _ := json.Marshal(map[string]any{
-		"tool":        approval.ToolName,
-		"approval_id": approval.ID,
-		"ok":          finalStatus == store.ApprovalExecuted,
-		"output":      execMsg,
-	})
-	_, _ = m.store.AppendMessage(ctx, store.Message{
-		SessionID:  sess.ID,
-		RunID:      approval.RunID,
-		Role:       "tool",
-		Content:    fmt.Sprintf("已批准并执行 %s：%s", approval.ToolName, execMsg),
-		ToolResult: resPayload,
-	})
-
-	// 自动启动续跑 Run，让 AI 基于工具执行结果给出后续总结/验证
 	resumeRun, err := m.store.CreateRun(ctx, sess.ID, id.User.ID, sess.ExecutionMode)
 	if err != nil {
 		return updated, nil, err
 	}
-	resumePrompt := fmt.Sprintf("操作 %s（审批单 %s）已由用户批准并执行完成，执行结果：%s。请基于该结果向用户汇报，必要时进行只读验证。", approval.ToolName, approval.ID, execMsg)
-	m.launchBackgroundRun(id, sess, resumeRun, modelCfg, policyCfg, resumePrompt, sess.ContextClusterID, sess.ContextNamespace)
+	m.launchBackgroundRun(id, sess, resumeRun, modelCfg, policyCfg, "", sess.ContextClusterID, sess.ContextNamespace, &updated)
 	return updated, &resumeRun, nil
 }
 
@@ -279,6 +241,7 @@ func (m *Manager) launchBackgroundRun(
 	policyCfg store.PolicyConfig,
 	prompt string,
 	ctxClusterID, ctxNamespace string,
+	approvedAction *store.Approval,
 ) {
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	m.mu.Lock()
@@ -292,7 +255,7 @@ func (m *Manager) launchBackgroundRun(
 			delete(m.cancels, run.ID)
 			m.mu.Unlock()
 		}()
-		m.executeRun(bgCtx, id, sess, run, modelCfg, policyCfg, prompt, ctxClusterID, ctxNamespace)
+		m.executeRun(bgCtx, id, sess, run, modelCfg, policyCfg, prompt, ctxClusterID, ctxNamespace, approvedAction)
 	}()
 }
 
@@ -305,6 +268,7 @@ func (m *Manager) executeRun(
 	policyCfg store.PolicyConfig,
 	prompt string,
 	ctxClusterID, ctxNamespace string,
+	approvedAction *store.Approval,
 ) {
 	var seq atomic.Int64
 	emit := func(eventType string, payload any) {
@@ -322,6 +286,66 @@ func (m *Manager) executeRun(
 		"session_id": sess.ID,
 		"mode":       run.ExecutionMode,
 	})
+
+	// 若本次 Run 由人工审批触发，先在后台异步执行已批准的平台工具，再把结果交给 AI 继续总结/验证
+	if approvedAction != nil {
+		var args map[string]any
+		_ = json.Unmarshal(approvedAction.Args, &args)
+
+		emit("tool_call", map[string]any{
+			"tool_call_id": approvedAction.ToolCallID,
+			"tool":         approvedAction.ToolName,
+			"title":        approvedAction.Summary,
+			"risk":         approvedAction.RiskLevel,
+			"args":         args,
+		})
+
+		meta := mcpclient.CallMetadata{
+			BearerToken: id.BearerToken,
+			SessionID:   sess.ID,
+			RunID:       approvedAction.RunID,
+			ApprovalID:  approvedAction.ID,
+			Mode:        sess.ExecutionMode,
+		}
+		text, isErr, execErr := m.mcpClient.CallTool(ctx, meta, approvedAction.ToolName, args)
+		finalStatus := store.ApprovalExecuted
+		execMsg := text
+		if execErr != nil {
+			finalStatus = store.ApprovalFailed
+			execMsg = execErr.Error()
+		} else if isErr {
+			finalStatus = store.ApprovalFailed
+		}
+		_ = m.store.MarkApprovalStatus(context.Background(), approvedAction.ID, finalStatus, execMsg)
+
+		resPayload, _ := json.Marshal(map[string]any{
+			"tool":        approvedAction.ToolName,
+			"approval_id": approvedAction.ID,
+			"ok":          finalStatus == store.ApprovalExecuted,
+			"output":      execMsg,
+		})
+		_, _ = m.store.AppendMessage(context.Background(), store.Message{
+			SessionID:  sess.ID,
+			RunID:      approvedAction.RunID,
+			Role:       "tool",
+			Content:    fmt.Sprintf("已批准并执行 %s：%s", approvedAction.ToolName, execMsg),
+			ToolResult: resPayload,
+		})
+
+		emit("tool_result", map[string]any{
+			"tool_call_id": approvedAction.ToolCallID,
+			"tool":         approvedAction.ToolName,
+			"ok":           finalStatus == store.ApprovalExecuted,
+			"summary":      truncateTitle(execMsg, 180),
+		})
+
+		if ctx.Err() != nil {
+			_ = m.store.UpdateRunStatus(context.Background(), run.ID, sess.ID, store.RunStatusCancelled, "", 0, 0)
+			emit("run_cancelled", map[string]any{"run_id": run.ID})
+			return
+		}
+		prompt = fmt.Sprintf("操作 %s（审批单 %s）已由用户批准并执行完成，执行结果：%s。请基于该结果向用户汇报，必要时进行只读验证。", approvedAction.ToolName, approvedAction.ID, execMsg)
+	}
 
 	apiKey, err := m.cipher.Decrypt(modelCfg.APIKeyEncrypted)
 	if err != nil {
@@ -414,9 +438,10 @@ func (m *Manager) executeRun(
 				}
 			}
 			argsRaw, _ := json.Marshal(args)
-			ttlSec := policyCfg.ApprovalTTLSeconds
-			if ttlSec <= 0 {
-				ttlSec = 900
+			var expiresAt *time.Time
+			if policyCfg.ApprovalTTLSeconds > 0 {
+				t := time.Now().Add(time.Duration(policyCfg.ApprovalTTLSeconds) * time.Second)
+				expiresAt = &t
 			}
 			appr, aErr := m.store.CreateApproval(context.Background(), store.Approval{
 				SessionID:     sess.ID,
@@ -431,7 +456,7 @@ func (m *Manager) executeRun(
 				Args:          argsRaw,
 				ArgsHash:      policy.HashArgs(args),
 				DryRunPreview: dryRunPreview,
-				ExpiresAt:     time.Now().Add(time.Duration(ttlSec) * time.Second),
+				ExpiresAt:     expiresAt,
 			})
 			if aErr != nil {
 				return nil, aErr

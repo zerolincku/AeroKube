@@ -26,6 +26,17 @@ type wsTicketEntry struct {
 	expiresAt time.Time
 }
 
+// wsCachedUser 是写入共享缓存（PG/Redis）的内部载体。
+// model.UserContext 的 SessionHash 与 MustChangePassword 带有 json:"-" 防止对外泄露，
+// 因此持久化到共享缓存时必须使用显式内部结构保留这两个字段，否则后续 RBACAuthorize 会因 SessionHash 丢失返回 401。
+type wsCachedUser struct {
+	UserID             string `json:"user_id"`
+	Username           string `json:"username"`
+	Role               string `json:"role,omitempty"`
+	SessionHash        string `json:"session_hash"`
+	MustChangePassword bool   `json:"must_change_password,omitempty"`
+}
+
 // WSTicketStore 管理短效一次性 WebSocket 握手票据，避免长期会话 Token 暴露在 URL Query 与代理日志中。
 // 注入共享 cache.Cache（PostgreSQL TTL / Redis）后支持控制面多副本部署，未注入时自动退化为进程内内存存储。
 type WSTicketStore struct {
@@ -66,7 +77,14 @@ func (s *WSTicketStore) IssueCtx(ctx context.Context, user model.UserContext) (s
 	ticket := hex.EncodeToString(buf)
 
 	if s != nil && s.store != nil {
-		if err := s.store.Set(ctx, wsTicketCacheKeyPref+ticket, user, s.ttl); err != nil {
+		payload := wsCachedUser{
+			UserID:             user.UserID,
+			Username:           user.Username,
+			Role:               user.Role,
+			SessionHash:        user.SessionHash,
+			MustChangePassword: user.MustChangePassword,
+		}
+		if err := s.store.Set(ctx, wsTicketCacheKeyPref+ticket, payload, s.ttl); err != nil {
 			return "", 0, err
 		}
 		return ticket, s.ttl, nil
@@ -97,12 +115,18 @@ func (s *WSTicketStore) ConsumeCtx(ctx context.Context, ticket string) (model.Us
 	}
 
 	if s.store != nil {
-		var user model.UserContext
-		ok, err := s.store.Take(ctx, wsTicketCacheKeyPref+ticket, &user)
-		if err != nil || !ok || user.UserID == "" {
+		var cached wsCachedUser
+		ok, err := s.store.Take(ctx, wsTicketCacheKeyPref+ticket, &cached)
+		if err != nil || !ok || cached.UserID == "" {
 			return model.UserContext{}, false
 		}
-		return user, true
+		return model.UserContext{
+			UserID:             cached.UserID,
+			Username:           cached.Username,
+			Role:               cached.Role,
+			SessionHash:        cached.SessionHash,
+			MustChangePassword: cached.MustChangePassword,
+		}, true
 	}
 
 	now := time.Now()

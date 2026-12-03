@@ -5,21 +5,23 @@ import { toast } from 'sonner';
 import {
   ArrowUp,
   Bot,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Copy,
   Loader2,
   Maximize2,
   MessageSquarePlus,
   Minimize2,
   PanelRightClose,
+  Pencil,
   Server,
   Settings,
   Sparkles,
   Square,
   Trash2,
   Wrench,
-  X,
   XCircle,
 } from 'lucide-react';
 import {
@@ -34,10 +36,12 @@ import {
 } from '@/api/modules/ai';
 import { can } from '@/api/modules/rbac';
 import { clustersApi, type Cluster } from '@/api/modules/clusters';
+import { namespacesApi, type ClusterNamespace } from '@/api/modules/namespaces';
 import { normalizeApiError } from '@/api/error';
 import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
 import { Button } from '@/components/ui/button';
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Textarea } from '@/components/ui/textarea';
 import { cn } from '@/lib/utils';
@@ -58,6 +62,17 @@ const MODE_ORDER: Record<AIExecutionMode, number> = {
   approval: 1,
   full: 2,
 };
+
+function formatApprovalToastDesc(appr: AIApproval): string {
+  const raw = (appr.summary || appr.tool_name || '').trim();
+  // 去掉冗长的原始 shell 命令，保留操作标题与目标节点/资源
+  const cleaned = raw
+    .replace(/\s*·\s*(?:cmd|command)=.*$/i, '')
+    .replace(/\bnode=/i, '')
+    .trim();
+  const base = cleaned || raw;
+  return base.length > 48 ? `${base.slice(0, 48)}…` : base;
+}
 
 export function AiAssistantRoot() {
   const { t } = useTranslation();
@@ -80,14 +95,17 @@ export function AiAssistantRoot() {
   const [approvals, setApprovals] = useState<AIApproval[]>([]);
   const [input, setInput] = useState('');
   const [clusters, setClusters] = useState<Cluster[]>([]);
+  const [namespaces, setNamespaces] = useState<ClusterNamespace[]>([]);
   const [selectedClusterId, setSelectedClusterId] = useState<string>(activeClusterId || '');
   const [selectedNamespace, setSelectedNamespace] = useState<string>(activeNamespace || '');
+  const [contextOpen, setContextOpen] = useState(false);
 
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const [streamingText, setStreamingText] = useState('');
   const [toolTraces, setToolTraces] = useState<ToolTraceItem[]>([]);
   const [toolsExpanded, setToolsExpanded] = useState(true);
+  const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
 
   const viewModeRef = useRef(viewMode);
   useEffect(() => {
@@ -98,6 +116,30 @@ export function AiAssistantRoot() {
   const skipNextFetchSessionRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  const handleCopyMessage = useCallback(async (msg: AIMessage) => {
+    try {
+      await navigator.clipboard.writeText(msg.content);
+      setCopiedMsgId(msg.id);
+      window.setTimeout(() => {
+        setCopiedMsgId((curr) => (curr === msg.id ? null : curr));
+      }, 1500);
+    } catch {
+      // clipboard unavailable
+    }
+  }, []);
+
+  const handleEditMessage = useCallback((msg: AIMessage) => {
+    setInput(msg.content);
+    requestAnimationFrame(() => {
+      const el = inputRef.current;
+      if (el) {
+        el.focus();
+        el.setSelectionRange(el.value.length, el.value.length);
+      }
+    });
+  }, []);
 
   const scrollToBottom = useCallback(() => {
     scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -193,7 +235,9 @@ export function AiAssistantRoot() {
               setIsStreaming(false);
               void refreshRuntime();
               if (viewModeRef.current === 'minimized') {
-                toast.info(t('ai.approval.toastRequired', { summary: appr.summary || appr.tool_name }), {
+                toast.warning(t('ai.approval.toastTitle'), {
+                  description: formatApprovalToastDesc(appr),
+                  duration: 8000,
                   action: {
                     label: t('ai.approval.toastView'),
                     onClick: () => {
@@ -333,11 +377,35 @@ export function AiAssistantRoot() {
     };
   }, [canUseAI]);
 
+  useEffect(() => {
+    if (!canUseAI || !selectedClusterId) return;
+    let cancelled = false;
+    const loadNamespaces = async () => {
+      try {
+        const res = await namespacesApi.list(selectedClusterId, { page: 1, page_size: 100 });
+        if (!cancelled) {
+          setNamespaces(res.items ?? []);
+        }
+      } catch {
+        if (!cancelled) setNamespaces([]);
+      }
+    };
+    void loadNamespaces();
+    return () => {
+      cancelled = true;
+    };
+  }, [canUseAI, selectedClusterId]);
+
   if (!canUseAI) return null;
 
   const maxAllowedRank = MODE_ORDER[runtime?.policy?.max_allowed_mode ?? 'full'];
   const pendingApprovalCount = runtime?.pending_approvals?.length ?? 0;
   const hasBackgroundRunning = isStreaming || (runtime?.active_runs?.some((r) => r.status === 'running') ?? false);
+  const isActiveSessionRunning =
+    isStreaming ||
+    (!!activeSessionId &&
+      (runtime?.active_runs?.some((r) => r.session_id === activeSessionId && r.status === 'running') ?? false));
+  const pendingApprovals = approvals.filter((appr) => appr.status === 'pending');
 
   const handleNewSession = () => {
     abortRef.current?.abort();
@@ -444,6 +512,10 @@ export function AiAssistantRoot() {
       }
     } catch (err) {
       toast.error(normalizeApiError(err).message);
+      if (activeSessionId) {
+        void loadSessionDetail(activeSessionId);
+      }
+      void refreshRuntime();
     }
   };
 
@@ -455,7 +527,17 @@ export function AiAssistantRoot() {
           type="button"
           onClick={() => {
             setViewMode('drawer');
-            void refreshRuntime();
+            void refreshRuntime().then((rt) => {
+              if (activeSessionId) {
+                void loadSessionDetail(activeSessionId);
+                const running = rt?.active_runs?.find(
+                  (r) => r.session_id === activeSessionId && r.status === 'running',
+                );
+                if (running && !isStreaming) {
+                  subscribeToRun(running.id, activeSessionId);
+                }
+              }
+            });
           }}
           aria-label={t('ai.title')}
           className="group relative flex h-12 w-12 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-lg transition-transform hover:scale-105 focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
@@ -666,32 +748,98 @@ export function AiAssistantRoot() {
                 </div>
               )}
 
-              {messages.map((msg) => {
-                if (msg.role === 'user') {
+              {(() => {
+                // 将历史消息与已处理的审批按时间线顺序混排，不再把已同意的审批堆在最底部遮挡新输出
+                const resolvedApprovals = approvals.filter((a) => a.status !== 'pending');
+                type TimelineEntry =
+                  | { kind: 'message'; ts: number; key: string; msg: AIMessage }
+                  | { kind: 'approval'; ts: number; key: string; appr: AIApproval };
+
+                const timeline: TimelineEntry[] = [
+                  ...messages
+                    // 后端在批准后写入的 role=tool 记录已经由紧凑审批条体现，过滤冗余原始长输出避免刷屏
+                    .filter((m) => m.role !== 'tool')
+                    .map((msg) => ({
+                      kind: 'message' as const,
+                      ts: Date.parse(msg.created_at) || 0,
+                      key: `m-${msg.id}`,
+                      msg,
+                    })),
+                  ...resolvedApprovals.map((appr) => ({
+                    kind: 'approval' as const,
+                    ts: Date.parse(appr.created_at) || 0,
+                    key: `a-${appr.id}`,
+                    appr,
+                  })),
+                ].sort((a, b) => a.ts - b.ts);
+
+                return timeline.map((entry) => {
+                  if (entry.kind === 'approval') {
+                    return (
+                      <AiApprovalCard
+                        key={entry.key}
+                        approval={entry.appr}
+                        onDecide={handleDecideApproval}
+                      />
+                    );
+                  }
+                  const { msg } = entry;
+                  const isCopied = copiedMsgId === msg.id;
+                  if (msg.role === 'user') {
+                    return (
+                      <div key={entry.key} className="group flex flex-col items-end gap-1">
+                        <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-muted px-3.5 py-2 text-[13.5px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
+                          {msg.content}
+                        </div>
+                        <div className="flex items-center gap-0.5 pr-1 text-muted-foreground/70 transition-opacity group-hover:text-muted-foreground">
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyMessage(msg)}
+                            title={isCopied ? t('ai.copied') : t('ai.copyMessage')}
+                            aria-label={isCopied ? t('ai.copied') : t('ai.copyMessage')}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-muted hover:text-foreground"
+                          >
+                            {isCopied ? (
+                              <Check className="h-3.5 w-3.5 text-emerald-600" />
+                            ) : (
+                              <Copy className="h-3.5 w-3.5" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleEditMessage(msg)}
+                            title={t('ai.editMessage')}
+                            aria-label={t('ai.editMessage')}
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-muted hover:text-foreground"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  }
                   return (
-                    <div key={msg.id} className="flex justify-end">
-                      <div className="max-w-[85%] rounded-2xl rounded-tr-sm bg-muted px-3.5 py-2 text-[13.5px] leading-relaxed text-foreground whitespace-pre-wrap break-words">
-                        {msg.content}
+                    <div key={entry.key} className="group min-w-0 space-y-1">
+                      <AiMarkdown content={msg.content} />
+                      <div className="flex items-center gap-0.5 text-muted-foreground/70 transition-opacity group-hover:text-muted-foreground">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyMessage(msg)}
+                          title={isCopied ? t('ai.copied') : t('ai.copyMessage')}
+                          aria-label={isCopied ? t('ai.copied') : t('ai.copyMessage')}
+                          className="inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-muted hover:text-foreground"
+                        >
+                          {isCopied ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
                       </div>
                     </div>
                   );
-                }
-                if (msg.role === 'tool') {
-                  return (
-                    <div
-                      key={msg.id}
-                      className="rounded-lg border bg-muted/25 px-3 py-2 font-mono text-[11.5px] text-muted-foreground whitespace-pre-wrap break-words"
-                    >
-                      {msg.content}
-                    </div>
-                  );
-                }
-                return (
-                  <div key={msg.id} className="min-w-0">
-                    <AiMarkdown content={msg.content} />
-                  </div>
-                );
-              })}
+                });
+              })()}
 
               {/* Codex / AGY 风格折叠式工具调用步骤条（置于流式正文上方） */}
               {toolTraces.length > 0 && (
@@ -754,8 +902,20 @@ export function AiAssistantRoot() {
                 </div>
               )}
 
-              {/* 对话窗口内联审批卡片 */}
-              {approvals.map((appr) => (
+              {/* AGY 风格对话流内执行中状态提示，放在内容最底部避免用户误以为卡死 */}
+              {isActiveSessionRunning && pendingApprovals.length === 0 && (
+                <div className="flex items-center gap-2 py-1 text-[13px] text-muted-foreground">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary/80" />
+                  <span className="animate-pulse font-medium">
+                    {runningTool
+                      ? t('ai.toolRunning', { name: runningTool.title || runningTool.tool })
+                      : t('ai.working')}
+                  </span>
+                </div>
+              )}
+
+              {/* 仅待处理的审批卡片显示在最底部 */}
+              {pendingApprovals.map((appr) => (
                 <AiApprovalCard key={appr.id} approval={appr} onDecide={handleDecideApproval} />
               ))}
 
@@ -768,6 +928,7 @@ export function AiAssistantRoot() {
             <div className={cn('mx-auto w-full', isFullscreen ? 'max-w-3xl' : 'max-w-full')}>
               <div className="rounded-xl border bg-background shadow-xs transition-shadow focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/15">
                 <Textarea
+                  ref={inputRef}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
@@ -780,11 +941,11 @@ export function AiAssistantRoot() {
                   className="min-h-[48px] max-h-36 resize-none border-0 bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] shadow-none focus-visible:ring-0"
                   rows={2}
                 />
-                <div className="flex items-center justify-between gap-2 px-2.5 pb-2 pt-1">
-                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <div className="flex items-center justify-between gap-2 border-t border-border/50 px-2.5 py-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto no-scrollbar">
                     <Select value={selectedMode} onValueChange={(v) => void handleModeChange(v as AIExecutionMode)}>
                       <SelectTrigger
-                        className="h-7 w-auto gap-1 rounded-md border-0 bg-muted/60 px-2 text-[11.5px] font-medium shadow-none hover:bg-muted focus:ring-0"
+                        className="h-7 !w-auto shrink-0 gap-1 rounded-md border border-border/60 bg-muted/40 px-2 text-[11.5px] font-medium text-foreground/90 shadow-none hover:bg-muted focus:ring-0"
                         aria-label={t('ai.modeLabel')}
                       >
                         <SelectValue />
@@ -801,48 +962,83 @@ export function AiAssistantRoot() {
                     </Select>
 
                     {clusters.length > 0 && (
-                      <Select
-                        value={selectedClusterId || '__all__'}
-                        onValueChange={(val) => {
-                          const nextId = val === '__all__' ? '' : val;
-                          setSelectedClusterId(nextId);
-                          if (nextId !== activeClusterId) {
-                            setSelectedNamespace('');
-                          } else {
-                            setSelectedNamespace(activeNamespace || '');
-                          }
-                        }}
-                      >
-                        <SelectTrigger
-                          className="h-7 max-w-[200px] gap-1.5 rounded-md border-0 bg-muted/60 px-2 text-[11.5px] font-medium shadow-none hover:bg-muted focus:ring-0"
-                          aria-label={t('ai.contextLabel')}
-                        >
-                          <Server className="h-3 w-3 shrink-0 text-primary/70" />
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="__all__">{t('ai.allClusters')}</SelectItem>
-                          {clusters.map((c) => (
-                            <SelectItem key={c.id} value={c.id}>
-                              {c.name || c.code}
-                            </SelectItem>
-                          ))}
-                        </SelectContent>
-                      </Select>
-                    )}
+                      <Popover open={contextOpen} onOpenChange={setContextOpen}>
+                        <PopoverTrigger asChild>
+                          <button
+                            type="button"
+                            className="inline-flex h-7 max-w-[220px] shrink-0 items-center gap-1.5 rounded-md border border-border/60 bg-muted/40 px-2 text-[11.5px] font-medium text-foreground/90 transition-colors hover:bg-muted"
+                            aria-label={t('ai.contextLabel')}
+                          >
+                            <Server className="h-3 w-3 shrink-0 text-primary/75" />
+                            <span className="truncate">
+                              {selectedClusterId
+                                ? [
+                                    clusters.find((c) => c.id === selectedClusterId)?.name ||
+                                      clusters.find((c) => c.id === selectedClusterId)?.code ||
+                                      selectedClusterId.slice(0, 8),
+                                    selectedNamespace || t('ai.allNamespacesShort'),
+                                  ].join(' / ')
+                                : t('ai.allClusters')}
+                            </span>
+                            <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                          </button>
+                        </PopoverTrigger>
+                        <PopoverContent side="top" align="start" className="w-64 space-y-3 p-3">
+                          <div className="space-y-1.5">
+                            <div className="text-[11px] font-medium text-muted-foreground">
+                              {t('clusters.nav')}
+                            </div>
+                            <Select
+                              value={selectedClusterId || '__all__'}
+                              onValueChange={(val) => {
+                                const nextId = val === '__all__' ? '' : val;
+                                setSelectedClusterId(nextId);
+                                setSelectedNamespace('');
+                                if (!nextId) setNamespaces([]);
+                              }}
+                            >
+                              <SelectTrigger className="h-8 w-full text-xs">
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="__all__">{t('ai.allClusters')}</SelectItem>
+                                {clusters.map((c) => (
+                                  <SelectItem key={c.id} value={c.id}>
+                                    {c.name || c.code}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
 
-                    {selectedClusterId && selectedNamespace && (
-                      <span className="inline-flex max-w-36 items-center gap-1 rounded-md bg-muted/60 px-2 py-1 text-[11px] text-muted-foreground">
-                        <span className="truncate font-mono">{selectedNamespace}</span>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedNamespace('')}
-                          className="hover:text-foreground"
-                          aria-label={t('ai.clearContext')}
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </span>
+                          {selectedClusterId && (
+                            <div className="space-y-1.5">
+                              <div className="text-[11px] font-medium text-muted-foreground">
+                                {t('namespaces.nav')}
+                              </div>
+                              <Select
+                                value={selectedNamespace || '__all__'}
+                                onValueChange={(val) => {
+                                  setSelectedNamespace(val === '__all__' ? '' : val);
+                                  setContextOpen(false);
+                                }}
+                              >
+                                <SelectTrigger className="h-8 w-full text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="__all__">{t('ai.allNamespaces')}</SelectItem>
+                                  {namespaces.map((ns) => (
+                                    <SelectItem key={ns.name} value={ns.name}>
+                                      {ns.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                          )}
+                        </PopoverContent>
+                      </Popover>
                     )}
                   </div>
 

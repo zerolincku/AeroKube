@@ -131,6 +131,6 @@ type Approval struct {
 	Status         string          `json:"status"`
 	DecisionReason string          `json:"decision_reason,omitempty"`
 	DecidedAt      *time.Time      `json:"decided_at,omitempty"`
-	ExpiresAt      time.Time       `json:"expires_at"`
+	ExpiresAt      *time.Time      `json:"expires_at,omitempty"`
 	CreatedAt      time.Time       `json:"created_at"`
 }

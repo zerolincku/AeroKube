@@ -35,6 +35,11 @@ type Authorizer interface {
 type ClusterService interface {
 	List(ctx context.Context, query model.ClusterQuery) (model.ClusterListResult, error)
 	Get(ctx context.Context, id string) (model.Cluster, error)
+	TestConnection(ctx context.Context, input model.ClusterTestConnectionInput) (model.ClusterTestConnectionResult, error)
+	Create(ctx context.Context, input model.ClusterCreateInput) (model.Cluster, error)
+	Patch(ctx context.Context, id string, input model.ClusterPatchInput) (model.Cluster, error)
+	UpdateCredential(ctx context.Context, id string, input model.ClusterCredentialInput) (model.Cluster, error)
+	Delete(ctx context.Context, id string, expectedVersion int64) error
 	ListNodes(ctx context.Context, clusterID string) ([]model.ClusterNode, error)
 	GetNodeMetrics(ctx context.Context, clusterID string) (model.NodeMetricsSnapshot, error)
 	SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error)

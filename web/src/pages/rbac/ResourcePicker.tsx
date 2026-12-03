@@ -4,7 +4,8 @@ import { type Kind, type Page, type Resource } from '@/api/modules/rbac';
 import { useRemote } from '@/hooks/use-remote';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { Empty, ErrorNotice, Modal, Pagination, Status } from '@/components/rbac/shared';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
+import { Empty, ErrorNotice, Modal, Status } from '@/components/rbac/shared';
 
 export function ResourcePicker({
   kind,
@@ -78,7 +79,12 @@ export function ResourcePicker({
           {!result.error && !result.data?.items.length && <Empty />}
         </div>
       )}
-      <Pagination page={page} size={10} total={result.data?.total || 0} setPage={setPage} />
+      <ServerPaginationBar
+        page={page}
+        pageSize={10}
+        total={result.data?.total || 0}
+        onPageChange={setPage}
+      />
     </Modal>
   );
 }

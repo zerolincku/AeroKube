@@ -4,7 +4,6 @@ import { AlertCircle, LoaderCircle, RefreshCw } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   Dialog,
   DialogContent,
@@ -161,60 +160,6 @@ export function Empty({ loading = false }: { loading?: boolean }) {
     >
       {loading && <LoaderCircle className="size-4 animate-spin" />}
       {t(loading ? 'rbac.loading' : 'rbac.empty')}
-    </div>
-  );
-}
-export function Pagination({
-  page,
-  size,
-  total,
-  setPage,
-  setSize,
-}: {
-  page: number;
-  size: number;
-  total: number;
-  setPage: (page: number) => void;
-  setSize?: (size: number) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="flex flex-wrap items-center justify-between gap-3 border-t p-4 text-sm">
-      <span className="text-muted-foreground">
-        {t('rbac.pagination', { page, total, pages: Math.max(1, Math.ceil(total / size)) })}
-      </span>
-      <div className="flex items-center gap-2">
-        {setSize && (
-          <Select
-            value={String(size)}
-            onValueChange={(value) => {
-              setSize(Number(value));
-              setPage(1);
-            }}
-          >
-            <SelectTrigger aria-label={t('rbac.pageSize')} className="w-20">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {[10, 20, 50, 100].map((value) => (
-                <SelectItem key={value} value={String(value)}>{value}</SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-        <Button type="button" size="sm" variant="outline" disabled={page <= 1} onClick={() => setPage(page - 1)}>
-          {t('rbac.previous')}
-        </Button>
-        <Button
-          type="button"
-          size="sm"
-          variant="outline"
-          disabled={page * size >= total}
-          onClick={() => setPage(page + 1)}
-        >
-          {t('rbac.next')}
-        </Button>
-      </div>
     </div>
   );
 }

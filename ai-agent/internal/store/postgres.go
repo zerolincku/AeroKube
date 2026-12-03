@@ -294,7 +294,7 @@ func (s *Store) GetPolicyConfig(ctx context.Context) (PolicyConfig, error) {
 			RequireApprovalForDestructive: true,
 			MaxStepsPerRun:                0,
 			MaxWritesPerRun:               5,
-			ApprovalTTLSeconds:            900,
+			ApprovalTTLSeconds:            0,
 		}, nil
 	}
 	return p, err
@@ -686,7 +686,7 @@ func (s *Store) ListApprovalsBySession(ctx context.Context, sessionID, userID st
 func (s *Store) ListPendingApprovals(ctx context.Context, userID string) ([]Approval, error) {
 	_, _ = s.pool.Exec(ctx, `
 		UPDATE ai_approvals SET status = 'expired'
-		WHERE user_id = $1::uuid AND status = 'pending' AND expires_at < now()
+		WHERE user_id = $1::uuid AND status = 'pending' AND expires_at IS NOT NULL AND expires_at < now()
 	`, userID)
 	rows, err := s.pool.Query(ctx, `
 		SELECT id::text, session_id::text, run_id::text, user_id::text, tool_call_id, tool_name,
@@ -720,7 +720,7 @@ func (s *Store) DecideApproval(ctx context.Context, approvalID, userID, status, 
 	err := s.pool.QueryRow(ctx, `
 		UPDATE ai_approvals
 		SET status = $3, decision_reason = $4, decided_at = now()
-		WHERE id = $1::uuid AND user_id = $2::uuid AND status = 'pending' AND expires_at >= now()
+		WHERE id = $1::uuid AND user_id = $2::uuid AND status = 'pending' AND (expires_at IS NULL OR expires_at >= now())
 		RETURNING id::text, session_id::text, run_id::text, user_id::text, tool_call_id, tool_name,
 		          risk_level, cluster_id, namespace, summary, args, args_hash, dry_run_preview,
 		          status, decision_reason, decided_at, expires_at, created_at

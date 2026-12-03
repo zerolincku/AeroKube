@@ -8,12 +8,12 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import {
   Empty,
   ErrorNotice,
   Modal,
   PageHeader,
-  Pagination,
   Status,
 } from '@/components/rbac/shared';
 
@@ -206,7 +206,16 @@ export default function RoleMembersPage() {
           </div>
         )}
         {!members.loading && !members.error && (
-          <Pagination page={page} size={size} total={members.data?.total || 0} setPage={setPage} setSize={setSize} />
+          <ServerPaginationBar
+            page={page}
+            pageSize={size}
+            total={members.data?.total || 0}
+            onPageChange={setPage}
+            onPageSizeChange={(nextSize) => {
+              setSize(nextSize);
+              setPage(1);
+            }}
+          />
         )}
         </TabsContent>
       </Tabs>

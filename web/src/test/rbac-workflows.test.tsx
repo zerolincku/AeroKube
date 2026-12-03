@@ -44,14 +44,14 @@ beforeEach(() => {
 it('uses shared selects for status and page size and resets pagination on filtering', async () => {
   const get = vi.spyOn(apiClient, 'get').mockResolvedValue({ items: [], total: 120 });
   render(<Resources kind="roles" />);
-  await waitFor(() => expect(screen.getByRole('button', { name: 'Next' })).toBeEnabled());
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Go to next page' })).toBeEnabled());
+  fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
   await waitFor(() => expect(get).toHaveBeenLastCalledWith('/rbac/roles', expect.objectContaining({ params: expect.objectContaining({ page: 2 }) })));
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Status' }), { key: 'ArrowDown' });
   fireEvent.keyDown(await screen.findByRole('option', { name: 'Disabled' }), { key: 'Enter' });
   await waitFor(() => expect(get).toHaveBeenLastCalledWith('/rbac/roles', expect.objectContaining({ params: expect.objectContaining({ enabled: 'false', page: 1 }) })));
   fireEvent.keyDown(screen.getByRole('combobox', { name: 'Page size' }), { key: 'ArrowDown' });
-  fireEvent.keyDown(await screen.findByRole('option', { name: '50' }), { key: 'Enter' });
+  fireEvent.keyDown(await screen.findByRole('option', { name: '50 / page' }), { key: 'Enter' });
   await waitFor(() => expect(get).toHaveBeenLastCalledWith('/rbac/roles', expect.objectContaining({ params: expect.objectContaining({ enabled: 'false', page: 1, page_size: 50 }) })));
   fireEvent.click(screen.getByRole('button', { name: 'Clear filters' }));
   expect(screen.getByRole('combobox', { name: 'Status' })).toHaveTextContent('All statuses');

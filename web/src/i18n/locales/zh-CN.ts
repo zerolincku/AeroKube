@@ -1463,6 +1463,7 @@ export const zhCN = {
         ai: {
             title: 'AI 运维助手',
             running: '执行中',
+            working: '思考处理中...',
             modeLabel: '执行模式',
             modes: {
                 read_only: '只读模式',
@@ -1494,10 +1495,15 @@ export const zhCN = {
             },
             contextLabel: '当前上下文',
             allClusters: '全部集群',
+            allNamespaces: '全部命名空间',
+            allNamespacesShort: '全部 NS',
             clearContext: '清除上下文',
             inputPlaceholder: '输入排障或运维指令，Enter 发送，Shift+Enter 换行...',
             send: '发送',
             stop: '停止执行',
+            copyMessage: '复制内容',
+            copied: '已复制',
+            editMessage: '编辑并重发',
             runCompletedToast: 'AI 后台运维任务已完成',
             runFailed: 'AI 任务执行失败',
             approval: {
@@ -1507,7 +1513,7 @@ export const zhCN = {
                 dryRunPreview: 'Dry-Run 预检摘要',
                 approve: '批准执行',
                 reject: '驳回',
-                toastRequired: 'AI 请求审批：{{summary}}',
+                toastTitle: 'AI 请求审批确认',
                 toastView: '去查看',
                 status: {
                     pending: '待审批',
@@ -1590,6 +1596,7 @@ export const zhCN = {
                 maxStepsPlaceholder: '0 表示不限制',
                 maxWrites: '单次任务最大写操作数',
                 approvalTtl: '审批单有效期（秒）',
+                approvalTtlPlaceholder: '0 表示不过期',
                 saved: 'AI 安全策略已保存',
             },
         },

@@ -4,6 +4,7 @@ import { Plus, RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { useStore } from '@/store/useStore';
 import {
   can,
@@ -20,7 +21,6 @@ import {
   ErrorNotice,
   Modal,
   PageHeader,
-  Pagination,
   Status,
 } from '@/components/rbac/shared';
 import { ResetPasswordDialog } from './ResourceDialogs';
@@ -308,12 +308,15 @@ export default function Resources({ kind }: { kind: Kind }) {
             </table>
           </div>
         )}
-        <Pagination
+        <ServerPaginationBar
           page={page}
-          size={size}
+          pageSize={size}
           total={result.data?.total || 0}
-          setPage={setPage}
-          setSize={setSize}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setSize(nextSize);
+            setPage(1);
+          }}
         />
       </div>
       {choosingRole && (

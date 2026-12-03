@@ -505,9 +505,9 @@ export default function SystemSettingsPage() {
                     <Label>{t('systemSettings.policy.approvalTtl')}</Label>
                     <Input
                       type="number"
-                      min={60}
+                      min={0}
                       max={86400}
-                      placeholder="900"
+                      placeholder={t('systemSettings.policy.approvalTtlPlaceholder')}
                       value={policy.approval_ttl_seconds}
                       onChange={(e) => setPolicy((p) => ({ ...p, approval_ttl_seconds: Number(e.target.value) }))}
                     />

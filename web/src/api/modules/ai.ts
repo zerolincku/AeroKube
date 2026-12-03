@@ -104,7 +104,7 @@ export type AIApproval = {
   status: AIApprovalStatus;
   decision_reason?: string;
   decided_at?: string;
-  expires_at: string;
+  expires_at?: string | null;
   created_at: string;
 };
 

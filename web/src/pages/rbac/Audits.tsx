@@ -6,8 +6,9 @@ import type { Audit, Page, Query } from '@/api/modules/rbac';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { DateTimeRangePicker, type DateTimeRange } from '@/components/ui/date-time-range-picker';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { Empty, ErrorNotice, Modal, PageHeader, Pagination } from '@/components/rbac/shared';
+import { Empty, ErrorNotice, Modal, PageHeader } from '@/components/rbac/shared';
 import { AiSourceBadge } from '@/components/ai/AiSourceBadge';
 import {
   auditAction,
@@ -215,12 +216,15 @@ export default function Audits() {
           </div>
           </>
         )}
-        <Pagination
+        <ServerPaginationBar
           page={page}
-          size={size}
+          pageSize={size}
           total={result.data?.total || 0}
-          setPage={setPage}
-          setSize={setSize}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setSize(nextSize);
+            setPage(1);
+          }}
         />
       </div>
       {selected && (

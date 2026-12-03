@@ -335,7 +335,7 @@ func (h *Handler) updatePolicy(c *gin.Context) {
 		RequireApprovalForDestructive bool   `json:"require_approval_for_destructive"`
 		MaxStepsPerRun                int    `json:"max_steps_per_run" binding:"min=0,max=200"`
 		MaxWritesPerRun               int    `json:"max_writes_per_run" binding:"min=0,max=100"`
-		ApprovalTTLSeconds            int    `json:"approval_ttl_seconds" binding:"min=60,max=86400"`
+		ApprovalTTLSeconds            int    `json:"approval_ttl_seconds" binding:"min=0,max=86400"`
 	}
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": "策略参数非法: " + err.Error()})

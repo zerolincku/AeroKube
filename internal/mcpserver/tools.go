@@ -1273,4 +1273,161 @@ func (s *Server) registerDefaultTools() {
 			})
 		},
 	})
+
+	// ======================== E. 集群纳管与生命周期管理 ========================
+	s.registerTool(toolDefinition{
+		permission: "clusters.write",
+		descriptor: ToolDescriptor{
+			Name:        "test_cluster_connection",
+			Description: "测试指定 KubeConfig 的连通性、Kubernetes 版本、节点数及是否重复纳管（只读探测，不会落库）",
+			InputSchema: objSchema(map[string]any{
+				"kubeconfig":               strProp("完整 KubeConfig YAML 文本（注意 server 地址须为控制面可达地址，不能是 127.0.0.1）"),
+				"proxy_url":                strProp("可选 HTTP/HTTPS/SOCKS5 代理地址"),
+				"insecure_skip_tls_verify": boolProp("是否跳过 TLS 证书校验，默认 false"),
+				"exclude_cluster_id":       strProp("可选，更新已有集群凭证时排除该集群 UUID 的重复检测"),
+			}, "kubeconfig"),
+			Annotations: readAnn("测试集群连通性"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[model.ClusterTestConnectionInput](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.clusters.TestConnection(ctx, in)
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "clusters.write",
+		descriptor: ToolDescriptor{
+			Name:        "create_cluster",
+			Description: "将一个新的 Kubernetes 集群通过 KubeConfig 纳管添加到 AeroKube 平台（建议先用 test_cluster_connection 预检）",
+			InputSchema: objSchema(map[string]any{
+				"code":                     strProp("集群唯一编码（小写字母开头，仅含小写字母/数字/连字符，如 dev-150）"),
+				"name":                     strProp("集群显示名称（如 150 集群）"),
+				"environment":              strProp("环境标识: dev / test / staging / prod，默认 dev"),
+				"kubeconfig":               strProp("完整 KubeConfig YAML 文本"),
+				"description":              strProp("可选说明备注"),
+				"region":                   strProp("可选地域/机房标识"),
+				"labels":                   map[string]any{"type": "object", "description": "可选集群标签键值对"},
+				"proxy_url":                strProp("可选代理地址"),
+				"insecure_skip_tls_verify": boolProp("是否跳过 TLS 证书校验，默认 false"),
+			}, "code", "name", "kubeconfig"),
+			Annotations: writeAnn("添加纳管集群"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[model.ClusterCreateInput](raw)
+			if err != nil {
+				return nil, err
+			}
+			if strings.TrimSpace(in.Environment) == "" {
+				in.Environment = "dev"
+			}
+			return s.clusters.Create(ctx, in)
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "clusters.write",
+		descriptor: ToolDescriptor{
+			Name:        "update_cluster",
+			Description: "更新已纳管集群的名称、环境、备注、地域、标签、代理或启用状态",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id":               strProp("集群 UUID"),
+				"name":                     strProp("新的集群名称（可选）"),
+				"description":              strProp("新的说明备注（可选）"),
+				"environment":              strProp("新的环境标识: dev / test / staging / prod（可选）"),
+				"region":                   strProp("新的地域标识（可选）"),
+				"labels":                   map[string]any{"type": "object", "description": "新的标签键值对（可选）"},
+				"proxy_url":                strProp("新的代理地址（可选）"),
+				"insecure_skip_tls_verify": boolProp("是否跳过 TLS 校验（可选）"),
+				"enabled":                  boolProp("是否启用巡检纳管（可选）"),
+				"version":                  intProp("乐观锁版本号（可选，留空自动获取最新版本）"),
+			}, "cluster_id"),
+			Annotations: writeAnn("更新集群配置"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID string `json:"cluster_id"`
+				model.ClusterPatchInput
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			if in.Version <= 0 {
+				curr, gErr := s.clusters.Get(ctx, in.ClusterID)
+				if gErr != nil {
+					return nil, gErr
+				}
+				in.Version = curr.Version
+			}
+			return s.clusters.Patch(ctx, in.ClusterID, in.ClusterPatchInput)
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "clusters.write",
+		descriptor: ToolDescriptor{
+			Name:        "update_cluster_credential",
+			Description: "更新/轮换已纳管集群的 KubeConfig 凭证",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id":               strProp("集群 UUID"),
+				"kubeconfig":               strProp("新的完整 KubeConfig YAML 文本"),
+				"proxy_url":                strProp("可选新的代理地址"),
+				"insecure_skip_tls_verify": boolProp("可选是否跳过 TLS 校验"),
+				"version":                  intProp("乐观锁版本号（可选，留空自动获取最新版本）"),
+			}, "cluster_id", "kubeconfig"),
+			Annotations: writeAnn("更新集群凭证"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID string `json:"cluster_id"`
+				model.ClusterCredentialInput
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			if in.Version <= 0 {
+				curr, gErr := s.clusters.Get(ctx, in.ClusterID)
+				if gErr != nil {
+					return nil, gErr
+				}
+				in.Version = curr.Version
+			}
+			return s.clusters.UpdateCredential(ctx, in.ClusterID, in.ClusterCredentialInput)
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "clusters.write",
+		descriptor: ToolDescriptor{
+			Name:        "delete_cluster",
+			Description: "从 AeroKube 平台移除纳管集群（高危操作，仅解绑平台记录不会销毁目标集群）",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id": strProp("集群 UUID"),
+				"version":    intProp("乐观锁版本号（可选，留空自动获取最新版本）"),
+			}, "cluster_id"),
+			Annotations: destructiveAnn("移除纳管集群"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID string `json:"cluster_id"`
+				Version   int64  `json:"version"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			if in.Version <= 0 {
+				curr, gErr := s.clusters.Get(ctx, in.ClusterID)
+				if gErr != nil {
+					return nil, gErr
+				}
+				in.Version = curr.Version
+			}
+			if err := s.clusters.Delete(ctx, in.ClusterID, in.Version); err != nil {
+				return nil, err
+			}
+			return map[string]any{"deleted": true, "cluster_id": in.ClusterID}, nil
+		},
+	})
 }

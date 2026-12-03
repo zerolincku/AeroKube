@@ -4,7 +4,8 @@ import { rbac, type Entry, type Page } from '@/api/modules/rbac';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Checkbox } from '@/components/ui/checkbox';
-import { Empty, ErrorNotice, Pagination, Status } from '@/components/rbac/shared';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
+import { Empty, ErrorNotice, Status } from '@/components/rbac/shared';
 
 export function BindingSelector({
   kind,
@@ -223,7 +224,16 @@ export function BindingSelector({
         )
       )}
       {!loading && !error && (
-        <Pagination page={page} size={size} total={total} setPage={setPage} setSize={setSize} />
+        <ServerPaginationBar
+          page={page}
+          pageSize={size}
+          total={total}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setSize(nextSize);
+            setPage(1);
+          }}
+        />
       )}
       {selected.length > 0 && (
         <div className="flex flex-wrap gap-2">

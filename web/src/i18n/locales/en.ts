@@ -1463,6 +1463,7 @@ export const en = {
         ai: {
             title: 'AI Ops Assistant',
             running: 'Running',
+            working: 'Working...',
             modeLabel: 'Execution mode',
             modes: {
                 read_only: 'Read-only',
@@ -1494,10 +1495,15 @@ export const en = {
             },
             contextLabel: 'Context',
             allClusters: 'All clusters',
+            allNamespaces: 'All namespaces',
+            allNamespacesShort: 'All NS',
             clearContext: 'Clear context',
             inputPlaceholder: 'Ask for diagnostics or operations, Enter to send, Shift+Enter for newline...',
             send: 'Send',
             stop: 'Stop',
+            copyMessage: 'Copy message',
+            copied: 'Copied',
+            editMessage: 'Edit and resend',
             runCompletedToast: 'AI background task completed',
             runFailed: 'AI task failed',
             approval: {
@@ -1507,7 +1513,7 @@ export const en = {
                 dryRunPreview: 'Dry-run preview',
                 approve: 'Approve & Execute',
                 reject: 'Reject',
-                toastRequired: 'AI approval required: {{summary}}',
+                toastTitle: 'AI Approval Required',
                 toastView: 'View',
                 status: {
                     pending: 'Pending',
@@ -1590,6 +1596,7 @@ export const en = {
                 maxStepsPlaceholder: '0 = unlimited',
                 maxWrites: 'Max writes per run',
                 approvalTtl: 'Approval TTL (seconds)',
+                approvalTtlPlaceholder: '0 = never expires',
                 saved: 'AI safety policy saved',
             },
         },

@@ -30,7 +30,7 @@ it('requests only the current backend page and preserves off-page assignments', 
   fireEvent.click(await screen.findByRole('checkbox', { name: 'Reader · reader' }));
   expect(list).toHaveBeenCalledTimes(1);
   expect(list).toHaveBeenLastCalledWith('roles', { page: 1, page_size: 20, search: '' }, expect.any(AbortSignal));
-  fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Go to next page' }));
   expect(await screen.findByRole('checkbox', { name: 'Writer · writer' })).not.toBeChecked();
   expect(submitted).not.toHaveBeenCalled();
   expect(list).toHaveBeenLastCalledWith('roles', { page: 2, page_size: 20, search: '' }, expect.any(AbortSignal));
@@ -42,7 +42,7 @@ it('requests only the current backend page and preserves off-page assignments', 
   await waitFor(() => expect(list).toHaveBeenLastCalledWith('roles', { page: 1, page_size: 20, search: 'server search' }, expect.any(AbortSignal)));
   expect(await screen.findByRole('checkbox', { name: 'Writer · writer' })).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Remove Reader from selection' })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: 'Next' })).toBeDisabled();
+  expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled();
 });
 
 it('ignores stale search responses and retains selections on failed queries', async () => {

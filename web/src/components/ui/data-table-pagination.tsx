@@ -28,6 +28,9 @@ interface DataTablePaginationProps<T> {
 }
 
 function scrollPageToTop(anchorEl?: HTMLElement | null) {
+  if (anchorEl?.closest('[role="dialog"]')) {
+    return;
+  }
   const main = anchorEl?.closest('main') ?? document.querySelector('main');
   if (main && typeof main.scrollTo === 'function') {
     main.scrollTo({ top: 0, behavior: 'smooth' });
@@ -130,7 +133,7 @@ export interface ServerPaginationBarProps {
   total: number;
   pageSizeOptions?: number[];
   onPageChange: (page: number) => void;
-  onPageSizeChange: (pageSize: number) => void;
+  onPageSizeChange?: (pageSize: number) => void;
   className?: string;
 }
 
@@ -181,29 +184,31 @@ export function ServerPaginationBar({
     >
       <div className="flex flex-wrap items-center gap-3">
         <span>{t('common.pagination.total', { total })}</span>
-        <div className="w-28">
-          <Select
-            value={String(pageSize)}
-            onValueChange={(value) => {
-              const nextSize = Number.parseInt(value, 10);
-              if (!Number.isNaN(nextSize) && nextSize > 0) {
-                onPageSizeChange(nextSize);
-                scrollPageToTop(barRef.current);
-              }
-            }}
-          >
-            <SelectTrigger aria-label={t('rbac.pageSize')} className="h-8 text-xs">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent side="top">
-              {pageSizeOptions.map((size) => (
-                <SelectItem key={size} value={String(size)}>
-                  {t('common.pagination.perPageOption', { size })}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        </div>
+        {onPageSizeChange && (
+          <div className="w-28">
+            <Select
+              value={String(pageSize)}
+              onValueChange={(value) => {
+                const nextSize = Number.parseInt(value, 10);
+                if (!Number.isNaN(nextSize) && nextSize > 0) {
+                  onPageSizeChange(nextSize);
+                  scrollPageToTop(barRef.current);
+                }
+              }}
+            >
+              <SelectTrigger aria-label={t('rbac.pageSize')} className="h-8 text-xs">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent side="top">
+                {pageSizeOptions.map((size) => (
+                  <SelectItem key={size} value={String(size)}>
+                    {t('common.pagination.perPageOption', { size })}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          </div>
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-3 sm:justify-end">
@@ -211,6 +216,7 @@ export function ServerPaginationBar({
           <PaginationContent>
             <PaginationItem>
               <PaginationPrevious
+                disabled={safePage <= 1}
                 onClick={() => safePage > 1 && changePage(safePage - 1)}
                 className={safePage <= 1 ? 'pointer-events-none opacity-50' : 'cursor-pointer'}
               />
@@ -234,6 +240,7 @@ export function ServerPaginationBar({
             )}
             <PaginationItem>
               <PaginationNext
+                disabled={safePage >= totalPages}
                 onClick={() => safePage < totalPages && changePage(safePage + 1)}
                 className={
                   safePage >= totalPages ? 'pointer-events-none opacity-50' : 'cursor-pointer'
