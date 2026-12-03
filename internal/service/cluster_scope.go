@@ -19,12 +19,12 @@ type ClusterScopeStore interface {
 
 // UserDataScope 封装当前用户的有效集群/命名空间数据访问范围（多角色取并集）。
 type UserDataScope struct {
-	Unrestricted   bool
-	clusterRead    map[string]bool
-	clusterWrite   map[string]bool // 需要 namespace="*" 且 access_level="write"
-	clusterAllNS   map[string]bool // 该集群是否拥有 namespace="*" 读权限
-	nsRead         map[string]map[string]bool
-	nsWrite        map[string]map[string]bool
+	Unrestricted bool
+	clusterRead  map[string]bool
+	clusterWrite map[string]bool // 需要 namespace="*" 且 access_level="write"
+	clusterAllNS map[string]bool // 该集群是否拥有 namespace="*" 读权限
+	nsRead       map[string]map[string]bool
+	nsWrite      map[string]map[string]bool
 }
 
 // BuildUserDataScope 根据用户是否拥有不受限角色及其绑定角色的 scope 规则构造数据权限视图。
@@ -141,6 +141,11 @@ func (s UserDataScope) AllowedReadNamespaces(clusterID string) (bool, map[string
 		return true, nil
 	}
 	return false, s.nsRead[clusterID]
+}
+
+// ResolveUserDataScope 解析当前上下文用户的集群与命名空间数据访问范围。
+func (s *ClusterService) ResolveUserDataScope(ctx context.Context) (UserDataScope, error) {
+	return s.resolveDataScope(ctx)
 }
 
 func (s *ClusterService) resolveDataScope(ctx context.Context) (UserDataScope, error) {

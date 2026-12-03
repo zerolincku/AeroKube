@@ -30,6 +30,16 @@ type EvalInput struct {
 	CurrentWriteUsed int
 }
 
+// IsValidMode 判断执行模式是否为合法取值（read_only / approval / full）。
+func IsValidMode(m string) bool {
+	switch strings.TrimSpace(m) {
+	case store.ModeReadOnly, store.ModeApproval, store.ModeFull:
+		return true
+	default:
+		return false
+	}
+}
+
 // EffectiveMode 计算「平台上限 ∩ 环境上限 ∩ 会话选择」三者取最严格后的最终执行模式。
 func EffectiveMode(sessionMode string, policy store.PolicyConfig, clusterEnv string) string {
 	eff := minMode(normalizeMode(sessionMode, policy.DefaultMode), normalizeMode(policy.MaxAllowedMode, store.ModeFull))

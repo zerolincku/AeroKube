@@ -94,13 +94,7 @@ func InspectCluster(ctx context.Context, client kubernetes.Interface, apiServerU
 	)
 
 	var wg sync.WaitGroup
-	wg.Add(4)
-	go func() {
-		defer wg.Done()
-		if kubeSys, getErr := client.CoreV1().Namespaces().Get(ctx, "kube-system", metav1.GetOptions{}); getErr == nil && kubeSys != nil {
-			clusterUID = string(kubeSys.UID)
-		}
-	}()
+	wg.Add(3)
 	go func() {
 		defer wg.Done()
 		nodes, nodesErr = client.CoreV1().Nodes().List(ctx, metav1.ListOptions{})
@@ -111,9 +105,20 @@ func InspectCluster(ctx context.Context, client kubernetes.Interface, apiServerU
 	}()
 	go func() {
 		defer wg.Done()
-		pods, podsErr = client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+		pods, podsErr = client.CoreV1().Pods("").List(ctx, metav1.ListOptions{
+			FieldSelector: "status.phase!=Succeeded,status.phase!=Failed",
+		})
 	}()
 	wg.Wait()
+
+	if namespaces != nil {
+		for i := range namespaces.Items {
+			if namespaces.Items[i].Name == "kube-system" {
+				clusterUID = string(namespaces.Items[i].UID)
+				break
+			}
+		}
+	}
 
 	for _, step := range []struct {
 		label string
@@ -215,7 +220,9 @@ func ListNodes(ctx context.Context, client kubernetes.Interface) ([]NodeSummary,
 	}()
 	go func() {
 		defer wg.Done()
-		podList, podErr = client.CoreV1().Pods("").List(ctx, metav1.ListOptions{})
+		podList, podErr = client.CoreV1().Pods("").List(ctx, metav1.ListOptions{
+			FieldSelector: "status.phase!=Succeeded,status.phase!=Failed",
+		})
 	}()
 	wg.Wait()
 	if nodeErr != nil {

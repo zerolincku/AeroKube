@@ -11,14 +11,91 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"net"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
 )
+
+var blockedMetadataPrefixes = []netip.Prefix{
+	netip.MustParsePrefix("169.254.0.0/16"),
+	netip.MustParsePrefix("fe80::/10"),
+	netip.MustParsePrefix("100.100.100.200/32"),
+	netip.MustParsePrefix("fd00:ec2::254/128"),
+}
+
+func isBlockedMetadataIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	unmapped := addr.Unmap()
+	for _, p := range blockedMetadataPrefixes {
+		if p.Contains(unmapped) {
+			return true
+		}
+	}
+	return false
+}
+
+// ValidateBaseURL 校验 LLM BaseURL 的协议、主机及云元数据/链路本地地址防护。
+func ValidateBaseURL(rawURL string) error {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return errors.New("base_url 不能为空")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return fmt.Errorf("base_url 格式非法: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return errors.New("base_url 仅支持 http 或 https 协议")
+	}
+	host := strings.TrimSpace(u.Hostname())
+	if u.Host == "" || host == "" {
+		return errors.New("base_url 必须包含有效主机地址")
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if isBlockedMetadataIP(addr) {
+			return fmt.Errorf("禁止访问云元数据或链路本地地址: %s", addr.String())
+		}
+	}
+	return nil
+}
+
+func newSafeHTTPClient(timeout time.Duration) *http.Client {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			host, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return err
+			}
+			addr, err := netip.ParseAddr(host)
+			if err != nil {
+				return fmt.Errorf("invalid dial address %q: %w", host, err)
+			}
+			if isBlockedMetadataIP(addr) {
+				return fmt.Errorf("禁止访问云元数据或链路本地地址: %s", addr.String())
+			}
+			return nil
+		},
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DialContext = dialer.DialContext
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: transport,
+	}
+}
 
 // OpenAIConfig 描述单个 OpenAI 兼容协议模型端点的连接参数。
 type OpenAIConfig struct {
@@ -45,7 +122,7 @@ func NewOpenAIModel(cfg OpenAIConfig) *OpenAIModel {
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	return &OpenAIModel{
 		cfg:        cfg,
-		httpClient: &http.Client{Timeout: timeout},
+		httpClient: newSafeHTTPClient(timeout),
 	}
 }
 
@@ -55,6 +132,9 @@ func (m *OpenAIModel) Name() string {
 
 // TestConnection 发起一次轻量 Chat Completions 请求验证模型地址、名称与 API Key 连通性。
 func (m *OpenAIModel) TestConnection(ctx context.Context) (time.Duration, error) {
+	if err := ValidateBaseURL(m.cfg.BaseURL); err != nil {
+		return 0, err
+	}
 	start := time.Now()
 	body := map[string]any{
 		"model": m.cfg.ModelName,
@@ -77,16 +157,47 @@ func (m *OpenAIModel) TestConnection(ctx context.Context) (time.Duration, error)
 	}
 	defer resp.Body.Close()
 
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return time.Since(start), fmt.Errorf("LLM 返回 HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return time.Since(start), fmt.Errorf("LLM 返回 HTTP %d: %s", resp.StatusCode, sanitizeUpstreamError(resp.StatusCode, respBody))
 	}
 	return time.Since(start), nil
+}
+
+func sanitizeUpstreamError(statusCode int, body []byte) string {
+	var parsed struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &parsed); err == nil {
+		msg := strings.TrimSpace(parsed.Error.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(parsed.Message)
+		}
+		if msg != "" {
+			msg = strings.Join(strings.Fields(msg), " ")
+			runes := []rune(msg)
+			if len(runes) > 160 {
+				return string(runes[:160]) + "..."
+			}
+			return msg
+		}
+	}
+	if txt := http.StatusText(statusCode); txt != "" {
+		return txt
+	}
+	return "上游服务返回异常响应"
 }
 
 // GenerateContent 将 ADK-Go LLMRequest 映射为 OpenAI Chat Completions 协议并返回流式或完整响应。
 func (m *OpenAIModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequest, stream bool) iter.Seq2[*adkmodel.LLMResponse, error] {
 	return func(yield func(*adkmodel.LLMResponse, error) bool) {
+		if err := ValidateBaseURL(m.cfg.BaseURL); err != nil {
+			yield(nil, err)
+			return
+		}
 		payload := m.buildRequestPayload(req, stream)
 		raw, err := json.Marshal(payload)
 		if err != nil {

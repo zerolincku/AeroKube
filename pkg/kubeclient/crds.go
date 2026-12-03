@@ -166,6 +166,24 @@ func ApplyCustomObjectYAML(
 	obj := &unstructured.Unstructured{Object: raw}
 	obj.SetManagedFields(nil)
 
+	if objKind := strings.TrimSpace(obj.GetKind()); objKind == "" {
+		if crd.Kind != "" {
+			obj.SetKind(crd.Kind)
+		}
+	} else if crd.Kind != "" && objKind != crd.Kind {
+		return CustomObjectDetail{}, fmt.Errorf("%w: kind (%s) does not match CRD kind (%s)", ErrInvalidYAMLPayload, objKind, crd.Kind)
+	}
+
+	expectedAPIVersion := gvr.Version
+	if gvr.Group != "" {
+		expectedAPIVersion = gvr.Group + "/" + gvr.Version
+	}
+	if objAPIVersion := strings.TrimSpace(obj.GetAPIVersion()); objAPIVersion == "" {
+		obj.SetAPIVersion(expectedAPIVersion)
+	} else if objAPIVersion != expectedAPIVersion {
+		return CustomObjectDetail{}, fmt.Errorf("%w: apiVersion (%s) does not match target (%s)", ErrInvalidYAMLPayload, objAPIVersion, expectedAPIVersion)
+	}
+
 	targetName := strings.TrimSpace(name)
 	if obj.GetName() == "" {
 		obj.SetName(targetName)
@@ -179,6 +197,11 @@ func ApplyCustomObjectYAML(
 		} else if obj.GetNamespace() != targetNS {
 			return CustomObjectDetail{}, fmt.Errorf("%w: metadata.namespace (%s) does not match target (%s)", ErrInvalidYAMLPayload, obj.GetNamespace(), targetNS)
 		}
+	} else {
+		if strings.TrimSpace(obj.GetNamespace()) != "" {
+			return CustomObjectDetail{}, fmt.Errorf("%w: metadata.namespace is not allowed for cluster-scoped CRD %s", ErrInvalidYAMLPayload, crd.Name)
+		}
+		unstructured.RemoveNestedField(obj.Object, "metadata", "namespace")
 	}
 
 	updated, err := ri.Update(ctx, obj, metav1.UpdateOptions{})

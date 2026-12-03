@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type WheelEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import {
+  ArrowDown,
   ArrowUp,
   Bot,
   Check,
@@ -31,6 +32,7 @@ import {
   type AIExecutionMode,
   type AIMessage,
   type AIRun,
+  type AIRunSSEEvent,
   type AIRuntimeInfo,
   type AISession,
 } from '@/api/modules/ai';
@@ -62,6 +64,10 @@ const MODE_ORDER: Record<AIExecutionMode, number> = {
   approval: 1,
   full: 2,
 };
+
+const MAX_SSE_RETRIES = 3;
+const SSE_RETRY_BASE_MS = 1000;
+const SCROLL_BOTTOM_THRESHOLD_PX = 24;
 
 function formatApprovalToastDesc(appr: AIApproval): string {
   const raw = (appr.summary || appr.tool_name || '').trim();
@@ -97,7 +103,11 @@ export function AiAssistantRoot() {
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [namespaces, setNamespaces] = useState<ClusterNamespace[]>([]);
   const [selectedClusterId, setSelectedClusterId] = useState<string>(activeClusterId || '');
-  const [selectedNamespace, setSelectedNamespace] = useState<string>(activeNamespace || '');
+  const [selectedNamespace, setSelectedNamespace] = useState<string>(() =>
+    !activeNamespace || activeNamespace === '_all' || activeNamespace === '__all__'
+      ? ''
+      : activeNamespace,
+  );
   const [contextOpen, setContextOpen] = useState(false);
 
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
@@ -106,6 +116,7 @@ export function AiAssistantRoot() {
   const [toolTraces, setToolTraces] = useState<ToolTraceItem[]>([]);
   const [toolsExpanded, setToolsExpanded] = useState(true);
   const [copiedMsgId, setCopiedMsgId] = useState<number | null>(null);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const viewModeRef = useRef(viewMode);
   useEffect(() => {
@@ -115,7 +126,12 @@ export function AiAssistantRoot() {
   // 防止新建会话并刚发送首条消息时，useEffect 重复拉取覆盖乐观消息造成重复气泡
   const skipNextFetchSessionRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
-  const scrollEndRef = useRef<HTMLDivElement | null>(null);
+  const subscribedSessionIdRef = useRef<string | null>(null);
+  const lastSeqRef = useRef<number>(0);
+  const reconnectTimerRef = useRef<number | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const isAutoScrollEnabledRef = useRef(true);
+  const lastScrollTopRef = useRef(0);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
 
   const handleCopyMessage = useCallback(async (msg: AIMessage) => {
@@ -141,13 +157,58 @@ export function AiAssistantRoot() {
     });
   }, []);
 
-  const scrollToBottom = useCallback(() => {
-    scrollEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  const scrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (behavior === 'smooth') {
+      el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' });
+    } else {
+      el.scrollTop = el.scrollHeight;
+      lastScrollTopRef.current = el.scrollTop;
+    }
   }, []);
 
+  const resetAutoScroll = useCallback(() => {
+    isAutoScrollEnabledRef.current = true;
+    setShowScrollToBottom(false);
+  }, []);
+
+  const handleMessagesWheel = useCallback((e: WheelEvent<HTMLDivElement>) => {
+    if (e.deltaY < 0) {
+      isAutoScrollEnabledRef.current = false;
+    }
+  }, []);
+
+  const handleMessagesScroll = useCallback(() => {
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    const currentTop = el.scrollTop;
+    const distanceFromBottom = el.scrollHeight - currentTop - el.clientHeight;
+    const scrolledUp = currentTop < lastScrollTopRef.current - 2;
+    lastScrollTopRef.current = currentTop;
+
+    if (scrolledUp) {
+      isAutoScrollEnabledRef.current = false;
+      const shouldShow = distanceFromBottom > SCROLL_BOTTOM_THRESHOLD_PX;
+      setShowScrollToBottom((prev) => (prev === shouldShow ? prev : shouldShow));
+      return;
+    }
+
+    const atBottom = distanceFromBottom <= SCROLL_BOTTOM_THRESHOLD_PX;
+    if (atBottom) {
+      isAutoScrollEnabledRef.current = true;
+    }
+    setShowScrollToBottom((prev) => (prev === !atBottom ? prev : !atBottom));
+  }, []);
+
+  const handleJumpToBottom = useCallback(() => {
+    resetAutoScroll();
+    scrollToBottom(isStreaming ? 'auto' : 'smooth');
+  }, [isStreaming, resetAutoScroll, scrollToBottom]);
+
   useEffect(() => {
-    if (viewMode !== 'minimized') {
-      scrollToBottom();
+    if (viewMode !== 'minimized' && isAutoScrollEnabledRef.current) {
+      scrollToBottom('auto');
     }
   }, [messages, streamingText, approvals, toolTraces, viewMode, scrollToBottom]);
 
@@ -179,21 +240,48 @@ export function AiAssistantRoot() {
     }
   }, [canUseAI, activeSessionId, setSelectedMode]);
 
+  const clearReconnectTimer = useCallback(() => {
+    if (reconnectTimerRef.current !== null) {
+      window.clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+  }, []);
+
+  const resetActiveStream = useCallback(() => {
+    clearReconnectTimer();
+    abortRef.current?.abort();
+    abortRef.current = null;
+    subscribedSessionIdRef.current = null;
+    lastSeqRef.current = 0;
+    setActiveRunId(null);
+    setIsStreaming(false);
+    setStreamingText('');
+    setToolTraces([]);
+  }, [clearReconnectTimer]);
+
   const subscribeToRun = useCallback(
     (runId: string, sessionId: string) => {
+      clearReconnectTimer();
       abortRef.current?.abort();
       const ctrl = new AbortController();
       abortRef.current = ctrl;
+      subscribedSessionIdRef.current = sessionId;
+      lastSeqRef.current = 0;
       setActiveRunId(runId);
       setIsStreaming(true);
       setStreamingText('');
       setToolTraces([]);
       setToolsExpanded(true);
 
-      void streamAIRunEvents(
-        runId,
-        0,
-        (ev) => {
+      void (async () => {
+        let attempt = 0;
+        let terminal = false;
+
+        const handleEvent = (ev: AIRunSSEEvent) => {
+          if (ctrl.signal.aborted) return;
+          if (typeof ev.seq === 'number' && ev.seq > lastSeqRef.current) {
+            lastSeqRef.current = ev.seq;
+          }
           switch (ev.event) {
             case 'text_delta': {
               const delta = typeof ev.data.delta === 'string' ? ev.data.delta : '';
@@ -230,6 +318,7 @@ export function AiAssistantRoot() {
               break;
             }
             case 'approval_required': {
+              terminal = true;
               const appr = ev.data as unknown as AIApproval;
               setApprovals((prev) => (prev.some((a) => a.id === appr.id) ? prev : [...prev, appr]));
               setIsStreaming(false);
@@ -241,6 +330,7 @@ export function AiAssistantRoot() {
                   action: {
                     label: t('ai.approval.toastView'),
                     onClick: () => {
+                      resetAutoScroll();
                       setActiveSessionId(sessionId);
                       setViewMode('drawer');
                     },
@@ -250,6 +340,7 @@ export function AiAssistantRoot() {
               break;
             }
             case 'run_completed': {
+              terminal = true;
               setIsStreaming(false);
               setActiveRunId(null);
               setStreamingText('');
@@ -261,6 +352,7 @@ export function AiAssistantRoot() {
                   action: {
                     label: t('ai.approval.toastView'),
                     onClick: () => {
+                      resetAutoScroll();
                       setActiveSessionId(sessionId);
                       setViewMode('drawer');
                     },
@@ -270,6 +362,7 @@ export function AiAssistantRoot() {
               break;
             }
             case 'run_failed': {
+              terminal = true;
               setIsStreaming(false);
               setActiveRunId(null);
               const errMsg = typeof ev.data.error === 'string' ? ev.data.error : t('ai.runFailed');
@@ -279,6 +372,7 @@ export function AiAssistantRoot() {
               break;
             }
             case 'run_cancelled': {
+              terminal = true;
               setIsStreaming(false);
               setActiveRunId(null);
               void loadSessionDetail(sessionId);
@@ -286,15 +380,42 @@ export function AiAssistantRoot() {
               break;
             }
           }
-        },
-        ctrl.signal,
-      ).catch(() => {
-        if (!ctrl.signal.aborted) {
-          setIsStreaming(false);
+        };
+
+        while (!ctrl.signal.aborted && !terminal) {
+          try {
+            await streamAIRunEvents(runId, lastSeqRef.current, handleEvent, ctrl.signal);
+            if (!ctrl.signal.aborted && !terminal) {
+              setIsStreaming(false);
+            }
+            break;
+          } catch (err) {
+            if (ctrl.signal.aborted || terminal) break;
+            const isNonRetryable =
+              err instanceof Error && /\((401|403|404)\)/.test(err.message);
+            if (isNonRetryable || attempt >= MAX_SSE_RETRIES) {
+              setIsStreaming(false);
+              break;
+            }
+            attempt += 1;
+            const delayMs = SSE_RETRY_BASE_MS * Math.pow(2, attempt - 1);
+            await new Promise<void>((resolve) => {
+              const onAbort = () => {
+                clearReconnectTimer();
+                resolve();
+              };
+              ctrl.signal.addEventListener('abort', onAbort, { once: true });
+              reconnectTimerRef.current = window.setTimeout(() => {
+                reconnectTimerRef.current = null;
+                ctrl.signal.removeEventListener('abort', onAbort);
+                resolve();
+              }, delayMs);
+            });
+          }
         }
-      });
+      })();
     },
-    [loadSessionDetail, refreshRuntime, setActiveSessionId, setViewMode, t],
+    [clearReconnectTimer, loadSessionDetail, refreshRuntime, resetAutoScroll, setActiveSessionId, setViewMode, t],
   );
 
   // 初始化恢复后台运行中任务与待审批状态
@@ -328,9 +449,27 @@ export function AiAssistantRoot() {
     void init();
     return () => {
       mounted = false;
+      clearReconnectTimer();
       abortRef.current?.abort();
     };
   }, [canUseAI]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 切换会话时立即中止旧会话 SSE 订阅并清空流式状态，防止 Session A 事件串到 Session B
+  useEffect(() => {
+    if (subscribedSessionIdRef.current !== null && subscribedSessionIdRef.current !== activeSessionId) {
+      clearReconnectTimer();
+      abortRef.current?.abort();
+      abortRef.current = null;
+      subscribedSessionIdRef.current = null;
+      lastSeqRef.current = 0;
+      queueMicrotask(() => {
+        setActiveRunId(null);
+        setIsStreaming(false);
+        setStreamingText('');
+        setToolTraces([]);
+      });
+    }
+  }, [activeSessionId, clearReconnectTimer]);
 
   useEffect(() => {
     if (!canUseAI || !activeSessionId) return;
@@ -408,11 +547,8 @@ export function AiAssistantRoot() {
   const pendingApprovals = approvals.filter((appr) => appr.status === 'pending');
 
   const handleNewSession = () => {
-    abortRef.current?.abort();
-    setIsStreaming(false);
-    setActiveRunId(null);
-    setStreamingText('');
-    setToolTraces([]);
+    resetActiveStream();
+    resetAutoScroll();
     setMessages([]);
     setApprovals([]);
     setActiveSessionId(null);
@@ -465,6 +601,7 @@ export function AiAssistantRoot() {
         setSessions((prev) => [created, ...prev]);
       }
 
+      resetAutoScroll();
       setMessages((prev) => [
         ...prev,
         {
@@ -492,7 +629,10 @@ export function AiAssistantRoot() {
     if (!activeRunId) return;
     try {
       await aiApi.cancelRun(activeRunId);
+      clearReconnectTimer();
       abortRef.current?.abort();
+      subscribedSessionIdRef.current = null;
+      lastSeqRef.current = 0;
       setIsStreaming(false);
       setActiveRunId(null);
     } catch (err) {
@@ -526,6 +666,7 @@ export function AiAssistantRoot() {
         <button
           type="button"
           onClick={() => {
+            resetAutoScroll();
             setViewMode('drawer');
             void refreshRuntime().then((rt) => {
               if (activeSessionId) {
@@ -661,7 +802,10 @@ export function AiAssistantRoot() {
                       ? 'bg-accent font-medium text-accent-foreground'
                       : 'text-muted-foreground hover:bg-muted/60 hover:text-foreground',
                   )}
-                  onClick={() => setActiveSessionId(s.id)}
+                  onClick={() => {
+                    resetAutoScroll();
+                    setActiveSessionId(s.id);
+                  }}
                 >
                   <span className="truncate">{s.title || t('ai.untitledSession')}</span>
                   <button
@@ -688,7 +832,10 @@ export function AiAssistantRoot() {
                 value={activeSessionId ?? 'new'}
                 onValueChange={(val) => {
                   if (val === 'new') handleNewSession();
-                  else setActiveSessionId(val);
+                  else {
+                    resetAutoScroll();
+                    setActiveSessionId(val);
+                  }
                 }}
               >
                 <SelectTrigger className="h-7 flex-1 border-0 bg-transparent text-xs shadow-none focus:ring-0">
@@ -707,8 +854,15 @@ export function AiAssistantRoot() {
           )}
 
           {/* 消息流（居中限宽，AGY / Codex 风格） */}
-          <div className="flex-1 overflow-y-auto px-4 py-5">
-            <div className={cn('mx-auto w-full space-y-5', isFullscreen ? 'max-w-3xl' : 'max-w-full')}>
+          <div className="relative min-h-0 flex-1">
+            <div
+              ref={scrollContainerRef}
+              data-testid="ai-messages-scroll"
+              onScroll={handleMessagesScroll}
+              onWheel={handleMessagesWheel}
+              className="h-full overflow-y-auto px-4 py-5"
+            >
+              <div className={cn('mx-auto w-full space-y-5', isFullscreen ? 'max-w-3xl' : 'max-w-full')}>
               {runtime && !runtime.model_ready && (
                 <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-200">
                   <p>{t('ai.modelNotConfigured')}</p>
@@ -918,9 +1072,20 @@ export function AiAssistantRoot() {
               {pendingApprovals.map((appr) => (
                 <AiApprovalCard key={appr.id} approval={appr} onDecide={handleDecideApproval} />
               ))}
-
-              <div ref={scrollEndRef} />
             </div>
+            </div>
+
+            {showScrollToBottom && (
+              <button
+                type="button"
+                onClick={handleJumpToBottom}
+                title={t('ai.scrollToBottom')}
+                aria-label={t('ai.scrollToBottom')}
+                className="absolute bottom-3 left-1/2 z-10 inline-flex h-8 w-8 -translate-x-1/2 items-center justify-center rounded-full border bg-background/95 text-muted-foreground shadow-md backdrop-blur-xs transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <ArrowDown className="h-4 w-4" />
+              </button>
+            )}
           </div>
 
           {/* AGY / Codex 风格底部融合输入盒（Composer） */}

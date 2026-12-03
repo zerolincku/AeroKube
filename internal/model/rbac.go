@@ -60,12 +60,12 @@ type RBACBindingInput struct {
 
 // RBACQuery 定义分页和过滤条件。
 type RBACQuery struct {
-	Assigned *bool      `form:"assigned"`
-	Page     int        `form:"page"`
-	PageSize int        `form:"page_size"`
-	Search   string     `form:"search"`
-	Enabled  *bool      `form:"enabled"`
-	RoleID   string     `form:"role_id"`
+	Assigned        *bool      `form:"assigned"`
+	Page            int        `form:"page"`
+	PageSize        int        `form:"page_size"`
+	Search          string     `form:"search"`
+	Enabled         *bool      `form:"enabled"`
+	RoleID          string     `form:"role_id"`
 	ActorID         string     `form:"actor_id"`
 	Action          string     `form:"action"`
 	TargetID        string     `form:"target_id"`

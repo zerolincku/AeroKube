@@ -2,6 +2,7 @@ package kubeclient
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -13,8 +14,25 @@ import (
 
 const (
 	defaultIdleClusterTTL = 30 * time.Minute
+	defaultMaxClusters    = 50
 	maxReaperInterval     = 5 * time.Minute
 )
+
+// ErrManagerClosed 表示多集群客户端管理器已关闭，不再接受新连接请求。
+var ErrManagerClosed = errors.New("cluster manager is closed")
+
+type inflightHandleKey struct {
+	clusterID             string
+	version               int64
+	proxyURL              string
+	insecureSkipTLSVerify bool
+}
+
+type inflightHandleCall struct {
+	done   chan struct{}
+	handle *ClusterHandle
+	err    error
+}
 
 // ClientBuilder 根据直连配置构建 Kubernetes 客户端，便于在单元测试中注入 Fake Client。
 type ClientBuilder func(rawKubeconfig []byte, proxyURL string, insecureSkipTLSVerify bool, timeout time.Duration) (kubernetes.Interface, string, error)
@@ -128,15 +146,20 @@ type Manager struct {
 	builder           ClientBuilder
 	useDefaultBuilder bool
 	entries           map[string]*ClusterHandle
+	closed            bool
+
+	inflightMu sync.Mutex
+	inflight   map[inflightHandleKey]*inflightHandleCall
 
 	stopReaper chan struct{}
 	closeOnce  sync.Once
 }
 
-// NewManager 创建多集群连接池与 Per-Cluster Informer 管理器（默认 30 分钟闲置回收）。
+// NewManager 创建多集群连接池与 Per-Cluster Informer 管理器（默认 30 分钟闲置回收，最多缓存 50 个集群）。
 func NewManager(timeout time.Duration, builder ClientBuilder) *Manager {
 	return NewManagerWithOptions(timeout, builder, ManagerOptions{
 		IdleTTL:     defaultIdleClusterTTL,
+		MaxClusters: defaultMaxClusters,
 		SyncTimeout: defaultInformerSyncTimeout,
 	})
 }
@@ -150,6 +173,10 @@ func NewManagerWithOptions(timeout time.Duration, builder ClientBuilder, opts Ma
 	if useDefault {
 		builder = DefaultClientBuilder
 	}
+	maxClusters := opts.MaxClusters
+	if maxClusters <= 0 {
+		maxClusters = defaultMaxClusters
+	}
 	syncTimeout := opts.SyncTimeout
 	if syncTimeout <= 0 {
 		syncTimeout = defaultInformerSyncTimeout
@@ -157,12 +184,13 @@ func NewManagerWithOptions(timeout time.Duration, builder ClientBuilder, opts Ma
 	m := &Manager{
 		timeout:           timeout,
 		idleTTL:           opts.IdleTTL,
-		maxClusters:       opts.MaxClusters,
+		maxClusters:       maxClusters,
 		syncTimeout:       syncTimeout,
 		resync:            opts.Resync,
 		builder:           builder,
 		useDefaultBuilder: useDefault,
 		entries:           make(map[string]*ClusterHandle),
+		inflight:          make(map[inflightHandleKey]*inflightHandleCall),
 		stopReaper:        make(chan struct{}),
 	}
 	if m.idleTTL > 0 {
@@ -179,28 +207,69 @@ func (m *Manager) BuildTransient(rawKubeconfig []byte, proxyURL string, insecure
 // GetHandle 获取或重建指定集群的句柄（含 Clientset + Per-Cluster Informer 缓存）。
 // 当集群 version 或连接参数变化时，自动淘汰并关闭旧句柄的 Informer。
 func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byte, proxyURL string, insecureSkipTLSVerify bool) (*ClusterHandle, error) {
-	m.mu.RLock()
-	entry, ok := m.entries[clusterID]
-	m.mu.RUnlock()
-	if ok &&
-		entry.version == version &&
-		entry.proxyURL == proxyURL &&
-		entry.insecureSkipTLSVerify == insecureSkipTLSVerify &&
-		entry.client != nil {
-		entry.touch()
+	if entry, err := m.lookupHandle(clusterID, version, proxyURL, insecureSkipTLSVerify); err != nil {
+		return nil, err
+	} else if entry != nil {
+		return entry, nil
+	}
+
+	key := inflightHandleKey{
+		clusterID:             clusterID,
+		version:               version,
+		proxyURL:              proxyURL,
+		insecureSkipTLSVerify: insecureSkipTLSVerify,
+	}
+
+	m.inflightMu.Lock()
+	if existingCall, ok := m.inflight[key]; ok {
+		m.inflightMu.Unlock()
+		<-existingCall.done
+		if existingCall.err != nil {
+			return nil, existingCall.err
+		}
+		m.mu.RLock()
+		closed := m.closed
+		m.mu.RUnlock()
+		if closed {
+			return nil, ErrManagerClosed
+		}
+		existingCall.handle.touch()
+		return existingCall.handle, nil
+	}
+	call := &inflightHandleCall{done: make(chan struct{})}
+	m.inflight[key] = call
+	m.inflightMu.Unlock()
+
+	defer func() {
+		m.inflightMu.Lock()
+		delete(m.inflight, key)
+		m.inflightMu.Unlock()
+		close(call.done)
+	}()
+
+	// 再次检查缓存，防止前序并发构建刚写入完成
+	if entry, err := m.lookupHandle(clusterID, version, proxyURL, insecureSkipTLSVerify); err != nil {
+		call.err = err
+		return nil, err
+	} else if entry != nil {
+		call.handle = entry
 		return entry, nil
 	}
 
 	client, serverURL, err := m.builder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, m.timeout)
 	if err != nil {
+		call.err = err
 		return nil, err
 	}
 	// Informer Watch 为长连接，生产默认客户端必须使用 timeout=0，避免每 10s 被强制断连重连。
 	watchClient := client
 	if m.useDefaultBuilder {
-		if wc, _, watchErr := DefaultClientBuilder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, 0); watchErr == nil && wc != nil {
-			watchClient = wc
+		wc, _, watchErr := DefaultClientBuilder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, 0)
+		if watchErr != nil {
+			call.err = watchErr
+			return nil, watchErr
 		}
+		watchClient = wc
 	}
 
 	next := &ClusterHandle{
@@ -216,6 +285,12 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 
 	var toClose []*ClusterHandle
 	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		next.Close()
+		call.err = ErrManagerClosed
+		return nil, ErrManagerClosed
+	}
 	if cur, exists := m.entries[clusterID]; exists &&
 		cur.version == version &&
 		cur.proxyURL == proxyURL &&
@@ -254,7 +329,27 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 	for _, h := range toClose {
 		h.Close()
 	}
+	call.handle = next
 	return next, nil
+}
+
+func (m *Manager) lookupHandle(clusterID string, version int64, proxyURL string, insecureSkipTLSVerify bool) (*ClusterHandle, error) {
+	m.mu.RLock()
+	if m.closed {
+		m.mu.RUnlock()
+		return nil, ErrManagerClosed
+	}
+	entry, ok := m.entries[clusterID]
+	m.mu.RUnlock()
+	if ok &&
+		entry.version == version &&
+		entry.proxyURL == proxyURL &&
+		entry.insecureSkipTLSVerify == insecureSkipTLSVerify &&
+		entry.client != nil {
+		entry.touch()
+		return entry, nil
+	}
+	return nil, nil
 }
 
 // GetClient 兼容接口：获取指定集群的 Kubernetes 客户端（刷新闲置活跃时间）。
@@ -303,6 +398,7 @@ func (m *Manager) Close() {
 		close(m.stopReaper)
 
 		m.mu.Lock()
+		m.closed = true
 		handles := make([]*ClusterHandle, 0, len(m.entries))
 		for k, h := range m.entries {
 			handles = append(handles, h)

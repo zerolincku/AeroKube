@@ -7,11 +7,13 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/http"
 	"path"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -20,6 +22,60 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/remotecommand"
 )
+
+const (
+	maxPodExecOutputBytes = 64 << 10  // 64 KiB
+	maxPodListOutputBytes = 4 << 20   // 4 MiB
+	maxPodStderrBytes     = 16 << 10  // 16 KiB
+	maxPodDownloadBytes   = 100 << 20 // 100 MiB
+)
+
+type limitedBuffer struct {
+	mu        sync.Mutex
+	buf       bytes.Buffer
+	limit     int
+	truncated bool
+}
+
+func (l *limitedBuffer) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.limit <= 0 {
+		return l.buf.Write(p)
+	}
+	remain := l.limit - l.buf.Len()
+	if remain <= 0 {
+		l.truncated = true
+		return len(p), nil
+	}
+	if len(p) > remain {
+		_, _ = l.buf.Write(p[:remain])
+		l.truncated = true
+		return len(p), nil
+	}
+	return l.buf.Write(p)
+}
+
+func (l *limitedBuffer) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func (l *limitedBuffer) Bytes() []byte {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	b := l.buf.Bytes()
+	out := make([]byte, len(b))
+	copy(out, b)
+	return out
+}
+
+func (l *limitedBuffer) Truncated() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.truncated
+}
 
 // PodFileEntry 描述容器目录中的单个文件或目录条目。
 type PodFileEntry struct {
@@ -36,34 +92,44 @@ func shellQuote(s string) string {
 	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }
 
-func cleanPosixPath(p string) string {
+func cleanPosixPath(p string) (string, error) {
+	if strings.ContainsAny(p, "\x00\r\n") {
+		return "", errors.New("容器路径不能包含空字节或换行符")
+	}
 	p = strings.TrimSpace(p)
 	if p == "" {
-		return "/"
+		return "/", nil
 	}
 	if !strings.HasPrefix(p, "/") {
 		p = "/" + p
 	}
 	cleaned := path.Clean(p)
 	if cleaned == "." || cleaned == "" {
-		return "/"
+		return "/", nil
 	}
-	return cleaned
+	return cleaned, nil
 }
 
 func validatePosixFileName(name string) (string, error) {
+	if strings.ContainsAny(name, "\x00\r\n") {
+		return "", errors.New("文件名不能包含非法控制字符")
+	}
 	name = strings.TrimSpace(name)
 	if name == "" || name == "." || name == ".." {
 		return "", errors.New("文件名不合法")
 	}
-	if strings.ContainsAny(name, "/\\\x00") {
+	if strings.ContainsAny(name, "/\\") {
 		return "", errors.New("文件名不能包含路径分隔符")
 	}
 	return name, nil
 }
 
 func parsePodLSOutput(dirPath, raw string) []PodFileEntry {
-	dirPath = cleanPosixPath(dirPath)
+	cleanedDir, err := cleanPosixPath(dirPath)
+	if err != nil {
+		cleanedDir = "/"
+	}
+	dirPath = cleanedDir
 	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
 	entries := make([]PodFileEntry, 0, len(lines))
 
@@ -159,7 +225,7 @@ func resolvePodContainer(ctx context.Context, client kubernetes.Interface, names
 	return pod.Spec.Containers[0].Name, nil
 }
 
-// execPodNonTTY 通过 SPDY pods/exec 在非 TTY 二进制安全模式下执行命令。
+// execPodNonTTY 通过 WebSocket/SPDY pods/exec 在非 TTY 二进制安全模式下执行命令。
 func execPodNonTTY(
 	ctx context.Context,
 	restCfg *rest.Config,
@@ -175,15 +241,23 @@ func execPodNonTTY(
 	if restCfg == nil || client == nil {
 		return errors.New("kubernetes client is nil")
 	}
-	resolvedContainer, err := resolvePodContainer(ctx, client, strings.TrimSpace(namespace), strings.TrimSpace(podName), container)
+	namespace = strings.TrimSpace(namespace)
+	if err := ValidateNamespaceName(namespace); err != nil {
+		return err
+	}
+	podName = strings.TrimSpace(podName)
+	if podName == "" {
+		return errors.New("pod name is required")
+	}
+	resolvedContainer, err := resolvePodContainer(ctx, client, namespace, podName, container)
 	if err != nil {
 		return err
 	}
 
 	req := client.CoreV1().RESTClient().Post().
 		Resource("pods").
-		Name(strings.TrimSpace(podName)).
-		Namespace(strings.TrimSpace(namespace)).
+		Name(podName).
+		Namespace(namespace).
 		SubResource("exec").
 		VersionedParams(&corev1.PodExecOptions{
 			Container: resolvedContainer,
@@ -194,7 +268,7 @@ func execPodNonTTY(
 			TTY:       false,
 		}, scheme.ParameterCodec)
 
-	executor, err := remotecommand.NewSPDYExecutor(restCfg, http.MethodPost, req.URL())
+	executor, err := newPodExecExecutor(restCfg, req.URL())
 	if err != nil {
 		return err
 	}
@@ -216,20 +290,28 @@ func ListPodFiles(
 	container string,
 	dirPath string,
 ) (string, []PodFileEntry, error) {
-	cleaned := cleanPosixPath(dirPath)
+	namespace = strings.TrimSpace(namespace)
+	if err := ValidateNamespaceName(namespace); err != nil {
+		return "", nil, err
+	}
+	cleaned, err := cleanPosixPath(dirPath)
+	if err != nil {
+		return "", nil, err
+	}
 	quoted := shellQuote(cleaned)
-	var stdout, stderr bytes.Buffer
-	err := execPodNonTTY(
+	stdout := &limitedBuffer{limit: maxPodListOutputBytes}
+	stderr := &limitedBuffer{limit: maxPodStderrBytes}
+	err = execPodNonTTY(
 		ctx,
 		restCfg,
 		client,
 		namespace,
 		podName,
 		container,
-		[]string{"/bin/sh", "-c", fmt.Sprintf("ls -la --time-style=long-iso %s 2>/dev/null || ls -la %s", quoted, quoted)},
+		[]string{"/bin/sh", "-c", fmt.Sprintf("LC_ALL=C ls -la --time-style=long-iso -- %s 2>/dev/null || LC_ALL=C ls -la -- %s", quoted, quoted)},
 		nil,
-		&stdout,
-		&stderr,
+		stdout,
+		stderr,
 	)
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
@@ -241,7 +323,7 @@ func ListPodFiles(
 	return cleaned, parsePodLSOutput(cleaned, stdout.String()), nil
 }
 
-// UploadPodFile 通过非 TTY Exec Stdin 将文件流式写入 Pod 容器指定目录。
+// UploadPodFile 通过非 TTY Exec Stdin 将文件原子写入 Pod 容器指定目录（拒绝符号链接）。
 func UploadPodFile(
 	ctx context.Context,
 	restCfg *rest.Config,
@@ -253,14 +335,30 @@ func UploadPodFile(
 	fileName string,
 	reader io.Reader,
 ) (string, error) {
-	cleanedDir := cleanPosixPath(destDir)
+	namespace = strings.TrimSpace(namespace)
+	if err := ValidateNamespaceName(namespace); err != nil {
+		return "", err
+	}
+	cleanedDir, err := cleanPosixPath(destDir)
+	if err != nil {
+		return "", err
+	}
 	safeName, err := validatePosixFileName(fileName)
 	if err != nil {
 		return "", err
 	}
 	destPath := path.Join(cleanedDir, safeName)
+	tmpPath := path.Join(cleanedDir, fmt.Sprintf(".aero-upload-%s-%d.tmp", safeName, time.Now().UnixNano()))
 
-	var stderr bytes.Buffer
+	quotedDir := shellQuote(cleanedDir)
+	quotedDest := shellQuote(destPath)
+	quotedTmp := shellQuote(tmpPath)
+	script := fmt.Sprintf(
+		"test ! -L %s && mkdir -p -- %s && test ! -L %s && (cat > %s && mv -f -- %s %s) || { rm -f -- %s; exit 1; }",
+		quotedDir, quotedDir, quotedDest, quotedTmp, quotedTmp, quotedDest, quotedTmp,
+	)
+
+	stderr := &limitedBuffer{limit: maxPodStderrBytes}
 	err = execPodNonTTY(
 		ctx,
 		restCfg,
@@ -268,10 +366,10 @@ func UploadPodFile(
 		namespace,
 		podName,
 		container,
-		[]string{"/bin/sh", "-c", fmt.Sprintf("mkdir -p %s && cat > %s", shellQuote(cleanedDir), shellQuote(destPath))},
+		[]string{"/bin/sh", "-c", script},
 		reader,
 		io.Discard,
-		&stderr,
+		stderr,
 	)
 	if err != nil {
 		msg := strings.TrimSpace(stderr.String())
@@ -283,7 +381,7 @@ func UploadPodFile(
 	return destPath, nil
 }
 
-// DownloadPodFile 通过非 TTY Exec Stdout 流式下载 Pod 容器内的普通文件。
+// DownloadPodFile 通过非 TTY Exec Stdout 流式下载 Pod 容器内的普通文件（拒绝符号链接，单次上限 100 MiB）。
 func DownloadPodFile(
 	ctx context.Context,
 	restCfg *rest.Config,
@@ -294,62 +392,91 @@ func DownloadPodFile(
 	filePath string,
 	writer io.Writer,
 ) error {
-	cleaned := cleanPosixPath(filePath)
+	namespace = strings.TrimSpace(namespace)
+	if err := ValidateNamespaceName(namespace); err != nil {
+		return err
+	}
+	if strings.TrimSpace(filePath) == "" {
+		return errors.New("文件路径不能为空")
+	}
+	cleaned, err := cleanPosixPath(filePath)
+	if err != nil {
+		return err
+	}
 	if cleaned == "/" {
 		return errors.New("无法下载根目录")
 	}
 	quoted := shellQuote(cleaned)
-	var stderr bytes.Buffer
-	err := execPodNonTTY(
+	stderr := &limitedBuffer{limit: maxPodStderrBytes}
+
+	pr, pw := io.Pipe()
+	var limitExceeded atomic.Bool
+	copyDone := make(chan error, 1)
+	go func() {
+		_, copyErr := io.Copy(writer, io.LimitReader(pr, maxPodDownloadBytes))
+		if copyErr == nil {
+			var extra [1]byte
+			if n, _ := pr.Read(extra[:]); n > 0 {
+				limitExceeded.Store(true)
+				copyErr = fmt.Errorf("文件大小超过 %d MiB 上限", maxPodDownloadBytes>>20)
+			}
+		}
+		_ = pr.CloseWithError(copyErr)
+		copyDone <- copyErr
+	}()
+
+	execErr := execPodNonTTY(
 		ctx,
 		restCfg,
 		client,
 		namespace,
 		podName,
 		container,
-		[]string{"/bin/sh", "-c", fmt.Sprintf("test -f %s && cat %s", quoted, quoted)},
+		[]string{"/bin/sh", "-c", fmt.Sprintf("test ! -L %s && test -f %s && cat -- %s", quoted, quoted, quoted)},
 		nil,
-		writer,
-		&stderr,
+		pw,
+		stderr,
 	)
-	if err != nil {
+	_ = pw.Close()
+	copyErr := <-copyDone
+
+	if limitExceeded.Load() {
+		return fmt.Errorf("下载容器文件 %s 失败: %w", cleaned, copyErr)
+	}
+	if execErr != nil {
 		msg := strings.TrimSpace(stderr.String())
 		if msg != "" {
 			return fmt.Errorf("下载容器文件 %s 失败: %s", cleaned, msg)
 		}
-		return fmt.Errorf("下载容器文件 %s 失败（请确认路径为可读普通文件）: %w", cleaned, err)
+		return fmt.Errorf("下载容器文件 %s 失败（请确认路径为可读普通文件且非符号链接）: %w", cleaned, execErr)
+	}
+	if copyErr != nil {
+		return fmt.Errorf("下载容器文件 %s 失败: %w", cleaned, copyErr)
 	}
 	return nil
 }
 
-// ExecPodCommand 在指定 Pod 容器中非交互执行 Shell 命令，返回标准输出与标准错误（单路最多保留 64KB）。
+// ExecPodCommand 在指定 Pod 容器中非交互执行 Shell 命令，返回标准输出（上限 64 KiB）与标准错误（上限 16 KiB）。
 func ExecPodCommand(
 	ctx context.Context,
 	restCfg *rest.Config,
 	client kubernetes.Interface,
 	namespace, podName, container, command string,
 ) (string, string, string, bool, error) {
+	namespace = strings.TrimSpace(namespace)
+	if err := ValidateNamespaceName(namespace); err != nil {
+		return "", "", "", false, err
+	}
 	command = strings.TrimSpace(command)
 	if command == "" {
 		return "", "", "", false, errors.New("执行的命令不能为空")
 	}
-	resolvedContainer, err := resolvePodContainer(ctx, client, namespace, podName, container)
+	resolvedContainer, err := resolvePodContainer(ctx, client, namespace, strings.TrimSpace(podName), container)
 	if err != nil {
 		return "", "", "", false, err
 	}
-	var stdout, stderr bytes.Buffer
-	execErr := execPodNonTTY(ctx, restCfg, client, namespace, podName, resolvedContainer, []string{"/bin/sh", "-c", command}, nil, &stdout, &stderr)
-	const maxOut = 64 << 10
-	outStr := stdout.String()
-	errStr := stderr.String()
-	truncated := false
-	if len(outStr) > maxOut {
-		outStr = outStr[:maxOut]
-		truncated = true
-	}
-	if len(errStr) > maxOut {
-		errStr = errStr[:maxOut]
-		truncated = true
-	}
-	return resolvedContainer, outStr, errStr, truncated, execErr
+	stdout := &limitedBuffer{limit: maxPodExecOutputBytes}
+	stderr := &limitedBuffer{limit: maxPodStderrBytes}
+	execErr := execPodNonTTY(ctx, restCfg, client, namespace, podName, resolvedContainer, []string{"/bin/sh", "-c", command}, nil, stdout, stderr)
+	return resolvedContainer, stdout.String(), stderr.String(), stdout.Truncated() || stderr.Truncated(), execErr
 }

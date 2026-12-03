@@ -185,13 +185,14 @@ function renderInline(text: string): React.ReactNode[] {
       const linkMatch = /^\[([^\]]+)\]\(([^)]+)\)$/.exec(token);
       if (linkMatch) {
         const href = linkMatch[2].trim();
-        const safeHref = /^(https?:|\/|#)/i.test(href) ? href : '#';
+        const safeHref = /^(https?:\/\/|\/(?!\/)|#)/i.test(href) ? href : '#';
+        const isExternal = /^https?:\/\//i.test(safeHref);
         nodes.push(
           <a
             key={key}
             href={safeHref}
-            target={safeHref.startsWith('http') ? '_blank' : undefined}
-            rel={safeHref.startsWith('http') ? 'noreferrer' : undefined}
+            target={isExternal ? '_blank' : undefined}
+            rel={isExternal ? 'noopener noreferrer' : undefined}
             className="text-primary underline underline-offset-2 hover:opacity-80"
           >
             {linkMatch[1]}

@@ -5,6 +5,7 @@ import (
 	"time"
 )
 
+// 异步任务状态与任务类型常量。
 const (
 	TaskStatusPending   = "pending"
 	TaskStatusRunning   = "running"
@@ -54,13 +55,13 @@ type AsyncTaskQueueMessage struct {
 
 // AsyncNodeDrainRequest 表示异步节点驱逐任务提交参数。
 type AsyncNodeDrainRequest struct {
-	ClusterID           string `json:"cluster_id" binding:"required,uuid"`
-	NodeName            string `json:"node_name" binding:"required,max=253"`
-	IgnoreDaemonSets    bool   `json:"ignore_daemonsets"`
-	DeleteEmptyDirData  bool   `json:"delete_emptydir_data"`
-	Force               bool   `json:"force"`
-	GracePeriodSeconds  *int64 `json:"grace_period_seconds"`
-	TimeoutSeconds      int    `json:"timeout_seconds"`
+	ClusterID          string `json:"cluster_id" binding:"required,uuid"`
+	NodeName           string `json:"node_name" binding:"required,max=253"`
+	IgnoreDaemonSets   bool   `json:"ignore_daemonsets"`
+	DeleteEmptyDirData bool   `json:"delete_emptydir_data"`
+	Force              bool   `json:"force"`
+	GracePeriodSeconds *int64 `json:"grace_period_seconds"`
+	TimeoutSeconds     int    `json:"timeout_seconds"`
 }
 
 // AsyncApplyYAMLRequest 表示异步多文档 Apply YAML 任务提交参数。

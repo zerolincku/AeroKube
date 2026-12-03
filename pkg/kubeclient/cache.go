@@ -30,7 +30,9 @@ var ErrCacheClosed = errors.New("cluster informer cache is closed")
 // CacheResource 表示支持按需懒加载 Informer 缓存的 Kubernetes 资源类型。
 type CacheResource string
 
+// 支持按需懒加载 Informer 缓存的 Kubernetes 资源类型常量。
 const (
+	// CacheResourceNodes 表示 Node 资源缓存。
 	CacheResourceNodes          CacheResource = "nodes"
 	CacheResourceNamespaces     CacheResource = "namespaces"
 	CacheResourceResourceQuotas CacheResource = "resourcequotas"
@@ -85,7 +87,7 @@ func NewClusterCache(client kubernetes.Interface, resyncPeriod, syncTimeout time
 	}
 }
 
-// stripHeavyMetadata 在对象进入本地 Indexer 前裁剪高内存占用的 ManagedFields 与 last-applied-configuration 注解。
+// stripHeavyMetadata 在对象进入本地 Indexer 前裁剪高内存占用的 ManagedFields、last-applied-configuration 注解与 ConfigMap 值内容。
 func stripHeavyMetadata(obj any) (any, error) {
 	meta, err := apimeta.Accessor(obj)
 	if err != nil {
@@ -102,6 +104,14 @@ func stripHeavyMetadata(obj any) (any, error) {
 				cleaned[k] = v
 			}
 			meta.SetAnnotations(cleaned)
+		}
+	}
+	if cm, ok := obj.(*corev1.ConfigMap); ok {
+		for k := range cm.Data {
+			cm.Data[k] = ""
+		}
+		for k := range cm.BinaryData {
+			cm.BinaryData[k] = nil
 		}
 	}
 	return obj, nil
@@ -140,6 +150,11 @@ func (c *ClusterCache) EnsureSynced(ctx context.Context, resources ...CacheResou
 	if c == nil {
 		return ErrCacheClosed
 	}
+	for _, res := range resources {
+		if !isSupportedCacheResource(res) {
+			return fmt.Errorf("unsupported cache resource: %q", res)
+		}
+	}
 	waiters := make([]*informerEntry, 0, len(resources))
 
 	c.mu.Lock()
@@ -153,6 +168,9 @@ func (c *ClusterCache) EnsureSynced(ctx context.Context, resources ...CacheResou
 		if !ok {
 			inf, err := c.registerInformerLocked(res)
 			if err != nil {
+				if startedNew {
+					c.factory.Start(c.stopCh)
+				}
 				c.mu.Unlock()
 				return err
 			}
@@ -194,6 +212,28 @@ func (c *ClusterCache) EnsureSynced(ctx context.Context, resources ...CacheResou
 		}
 	}
 	return nil
+}
+
+func isSupportedCacheResource(res CacheResource) bool {
+	switch res {
+	case CacheResourceNodes,
+		CacheResourceNamespaces,
+		CacheResourceResourceQuotas,
+		CacheResourcePods,
+		CacheResourceDeployments,
+		CacheResourceStatefulSets,
+		CacheResourceDaemonSets,
+		CacheResourceJobs,
+		CacheResourceCronJobs,
+		CacheResourceServices,
+		CacheResourceConfigMaps,
+		CacheResourceIngresses,
+		CacheResourcePVCs,
+		CacheResourceStorageClasses:
+		return true
+	default:
+		return false
+	}
 }
 
 func (c *ClusterCache) registerInformerLocked(res CacheResource) (cache.SharedIndexInformer, error) {
@@ -249,16 +289,16 @@ func (c *ClusterCache) ListNodes(ctx context.Context) ([]NodeSummary, error) {
 
 // ListNamespaces 从本地 Informer 缓存查询命名空间列表与 ResourceQuota 实时使用率。
 func (c *ClusterCache) ListNamespaces(ctx context.Context) ([]NamespaceSummary, error) {
-	if err := c.EnsureSynced(ctx, CacheResourceNamespaces, CacheResourceResourceQuotas); err != nil {
+	if err := c.EnsureSynced(ctx, CacheResourceNamespaces); err != nil {
 		return nil, err
 	}
 	nsList, err := c.factory.Core().V1().Namespaces().Lister().List(labels.Everything())
 	if err != nil {
 		return nil, err
 	}
-	quotaList, err := c.factory.Core().V1().ResourceQuotas().Lister().List(labels.Everything())
-	if err != nil {
-		return nil, err
+	var quotaList []*corev1.ResourceQuota
+	if quotaSyncErr := c.EnsureSynced(ctx, CacheResourceResourceQuotas); quotaSyncErr == nil {
+		quotaList, _ = c.factory.Core().V1().ResourceQuotas().Lister().List(labels.Everything())
 	}
 
 	quotasByNS := make(map[string][]corev1.ResourceQuota)
@@ -533,24 +573,25 @@ func (c *ClusterCache) ListPVCs(ctx context.Context, namespace string) ([]PVCSum
 	if err != nil {
 		return nil, err
 	}
-	if err := c.EnsureSynced(ctx, CacheResourcePVCs, CacheResourcePods); err != nil {
+	if err := c.EnsureSynced(ctx, CacheResourcePVCs); err != nil {
 		return nil, err
 	}
 	var list []*corev1.PersistentVolumeClaim
-	var pods []*corev1.Pod
 	if targetNS == metav1.NamespaceAll {
 		list, err = c.factory.Core().V1().PersistentVolumeClaims().Lister().List(labels.Everything())
-		if err == nil {
-			pods, _ = c.factory.Core().V1().Pods().Lister().List(labels.Everything())
-		}
 	} else {
 		list, err = c.factory.Core().V1().PersistentVolumeClaims().Lister().PersistentVolumeClaims(targetNS).List(labels.Everything())
-		if err == nil {
-			pods, _ = c.factory.Core().V1().Pods().Lister().Pods(targetNS).List(labels.Everything())
-		}
 	}
 	if err != nil {
 		return nil, err
+	}
+	var pods []*corev1.Pod
+	if podSyncErr := c.EnsureSynced(ctx, CacheResourcePods); podSyncErr == nil {
+		if targetNS == metav1.NamespaceAll {
+			pods, _ = c.factory.Core().V1().Pods().Lister().List(labels.Everything())
+		} else {
+			pods, _ = c.factory.Core().V1().Pods().Lister().Pods(targetNS).List(labels.Everything())
+		}
 	}
 	mountedBy := mapMountedPodsByPVCPtrs(pods)
 	items := make([]PVCSummary, 0, len(list))

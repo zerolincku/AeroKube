@@ -1,8 +1,14 @@
 package kubeclient
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -10,10 +16,16 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/rest"
+	restfake "k8s.io/client-go/rest/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestSetNodeUnschedulableAndTaints(t *testing.T) {
@@ -384,5 +396,211 @@ func TestIngressDefaultBackendAndPVCDedup(t *testing.T) {
 	}
 	if len(pvcs) != 1 || len(pvcs[0].MountedBy) != 1 || pvcs[0].MountedBy[0] != "worker-0" {
 		t.Fatalf("expected deduplicated MountedBy=[worker-0], got %+v", pvcs)
+	}
+}
+
+func TestRollbackDeployment_MissingCurRevFallsBackToSecondHighest(t *testing.T) {
+	deployUID := types.UID("deploy-uid-no-rev")
+	isCtrl := true
+	replicas := int32(1)
+
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "api",
+			Namespace: "default",
+			UID:       deployUID,
+			// Intentionally missing deployment.kubernetes.io/revision annotation (curRev == 0)
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "api"}},
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+				Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: "api:v3"}}},
+			},
+		},
+	}
+	makeRS := func(name, rev, img string) *appsv1.ReplicaSet {
+		return &appsv1.ReplicaSet{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        name,
+				Namespace:   "default",
+				Labels:      map[string]string{"app": "api"},
+				Annotations: map[string]string{deploymentRevisionAnnotation: rev},
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "Deployment", Name: "api", UID: deployUID, Controller: &isCtrl},
+				},
+			},
+			Spec: appsv1.ReplicaSetSpec{
+				Template: corev1.PodTemplateSpec{
+					ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "api"}},
+					Spec:       corev1.PodSpec{Containers: []corev1.Container{{Name: "api", Image: img}}},
+				},
+			},
+		}
+	}
+
+	client := fake.NewClientset(deploy, makeRS("api-r1", "1", "api:v1"), makeRS("api-r2", "2", "api:v2"), makeRS("api-r3", "3", "api:v3"))
+	rolled, err := RollbackDeployment(context.Background(), client, "default", "api", 0)
+	if err != nil {
+		t.Fatalf("RollbackDeployment with curRev==0 failed: %v", err)
+	}
+	if len(rolled.Images) != 1 || rolled.Images[0] != "api:v2" {
+		t.Fatalf("expected rollback to second-highest revision (api:v2), got %+v", rolled.Images)
+	}
+}
+
+func TestApplyWorkloadYAML_PropagatesGetError(t *testing.T) {
+	deploy := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "default"},
+	}
+	client := fake.NewClientset(deploy)
+	var updated atomic.Bool
+	client.PrependReactor("get", "deployments", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewInternalError(errors.New("transient apiserver error"))
+	})
+	client.PrependReactor("update", "deployments", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+		updated.Store(true)
+		return false, nil, nil
+	})
+
+	yamlDoc := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: default
+spec:
+  replicas: 2
+`
+	if _, err := ApplyWorkloadYAML(context.Background(), client, WorkloadKindDeployments, "default", "web", yamlDoc); err == nil {
+		t.Fatalf("expected ApplyWorkloadYAML to propagate Get error")
+	}
+	if updated.Load() {
+		t.Fatalf("ApplyWorkloadYAML must not call Update when Get fails")
+	}
+}
+
+func TestChannelSizeQueueObservesContextCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	ch := make(chan TerminalSize)
+	q := NewChannelSizeQueue(ctx, ch)
+
+	go func() {
+		time.Sleep(15 * time.Millisecond)
+		cancel()
+	}()
+
+	done := make(chan *struct{}, 1)
+	go func() {
+		if sz := q.Next(); sz != nil {
+			t.Errorf("expected nil on context cancel, got %+v", sz)
+		}
+		done <- &struct{}{}
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("ChannelSizeQueue.Next() did not unblock on context cancellation")
+	}
+}
+
+func TestExecPodValidationAndGetError(t *testing.T) {
+	client := fake.NewClientset()
+	cfg := &rest.Config{Host: "https://127.0.0.1:6443"}
+
+	if err := ExecPod(context.Background(), cfg, client, "INVALID_NS!", "pod-1", "app", nil, nil, io.Discard, nil, nil); err == nil {
+		t.Fatalf("expected invalid namespace to be rejected")
+	}
+	if err := ExecPod(context.Background(), cfg, client, "default", "missing-pod", "", nil, nil, io.Discard, nil, nil); !apierrors.IsNotFound(err) {
+		t.Fatalf("expected NotFound error from Pods.Get when container is empty, got %v", err)
+	}
+}
+
+func TestCleanPosixPathAndLimitedBuffer(t *testing.T) {
+	for _, bad := range []string{"/tmp/a\x00b", "/tmp/a\nb", "/tmp/a\rb"} {
+		if _, err := cleanPosixPath(bad); err == nil {
+			t.Fatalf("expected cleanPosixPath(%q) to fail", bad)
+		}
+	}
+	if got, err := cleanPosixPath("var/log/../tmp"); err != nil || got != "/var/tmp" {
+		t.Fatalf("unexpected cleanPosixPath result: (%q, %v)", got, err)
+	}
+
+	lb := &limitedBuffer{limit: 32}
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 10; j++ {
+				_, _ = lb.Write([]byte("abcdefgh"))
+				_ = lb.String()
+				_ = lb.Truncated()
+			}
+		}()
+	}
+	wg.Wait()
+	if !lb.Truncated() || len(lb.Bytes()) != 32 {
+		t.Fatalf("expected truncated 32-byte limitedBuffer, truncated=%v len=%d", lb.Truncated(), len(lb.Bytes()))
+	}
+}
+
+func TestPodLogsSanitizeAndStreamTruncation(t *testing.T) {
+	longLine := strings.Repeat("A", 300*1024) + "\nshort-line\n"
+	var capturedQuery string
+
+	httpClient := restfake.CreateHTTPClient(func(req *http.Request) (*http.Response, error) {
+		capturedQuery = req.URL.RawQuery
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/plain"}},
+			Body:       io.NopCloser(bytes.NewBufferString(longLine)),
+		}, nil
+	})
+	client, err := kubernetes.NewForConfigAndClient(&rest.Config{Host: "https://127.0.0.1:6443"}, httpClient)
+	if err != nil {
+		t.Fatalf("NewForConfigAndClient failed: %v", err)
+	}
+
+	// 1. GetPodLogs: sets limitBytes=maxPodLogBytes+1 and strips SinceSeconds <= 0
+	zero := int64(0)
+	res, err := GetPodLogs(context.Background(), client, "default", "log-pod", PodLogsParams{
+		Container:    "app",
+		SinceSeconds: &zero,
+	})
+	if err != nil {
+		t.Fatalf("GetPodLogs failed: %v", err)
+	}
+	if strings.Contains(capturedQuery, "sinceSeconds=") {
+		t.Fatalf("expected SinceSeconds<=0 to be omitted from query, got %q", capturedQuery)
+	}
+	if !strings.Contains(capturedQuery, "limitBytes=1048577") {
+		t.Fatalf("expected limitBytes=1048577 in query, got %q", capturedQuery)
+	}
+	if res.Truncated || !strings.HasSuffix(res.Content, "short-line\n") {
+		t.Fatalf("unexpected GetPodLogs result: truncated=%v len=%d", res.Truncated, len(res.Content))
+	}
+
+	// 2. StreamPodLogs: truncates lines > 256 KiB and appends "... [truncated]\n"
+	var lines []string
+	err = StreamPodLogs(context.Background(), client, "default", "log-pod", PodLogsParams{
+		Container:    "app",
+		SinceSeconds: &zero,
+	}, func(line string) error {
+		lines = append(lines, line)
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("StreamPodLogs failed: %v", err)
+	}
+	if len(lines) != 2 {
+		t.Fatalf("expected 2 streamed lines, got %d", len(lines))
+	}
+	if !strings.HasSuffix(lines[0], "... [truncated]\n") {
+		t.Fatalf("expected oversized line to end with '... [truncated]\\n', got suffix %q", lines[0][len(lines[0])-25:])
+	}
+	if lines[1] != "short-line\n" {
+		t.Fatalf("expected second line to be 'short-line\\n', got %q", lines[1])
 	}
 }

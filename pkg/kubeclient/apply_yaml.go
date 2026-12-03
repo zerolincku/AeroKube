@@ -51,7 +51,7 @@ func ParseMultiDocYAML(rawYAML string) ([]*unstructured.Unstructured, error) {
 			break
 		}
 		if err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+			return nil, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 		}
 		if len(raw) == 0 {
 			continue
@@ -72,13 +72,17 @@ func ParseMultiDocYAML(rawYAML string) ([]*unstructured.Unstructured, error) {
 	return objs, nil
 }
 
-const discoveryCacheTTL = 5 * time.Minute
+const (
+	discoveryCacheTTL        = 5 * time.Minute
+	discoveryRefreshCooldown = 15 * time.Second
+)
 
 type discoveryApplyCache struct {
-	mu        sync.Mutex
-	dynClient dynamic.Interface
-	mapper    apimeta.RESTMapper
-	expiresAt time.Time
+	mu            sync.Mutex
+	dynClient     dynamic.Interface
+	mapper        apimeta.RESTMapper
+	expiresAt     time.Time
+	lastRefreshAt time.Time
 }
 
 func (c *discoveryApplyCache) getDynamicClient(restCfg *rest.Config) (dynamic.Interface, error) {
@@ -100,11 +104,22 @@ func (c *discoveryApplyCache) getDynamicClient(restCfg *rest.Config) (dynamic.In
 type ApplyObjectValidator func(gvk schema.GroupVersionKind, mapping *apimeta.RESTMapping, namespace string, obj *unstructured.Unstructured) error
 
 func (c *discoveryApplyCache) getOrBuild(restCfg *rest.Config, forceRefresh bool) (dynamic.Interface, apimeta.RESTMapper, error) {
+	now := time.Now()
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !forceRefresh && c.dynClient != nil && c.mapper != nil && time.Now().Before(c.expiresAt) {
-		return c.dynClient, c.mapper, nil
+	cachedDyn := c.dynClient
+	cachedMapper := c.mapper
+	if cachedDyn != nil && cachedMapper != nil {
+		if !forceRefresh && now.Before(c.expiresAt) {
+			c.mu.Unlock()
+			return cachedDyn, cachedMapper, nil
+		}
+		if forceRefresh && !c.lastRefreshAt.IsZero() && now.Sub(c.lastRefreshAt) < discoveryRefreshCooldown {
+			c.mu.Unlock()
+			return cachedDyn, cachedMapper, nil
+		}
 	}
+	c.mu.Unlock()
+
 	discoClient, err := discovery.NewDiscoveryClientForConfig(restCfg)
 	if err != nil {
 		return nil, nil, err
@@ -114,13 +129,26 @@ func (c *discoveryApplyCache) getOrBuild(restCfg *rest.Config, forceRefresh bool
 		return nil, nil, err
 	}
 	mapper := restmapper.NewDiscoveryRESTMapper(groupResources)
-	dynClient, err := dynamic.NewForConfig(restCfg)
-	if err != nil {
-		return nil, nil, err
+
+	dynClient := cachedDyn
+	if dynClient == nil {
+		dynClient, err = dynamic.NewForConfig(restCfg)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	c.dynClient = dynClient
+
+	refreshedAt := time.Now()
+	c.mu.Lock()
+	if c.dynClient == nil {
+		c.dynClient = dynClient
+	} else {
+		dynClient = c.dynClient
+	}
 	c.mapper = mapper
-	c.expiresAt = time.Now().Add(discoveryCacheTTL)
+	c.expiresAt = refreshedAt.Add(discoveryCacheTTL)
+	c.lastRefreshAt = refreshedAt
+	c.mu.Unlock()
 	return dynClient, mapper, nil
 }
 
@@ -276,18 +304,19 @@ func applyUnstructuredObjects(
 		mapping := target.mapping
 
 		// 清理从实时集群复制的只读/冲突字段，避免 Server-Side Apply 触发 UID / resourceVersion / status 报错
-		obj.SetManagedFields(nil)
-		obj.SetResourceVersion("")
-		obj.SetUID("")
-		obj.SetCreationTimestamp(metav1.Time{})
-		obj.SetGeneration(0)
+		unstructured.RemoveNestedField(obj.Object, "metadata", "managedFields")
+		unstructured.RemoveNestedField(obj.Object, "metadata", "resourceVersion")
+		unstructured.RemoveNestedField(obj.Object, "metadata", "uid")
+		unstructured.RemoveNestedField(obj.Object, "metadata", "creationTimestamp")
+		unstructured.RemoveNestedField(obj.Object, "metadata", "generation")
+		unstructured.RemoveNestedField(obj.Object, "metadata", "selfLink")
 		unstructured.RemoveNestedField(obj.Object, "status")
 		var dr dynamic.ResourceInterface
 		if mapping.Scope.Name() == apimeta.RESTScopeNameNamespace {
 			obj.SetNamespace(target.ns)
 			dr = dynClient.Resource(mapping.Resource).Namespace(target.ns)
 		} else {
-			obj.SetNamespace("")
+			unstructured.RemoveNestedField(obj.Object, "metadata", "namespace")
 			dr = dynClient.Resource(mapping.Resource)
 		}
 

@@ -126,6 +126,36 @@ func TestClusterCacheLazyStartWatchAndTransform(t *testing.T) {
 	if err != nil || len(nodes) != 1 || nodes[0].PodCount != 1 {
 		t.Fatalf("expected cached ListNodes with podCount=1, got %+v err=%v", nodes, err)
 	}
+
+	// 5. ConfigMap Transform 裁剪校验：值被清空但 Key 保留，ListConfigMaps 准确返回
+	cm := &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: "app-cfg", Namespace: "prod"},
+		Data:       map[string]string{"app.yaml": "very-large-config-content"},
+		BinaryData: map[string][]byte{"cert.der": {1, 2, 3, 4}},
+	}
+	if _, err := client.CoreV1().ConfigMaps("prod").Create(context.Background(), cm, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create configmap failed: %v", err)
+	}
+	cms, err := c.ListConfigMaps(context.Background(), "prod")
+	if err != nil || len(cms) != 1 || cms[0].DataCount != 2 || !slices.Equal(cms[0].Keys, []string{"app.yaml"}) || !slices.Equal(cms[0].BinaryKeys, []string{"cert.der"}) {
+		t.Fatalf("unexpected cached configmaps: %+v err=%v", cms, err)
+	}
+	rawCM, err := c.factory.Core().V1().ConfigMaps().Lister().ConfigMaps("prod").Get("app-cfg")
+	if err != nil {
+		t.Fatalf("lister get configmap failed: %v", err)
+	}
+	if rawCM.Data["app.yaml"] != "" || rawCM.BinaryData["cert.der"] != nil {
+		t.Fatalf("expected ConfigMap values stripped in cache, got data=%q binary=%v", rawCM.Data["app.yaml"], rawCM.BinaryData["cert.der"])
+	}
+
+	// 6. EnsureSynced 遇到非法资源时不污染 entries
+	beforeStarted := c.StartedResources()
+	if err := c.EnsureSynced(context.Background(), CacheResourceIngresses, CacheResource("invalid-res")); err == nil {
+		t.Fatalf("expected error for unsupported cache resource")
+	}
+	if !slices.Equal(beforeStarted, c.StartedResources()) {
+		t.Fatalf("expected StartedResources unchanged on validation error, before=%v after=%v", beforeStarted, c.StartedResources())
+	}
 }
 
 func TestManagerLifecycleRotationEvictionAndClose(t *testing.T) {
@@ -165,6 +195,12 @@ func TestManagerLifecycleRotationEvictionAndClose(t *testing.T) {
 			t.Fatalf("expected concurrent GetHandle calls to share same ClusterHandle")
 		}
 	}
+	mu.Lock()
+	gotBuilds := buildCount
+	mu.Unlock()
+	if gotBuilds != 1 {
+		t.Fatalf("expected concurrent cold GetHandle deduplicated to 1 builder call, got %d", gotBuilds)
+	}
 
 	oldHandle := handles[0]
 	if err := oldHandle.Cache().EnsureSynced(context.Background(), CacheResourceServices); err != nil {
@@ -197,5 +233,11 @@ func TestManagerLifecycleRotationEvictionAndClose(t *testing.T) {
 	mgr.Invalidate("c2")
 	if err := h3.Cache().EnsureSynced(context.Background(), CacheResourceConfigMaps); !errors.Is(err, ErrCacheClosed) {
 		t.Fatalf("expected invalidated handle cache closed, got %v", err)
+	}
+
+	// Close 后 GetHandle 应返回 ErrManagerClosed
+	mgr.Close()
+	if _, err := mgr.GetHandle("c3", 1, []byte("cfg"), "", false); !errors.Is(err, ErrManagerClosed) {
+		t.Fatalf("expected ErrManagerClosed after mgr.Close(), got %v", err)
 	}
 }

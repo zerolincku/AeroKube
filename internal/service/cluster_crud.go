@@ -129,13 +129,17 @@ func requiredApplyPermission(gvk schema.GroupVersionKind, isClusterScoped bool) 
 			return "resources.secrets.write"
 		case "namespace":
 			return "namespaces.write"
-		case "node", "persistentvolume":
+		case "node", "persistentvolume", "serviceaccount":
 			return "clusters.write"
 		case "pod", "replicationcontroller":
 			return "workloads.write"
 		case "service", "configmap", "persistentvolumeclaim":
 			return "resources.write"
 		}
+	}
+
+	if group == "rbac.authorization.k8s.io" {
+		return "clusters.write"
 	}
 
 	if isClusterScoped {
@@ -188,6 +192,10 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 	checkRBAC := s.authorizer != nil && hasActor && strings.TrimSpace(actor.UserID) != ""
 	checkedPerms := make(map[string]bool)
 
+	type userPermissionAuthorizer interface {
+		AuthorizeUser(ctx context.Context, userID, permission string) error
+	}
+
 	validator := func(gvk schema.GroupVersionKind, mapping *apimeta.RESTMapping, ns string, _ *unstructured.Unstructured) error {
 		isClusterScoped := mapping.Scope.Name() != apimeta.RESTScopeNameNamespace
 		if !scope.Unrestricted {
@@ -202,7 +210,17 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 		if checkRBAC {
 			perm := requiredApplyPermission(gvk, isClusterScoped)
 			if !checkedPerms[perm] {
-				if authErr := s.authorizer.Authorize(ctx, perm); authErr != nil {
+				var authErr error
+				if strings.TrimSpace(actor.SessionHash) == "" {
+					if ua, ok := s.authorizer.(userPermissionAuthorizer); ok {
+						authErr = ua.AuthorizeUser(ctx, actor.UserID, perm)
+					} else {
+						authErr = s.authorizer.Authorize(ctx, perm)
+					}
+				} else {
+					authErr = s.authorizer.Authorize(ctx, perm)
+				}
+				if authErr != nil {
 					return response.Forbidden(fmt.Sprintf("应用资源 %s 缺少所需权限 %s", gvk.Kind, perm))
 				}
 				checkedPerms[perm] = true

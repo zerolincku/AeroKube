@@ -114,6 +114,20 @@ func TestCRDsAndCustomObjectsCRUD(t *testing.T) {
 		t.Fatalf("expected updated YAML to contain minReplicas: 2, got: %s", updated.YAML)
 	}
 
+	wrongKindYAML := strings.Replace(detail.YAML, "kind: InferenceService", "kind: OtherKind", 1)
+	if _, err := ApplyCustomObjectYAML(ctx, dynClient, crds[0], "", "ml", "qwen-7b", wrongKindYAML); err == nil {
+		t.Fatalf("expected error for mismatched kind in ApplyCustomObjectYAML")
+	}
+	wrongAPIVersionYAML := strings.Replace(detail.YAML, "apiVersion: serving.kserve.io/v1beta1", "apiVersion: other.io/v1", 1)
+	if _, err := ApplyCustomObjectYAML(ctx, dynClient, crds[0], "", "ml", "qwen-7b", wrongAPIVersionYAML); err == nil {
+		t.Fatalf("expected error for mismatched apiVersion in ApplyCustomObjectYAML")
+	}
+	clusterCRD := crds[0]
+	clusterCRD.Scope = "Cluster"
+	if _, err := ApplyCustomObjectYAML(ctx, dynClient, clusterCRD, "", "", "qwen-7b", detail.YAML); err == nil {
+		t.Fatalf("expected error when metadata.namespace is set on cluster-scoped CRD")
+	}
+
 	if err := DeleteCustomObject(ctx, dynClient, crds[0], "", "ml", "qwen-7b"); err != nil {
 		t.Fatalf("DeleteCustomObject error: %v", err)
 	}

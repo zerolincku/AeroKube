@@ -1,9 +1,8 @@
 package handler
 
 import (
-	"fmt"
+	"mime"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 
@@ -20,17 +19,40 @@ type lazyDownloadWriter struct {
 	headerSent bool
 }
 
+func sanitizeDownloadFilename(raw string) string {
+	name := strings.TrimSpace(raw)
+	if name != "" {
+		name = path.Base(strings.ReplaceAll(name, `\`, "/"))
+	}
+	var b strings.Builder
+	b.Grow(len(name))
+	for _, r := range name {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			continue
+		case r == '/' || r == '\\' || r == '"':
+			b.WriteByte('_')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	safeName := strings.TrimSpace(b.String())
+	if safeName == "" || safeName == "." || safeName == ".." {
+		return "download"
+	}
+	return safeName
+}
+
 func (w *lazyDownloadWriter) Write(p []byte) (int, error) {
 	if !w.headerSent {
-		safeName := strings.ReplaceAll(strings.TrimSpace(w.fileName), `"`, "_")
-		if safeName == "" || safeName == "/" || safeName == "." {
-			safeName = "download"
+		safeName := sanitizeDownloadFilename(w.fileName)
+		disposition := mime.FormatMediaType("attachment", map[string]string{"filename": safeName})
+		if disposition == "" {
+			disposition = `attachment; filename="download"`
 		}
+		w.ctx.Header("X-Content-Type-Options", "nosniff")
 		w.ctx.Header("Content-Type", "application/octet-stream")
-		w.ctx.Header(
-			"Content-Disposition",
-			fmt.Sprintf(`attachment; filename="%s"; filename*=UTF-8''%s`, safeName, url.PathEscape(safeName)),
-		)
+		w.ctx.Header("Content-Disposition", disposition)
 		w.ctx.Status(http.StatusOK)
 		w.headerSent = true
 	}
@@ -66,6 +88,11 @@ func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, p
 		}
 		ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxRemoteFileUploadBytes+(4<<20))
 		fh, err := ctx.FormFile("file")
+		defer func() {
+			if ctx.Request.MultipartForm != nil {
+				_ = ctx.Request.MultipartForm.RemoveAll()
+			}
+		}()
 		if err != nil {
 			response.Error(ctx, response.BadRequest("请上传有效文件（单文件最大 100MB）", err))
 			return
@@ -148,6 +175,11 @@ func (h *ClusterHandler) registerFileTransferRoutes(clusters *gin.RouterGroup, p
 		}
 		ctx.Request.Body = http.MaxBytesReader(ctx.Writer, ctx.Request.Body, maxRemoteFileUploadBytes+(4<<20))
 		fh, err := ctx.FormFile("file")
+		defer func() {
+			if ctx.Request.MultipartForm != nil {
+				_ = ctx.Request.MultipartForm.RemoveAll()
+			}
+		}()
 		if err != nil {
 			response.Error(ctx, response.BadRequest("请上传有效文件（单文件最大 100MB）", err))
 			return

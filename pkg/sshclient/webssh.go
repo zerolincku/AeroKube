@@ -56,13 +56,26 @@ func BuildHostKeyCallback(expectedFingerprint string, onHostKey func(fingerprint
 	}
 }
 
-// validateResolvedIP 校验最终连接 IP，阻止回环、云元数据(169.254.0.0/16)及组播等危险网段，防止 DNS Rebinding SSRF。
+var (
+	blockedMetadataIPs = []net.IP{
+		net.ParseIP("fd00:ec2::254"),
+		net.ParseIP("100.100.100.200"),
+	}
+	sshKeepaliveInterval = 30 * time.Second
+)
+
+// validateResolvedIP 校验最终连接 IP，阻止回环、云元数据(169.254.0.0/16、fd00:ec2::254、100.100.100.200)及组播等危险网段，防止 DNS Rebinding SSRF。
 func validateResolvedIP(ip net.IP, label string) error {
 	if ip == nil {
 		return fmt.Errorf("无效的 SSH 目标 IP %q", label)
 	}
 	if ip.IsLoopback() || ip.IsUnspecified() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() {
 		return fmt.Errorf("出于安全策略禁止 SSH 连接保留/回环/元数据网段地址 %q", label)
+	}
+	for _, blocked := range blockedMetadataIPs {
+		if blocked != nil && ip.Equal(blocked) {
+			return fmt.Errorf("出于安全策略禁止 SSH 连接保留/回环/元数据网段地址 %q", label)
+		}
 	}
 	return nil
 }
@@ -181,11 +194,35 @@ func dialClient(ctx context.Context, cfg Config) (*ssh.Client, error) {
 		return nil, fmt.Errorf("连接节点 %s 失败: %w", addr, err)
 	}
 
+	deadline := time.Now().Add(timeout)
+	if ctxDeadline, ok := ctx.Deadline(); ok && ctxDeadline.Before(deadline) {
+		deadline = ctxDeadline
+	}
+	_ = rawConn.SetDeadline(deadline)
+
+	handshakeDone := make(chan struct{})
+	go func() {
+		select {
+		case <-ctx.Done():
+			_ = rawConn.Close()
+		case <-handshakeDone:
+		}
+	}()
+
 	c, chans, reqs, err := ssh.NewClientConn(rawConn, addr, sshCfg)
+	close(handshakeDone)
 	if err != nil {
 		_ = rawConn.Close()
+		if ctx.Err() != nil {
+			return nil, fmt.Errorf("SSH 认证握手失败: %w", ctx.Err())
+		}
 		return nil, fmt.Errorf("SSH 认证握手失败: %w", err)
 	}
+	if ctx.Err() != nil {
+		_ = c.Close()
+		return nil, fmt.Errorf("SSH 认证握手失败: %w", ctx.Err())
+	}
+	_ = rawConn.SetDeadline(time.Time{})
 	return ssh.NewClient(c, chans, reqs), nil
 }
 
@@ -249,6 +286,24 @@ func StartShell(
 			_ = session.Close()
 			_ = client.Close()
 		case <-done:
+		}
+	}()
+
+	// 定期发送 SSH keepalive，防止长时间空闲被中间网络设备断开
+	go func() {
+		ticker := time.NewTicker(sshKeepaliveInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if _, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil {
+					return
+				}
+			}
 		}
 	}()
 

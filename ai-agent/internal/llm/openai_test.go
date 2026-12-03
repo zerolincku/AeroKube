@@ -84,3 +84,70 @@ func TestOpenAIModelStreamAndToolCall(t *testing.T) {
 		t.Fatalf("expected tool call list_pods, got %q", gotTool)
 	}
 }
+
+func TestValidateBaseURL(t *testing.T) {
+	valid := []string{
+		"http://127.0.0.1:11434/v1",
+		"http://localhost:8000/v1",
+		"https://api.openai.com/v1",
+		"http://10.0.0.12:8080/v1",
+	}
+	for _, u := range valid {
+		if err := ValidateBaseURL(u); err != nil {
+			t.Fatalf("expected %q to be valid, got err: %v", u, err)
+		}
+	}
+
+	invalid := []string{
+		"",
+		"ftp://example.com/v1",
+		"file:///etc/passwd",
+		"http:///v1",
+		"http://169.254.169.254/latest/meta-data",
+		"http://169.254.0.1/v1",
+		"http://[fe80::1]/v1",
+		"http://100.100.100.200/latest/meta-data",
+		"http://[fd00:ec2::254]/latest/meta-data",
+	}
+	for _, u := range invalid {
+		if err := ValidateBaseURL(u); err == nil {
+			t.Fatalf("expected %q to be rejected", u)
+		}
+	}
+}
+
+func TestConnectionSanitizesUpstreamErrors(t *testing.T) {
+	secretPayload := "<html><body>TOP_SECRET_METADATA_" + strings.Repeat("X", 4096) + "</body></html>"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/html/chat/completions":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(secretPayload))
+		case "/json/chat/completions":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"message":"Incorrect API key provided"}}`))
+		}
+	}))
+	defer srv.Close()
+
+	mHTML := NewOpenAIModel(OpenAIConfig{BaseURL: srv.URL + "/html", ModelName: "gpt-4o"})
+	_, err := mHTML.TestConnection(context.Background())
+	if err == nil {
+		t.Fatalf("expected error for 502 response")
+	}
+	if strings.Contains(err.Error(), "TOP_SECRET_METADATA") {
+		t.Fatalf("raw upstream HTML body leaked in error: %s", err.Error())
+	}
+	if !strings.Contains(err.Error(), "502") {
+		t.Fatalf("expected status code 502 in error, got: %s", err.Error())
+	}
+
+	mJSON := NewOpenAIModel(OpenAIConfig{BaseURL: srv.URL + "/json", ModelName: "gpt-4o"})
+	_, err = mJSON.TestConnection(context.Background())
+	if err == nil {
+		t.Fatalf("expected error for 401 response")
+	}
+	if !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "Incorrect API key provided") {
+		t.Fatalf("expected sanitized JSON error message, got: %s", err.Error())
+	}
+}

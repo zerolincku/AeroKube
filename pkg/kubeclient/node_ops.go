@@ -186,19 +186,6 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		wg.Add(1)
 		go func(p corev1.Pod) {
 			defer wg.Done()
-			select {
-			case sem <- struct{}{}:
-				defer func() { <-sem }()
-			case <-drainCtx.Done():
-				mu.Lock()
-				failed = append(failed, DrainPodFailure{
-					Namespace: p.Namespace,
-					Name:      p.Name,
-					Reason:    "drain timeout exceeded",
-				})
-				mu.Unlock()
-				return
-			}
 
 			ref := p.Namespace + "/" + p.Name
 			eviction := &policyv1.Eviction{
@@ -211,17 +198,22 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 
 			var evictErr error
 			for {
-				if drainCtx.Err() != nil {
+				select {
+				case sem <- struct{}{}:
+				case <-drainCtx.Done():
 					if evictErr == nil {
 						evictErr = drainCtx.Err()
 					}
-					break
+					goto doneEvict
 				}
+
 				evictErr = client.PolicyV1().Evictions(p.Namespace).Evict(drainCtx, eviction)
+				<-sem
+
 				if evictErr == nil || apierrors.IsNotFound(evictErr) || !apierrors.IsTooManyRequests(evictErr) {
 					break
 				}
-				// PDB 429 受阻时持续等待后重试，直到成功或 drainCtx 到期
+				// PDB 429 受阻时已释放并发信号量，等待后重试直至成功或 drainCtx 到期
 				timer := time.NewTimer(drainPDBRetryInterval)
 				select {
 				case <-drainCtx.Done():
@@ -243,7 +235,9 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 				return
 			}
 			reason := evictErr.Error()
-			if apierrors.IsTooManyRequests(evictErr) {
+			if errors.Is(evictErr, context.DeadlineExceeded) || errors.Is(evictErr, context.Canceled) {
+				reason = "drain timeout exceeded"
+			} else if apierrors.IsTooManyRequests(evictErr) {
 				reason = "blocked by PodDisruptionBudget (PDB): " + reason
 			}
 			failed = append(failed, DrainPodFailure{
@@ -263,20 +257,33 @@ func DrainNode(ctx context.Context, client kubernetes.Interface, nodeName string
 		}
 
 		checkPending := func() {
+			curList, listErr := client.CoreV1().Pods(metav1.NamespaceAll).List(drainCtx, metav1.ListOptions{
+				FieldSelector: "spec.nodeName=" + nodeName,
+			})
+			if listErr != nil {
+				return
+			}
+			livePods := make(map[string]*corev1.Pod, len(curList.Items))
+			for i := range curList.Items {
+				cur := &curList.Items[i]
+				// fake clientset 在测试中可能不处理 FieldSelector，这里做一次二次校验确保准确性
+				if cur.Spec.NodeName != nodeName {
+					continue
+				}
+				livePods[cur.Namespace+"/"+cur.Name] = cur
+			}
 			for ref, p := range pending {
-				cur, getErr := client.CoreV1().Pods(p.Namespace).Get(drainCtx, p.Name, metav1.GetOptions{})
-				if apierrors.IsNotFound(getErr) {
+				cur, exists := livePods[ref]
+				if !exists {
 					evicted = append(evicted, ref)
 					delete(pending, ref)
 					continue
 				}
-				if getErr == nil && cur != nil {
-					if (p.UID != "" && cur.UID != p.UID) ||
-						cur.Status.Phase == corev1.PodSucceeded ||
-						cur.Status.Phase == corev1.PodFailed {
-						evicted = append(evicted, ref)
-						delete(pending, ref)
-					}
+				if (p.UID != "" && cur.UID != p.UID) ||
+					cur.Status.Phase == corev1.PodSucceeded ||
+					cur.Status.Phase == corev1.PodFailed {
+					evicted = append(evicted, ref)
+					delete(pending, ref)
 				}
 			}
 		}
@@ -349,6 +356,7 @@ func UpdateNodeMetadata(ctx context.Context, client kubernetes.Interface, nodeNa
 	var k8sTaints []corev1.Taint
 	if taints != nil {
 		k8sTaints = make([]corev1.Taint, 0, len(*taints))
+		seenIdx := make(map[string]int, len(*taints))
 		for _, t := range *taints {
 			key := strings.TrimSpace(t.Key)
 			val := strings.TrimSpace(t.Value)
@@ -361,11 +369,22 @@ func UpdateNodeMetadata(ctx context.Context, client kubernetes.Interface, nodeNa
 			default:
 				return NodeSummary{}, fmt.Errorf("%w: unsupported taint effect %q", ErrInvalidNodeTaint, t.Effect)
 			}
-			k8sTaints = append(k8sTaints, corev1.Taint{
+			// 保护 Kubernetes 控制器管理的系统污点，禁止用户覆盖或伪造 node.kubernetes.io/ 污点
+			if strings.HasPrefix(key, "node.kubernetes.io/") {
+				continue
+			}
+			dedupKey := key + "|" + string(eff)
+			taintObj := corev1.Taint{
 				Key:    key,
 				Value:  val,
 				Effect: eff,
-			})
+			}
+			if idx, exists := seenIdx[dedupKey]; exists {
+				k8sTaints[idx] = taintObj
+				continue
+			}
+			seenIdx[dedupKey] = len(k8sTaints)
+			k8sTaints = append(k8sTaints, taintObj)
 		}
 	}
 
@@ -378,32 +397,32 @@ func UpdateNodeMetadata(ctx context.Context, client kubernetes.Interface, nodeNa
 		updated := node.DeepCopy()
 		if labelsMap != nil {
 			clean := make(map[string]string, len(*labelsMap)+len(node.Labels))
-			// 保护 Kubernetes 系统与拓扑标签，防止前端仅提交自定义标签时误清空节点调度元信息
+			// 忽略用户提交的受保护系统标签，防止覆盖或伪造节点拓扑/角色标签
+			for k, v := range *labelsMap {
+				k = strings.TrimSpace(k)
+				if k == "" || isProtectedNodeLabel(k) {
+					continue
+				}
+				clean[k] = strings.TrimSpace(v)
+			}
+			// 保留节点原有的 Kubernetes 系统与拓扑标签
 			for k, v := range node.Labels {
 				if isProtectedNodeLabel(k) {
 					clean[k] = v
 				}
 			}
-			for k, v := range *labelsMap {
-				k = strings.TrimSpace(k)
-				if k == "" {
-					continue
-				}
-				clean[k] = strings.TrimSpace(v)
-			}
 			updated.Labels = clean
 		}
 		if taints != nil {
-			// 保护 Kubernetes 控制器管理的系统污点（如 node.kubernetes.io/unschedulable / not-ready）
+			// 保留节点原有受保护系统污点（node.kubernetes.io/），并追加去重后的用户污点
 			mergedTaints := make([]corev1.Taint, 0, len(k8sTaints)+len(node.Spec.Taints))
-			submittedKeys := make(map[string]struct{}, len(k8sTaints))
-			for _, t := range k8sTaints {
-				submittedKeys[t.Key+"|"+string(t.Effect)] = struct{}{}
-				mergedTaints = append(mergedTaints, t)
-			}
+			mergedTaints = append(mergedTaints, k8sTaints...)
+			seenSystem := make(map[string]struct{})
 			for _, existing := range node.Spec.Taints {
 				if strings.HasPrefix(existing.Key, "node.kubernetes.io/") {
-					if _, exists := submittedKeys[existing.Key+"|"+string(existing.Effect)]; !exists {
+					dedupKey := existing.Key + "|" + string(existing.Effect)
+					if _, exists := seenSystem[dedupKey]; !exists {
+						seenSystem[dedupKey] = struct{}{}
 						mergedTaints = append(mergedTaints, existing)
 					}
 				}

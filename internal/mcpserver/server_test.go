@@ -32,8 +32,9 @@ func (a stubAuth) Authorize(_ context.Context, permission string) error {
 
 type stubClusters struct {
 	ClusterService
-	listResult model.ClusterListResult
-	scaled     int32
+	listResult   model.ClusterListResult
+	scaled       int32
+	lastLogQuery model.PodLogsQuery
 }
 
 func (c *stubClusters) List(_ context.Context, _ model.ClusterQuery) (model.ClusterListResult, error) {
@@ -45,13 +46,18 @@ func (c *stubClusters) ScaleWorkload(_ context.Context, _, _, _, _ string, in mo
 	return model.WorkloadItem{Name: "web"}, nil
 }
 
+func (c *stubClusters) GetPodLogs(_ context.Context, _, _, _ string, q model.PodLogsQuery) (model.PodLogsResult, error) {
+	c.lastLogQuery = q
+	return model.PodLogsResult{Content: "ok"}, nil
+}
+
 func doRPC(t *testing.T, r *gin.Engine, payload map[string]any) rpcResponse {
 	t.Helper()
 	raw, err := json.Marshal(payload)
 	if err != nil {
 		t.Fatalf("marshal rpc: %v", err)
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/mcp", bytes.NewReader(raw))
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/mcp", bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
 	w := httptest.NewRecorder()
 	r.ServeHTTP(w, req)
@@ -149,4 +155,67 @@ func TestMCPServerInitializeListAndCall(t *testing.T) {
 	if clusters.scaled != 0 {
 		t.Fatalf("unauthorized scale should not execute")
 	}
+}
+
+func TestMCPServerHardening(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("oversized body returns 413 Request Entity Too Large", func(t *testing.T) {
+		srv := New(stubAuth{perms: []string{"clusters.read"}}, &stubClusters{})
+		r := gin.New()
+		srv.Register(r.Group("/api/v1"))
+
+		oversized := bytes.Repeat([]byte("a"), maxMCPBodyBytes+1)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/mcp", bytes.NewReader(oversized))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+		if w.Code != http.StatusRequestEntityTooLarge {
+			t.Fatalf("expected 413, got %d (%s)", w.Code, w.Body.String())
+		}
+	})
+
+	t.Run("AI context tool mismatch is rejected", func(t *testing.T) {
+		clusters := &stubClusters{}
+		srv := New(stubAuth{perms: []string{"workloads.write"}}, clusters)
+
+		ctx := model.WithAIContext(context.Background(), model.AIContext{
+			Source: model.ExecutionSourceAI,
+			Tool:   "list_clusters",
+		})
+		res := srv.callTool(ctx, "scale_workload", json.RawMessage(`{"cluster_id":"c-1","namespace":"default","kind":"deployments","name":"web","replicas":3}`))
+		if !res.IsError {
+			t.Fatalf("expected error on mismatched AI tool header, got %+v", res)
+		}
+		if clusters.scaled != 0 {
+			t.Fatalf("mismatched tool call should not execute")
+		}
+	})
+
+	t.Run("get_pod_logs caps tail_lines at 5000", func(t *testing.T) {
+		clusters := &stubClusters{}
+		srv := New(stubAuth{perms: []string{"workloads.read"}}, clusters)
+
+		res := srv.callTool(context.Background(), "get_pod_logs", json.RawMessage(`{"cluster_id":"c-1","namespace":"default","pod_name":"p1","tail_lines":999999}`))
+		if res.IsError {
+			t.Fatalf("unexpected error: %+v", res)
+		}
+		if clusters.lastLogQuery.TailLines != 5000 {
+			t.Fatalf("expected tail_lines capped at 5000, got %d", clusters.lastLogQuery.TailLines)
+		}
+	})
+
+	t.Run("test_cluster_connection is non-readonly and openWorld", func(t *testing.T) {
+		srv := New(nil, &stubClusters{})
+		def, ok := srv.toolMap["test_cluster_connection"]
+		if !ok {
+			t.Fatalf("test_cluster_connection tool not registered")
+		}
+		if def.descriptor.Annotations.ReadOnlyHint {
+			t.Fatalf("test_cluster_connection must not be ReadOnlyHint=true")
+		}
+		if !def.descriptor.Annotations.OpenWorldHint {
+			t.Fatalf("test_cluster_connection must have OpenWorldHint=true")
+		}
+	})
 }

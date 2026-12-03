@@ -16,6 +16,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/yaml"
 )
 
@@ -50,31 +51,31 @@ var (
 
 // QuotaConfig 定义命名空间级资源配额与容器默认限制输入/输出参数。
 type QuotaConfig struct {
-	Enabled             bool   `json:"enabled"`
-	CPURequest          string `json:"cpu_request,omitempty"`
-	CPULimit            string `json:"cpu_limit,omitempty"`
-	MemoryRequest       string `json:"memory_request,omitempty"`
-	MemoryLimit         string `json:"memory_limit,omitempty"`
-	PodLimit            int64  `json:"pod_limit,omitempty"`
-	DefaultCPURequest   string `json:"default_cpu_request,omitempty"`
-	DefaultCPULimit     string `json:"default_cpu_limit,omitempty"`
-	DefaultMemRequest   string `json:"default_memory_request,omitempty"`
-	DefaultMemLimit     string `json:"default_memory_limit,omitempty"`
+	Enabled           bool   `json:"enabled"`
+	CPURequest        string `json:"cpu_request,omitempty"`
+	CPULimit          string `json:"cpu_limit,omitempty"`
+	MemoryRequest     string `json:"memory_request,omitempty"`
+	MemoryLimit       string `json:"memory_limit,omitempty"`
+	PodLimit          int64  `json:"pod_limit,omitempty"`
+	DefaultCPURequest string `json:"default_cpu_request,omitempty"`
+	DefaultCPULimit   string `json:"default_cpu_limit,omitempty"`
+	DefaultMemRequest string `json:"default_memory_request,omitempty"`
+	DefaultMemLimit   string `json:"default_memory_limit,omitempty"`
 }
 
 // QuotaUsageSummary 汇总命名空间下 ResourceQuota 的配额上限与实时已用量。
 type QuotaUsageSummary struct {
-	Configured          bool   `json:"configured"`
-	CPURequestHardMilli int64  `json:"cpu_request_hard_milli"`
-	CPURequestUsedMilli int64  `json:"cpu_request_used_milli"`
-	CPULimitHardMilli   int64  `json:"cpu_limit_hard_milli"`
-	CPULimitUsedMilli   int64  `json:"cpu_limit_used_milli"`
-	MemRequestHardBytes int64  `json:"memory_request_hard_bytes"`
-	MemRequestUsedBytes int64  `json:"memory_request_used_bytes"`
-	MemLimitHardBytes   int64  `json:"memory_limit_hard_bytes"`
-	MemLimitUsedBytes   int64  `json:"memory_limit_used_bytes"`
-	PodsHard            int64  `json:"pods_hard"`
-	PodsUsed            int64  `json:"pods_used"`
+	Configured          bool  `json:"configured"`
+	CPURequestHardMilli int64 `json:"cpu_request_hard_milli"`
+	CPURequestUsedMilli int64 `json:"cpu_request_used_milli"`
+	CPULimitHardMilli   int64 `json:"cpu_limit_hard_milli"`
+	CPULimitUsedMilli   int64 `json:"cpu_limit_used_milli"`
+	MemRequestHardBytes int64 `json:"memory_request_hard_bytes"`
+	MemRequestUsedBytes int64 `json:"memory_request_used_bytes"`
+	MemLimitHardBytes   int64 `json:"memory_limit_hard_bytes"`
+	MemLimitUsedBytes   int64 `json:"memory_limit_used_bytes"`
+	PodsHard            int64 `json:"pods_hard"`
+	PodsUsed            int64 `json:"pods_used"`
 }
 
 // NamespaceSummary 表示列表页展示的原生命名空间摘要。
@@ -227,7 +228,10 @@ func GetNamespace(ctx context.Context, client kubernetes.Interface, name string)
 	cleanNS := ns.DeepCopy()
 	cleanNS.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Namespace"}
 	cleanNS.ManagedFields = nil
-	yamlBytes, _ := yaml.Marshal(cleanNS)
+	yamlBytes, err := yaml.Marshal(cleanNS)
+	if err != nil {
+		return NamespaceDetail{}, fmt.Errorf("marshal namespace yaml: %w", err)
+	}
 
 	return NamespaceDetail{
 		NamespaceSummary: summary,
@@ -277,7 +281,9 @@ func CreateNamespace(ctx context.Context, client kubernetes.Interface, params Cr
 
 	if params.Quota != nil && params.Quota.Enabled {
 		if err := UpsertOrDeleteManagedQuota(ctx, client, params.Name, *params.Quota); err != nil {
-			_ = client.CoreV1().Namespaces().Delete(ctx, params.Name, metav1.DeleteOptions{})
+			rollbackCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancel()
+			_ = client.CoreV1().Namespaces().Delete(rollbackCtx, params.Name, metav1.DeleteOptions{})
 			return NamespaceDetail{}, err
 		}
 	}
@@ -286,44 +292,48 @@ func CreateNamespace(ctx context.Context, client kubernetes.Interface, params Cr
 
 // UpdateNamespaceMetadata 更新原生命名空间的别名、描述与用户标签（保留系统内置标签与其他控制器注解）。
 func UpdateNamespaceMetadata(ctx context.Context, client kubernetes.Interface, name string, params UpdateNamespaceParams) (NamespaceDetail, error) {
-	ns, err := client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return NamespaceDetail{}, err
-	}
-	updated := ns.DeepCopy()
-	if updated.Annotations == nil {
-		updated.Annotations = make(map[string]string)
-	}
-	if params.DisplayName != nil {
-		val := strings.TrimSpace(*params.DisplayName)
-		if val == "" {
-			delete(updated.Annotations, AnnotationDisplayName)
-		} else {
-			updated.Annotations[AnnotationDisplayName] = val
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		ns, err := client.CoreV1().Namespaces().Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return err
 		}
-	}
-	if params.Description != nil {
-		val := strings.TrimSpace(*params.Description)
-		if val == "" {
-			delete(updated.Annotations, AnnotationDescription)
-		} else {
-			updated.Annotations[AnnotationDescription] = val
+		updated := ns.DeepCopy()
+		if updated.Annotations == nil {
+			updated.Annotations = make(map[string]string)
 		}
-	}
-	if params.Labels != nil {
-		newLabels := sanitizeMap(params.Labels)
-		// 保留 kubernetes.io/ 系统自动维护标签
-		for k, v := range updated.Labels {
-			if strings.HasPrefix(k, "kubernetes.io/") || strings.HasPrefix(k, "pod-security.kubernetes.io/") {
-				if _, exists := newLabels[k]; !exists {
-					newLabels[k] = v
-				}
+		if params.DisplayName != nil {
+			val := strings.TrimSpace(*params.DisplayName)
+			if val == "" {
+				delete(updated.Annotations, AnnotationDisplayName)
+			} else {
+				updated.Annotations[AnnotationDisplayName] = val
 			}
 		}
-		updated.Labels = newLabels
-	}
+		if params.Description != nil {
+			val := strings.TrimSpace(*params.Description)
+			if val == "" {
+				delete(updated.Annotations, AnnotationDescription)
+			} else {
+				updated.Annotations[AnnotationDescription] = val
+			}
+		}
+		if params.Labels != nil {
+			newLabels := sanitizeMap(params.Labels)
+			// 保留 kubernetes.io/ 系统自动维护标签
+			for k, v := range updated.Labels {
+				if strings.HasPrefix(k, "kubernetes.io/") || strings.HasPrefix(k, "pod-security.kubernetes.io/") {
+					if _, exists := newLabels[k]; !exists {
+						newLabels[k] = v
+					}
+				}
+			}
+			updated.Labels = newLabels
+		}
 
-	if _, err := client.CoreV1().Namespaces().Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+		_, err = client.CoreV1().Namespaces().Update(ctx, updated, metav1.UpdateOptions{})
+		return err
+	})
+	if err != nil {
 		return NamespaceDetail{}, err
 	}
 	return GetNamespace(ctx, client, name)
@@ -351,19 +361,21 @@ func UpsertOrDeleteManagedQuota(ctx context.Context, client kubernetes.Interface
 	}
 
 	if quotaObj != nil {
-		existing, getErr := client.CoreV1().ResourceQuotas(namespace).Get(ctx, ManagedQuotaName, metav1.GetOptions{})
-		if apierrors.IsNotFound(getErr) {
-			if _, err := client.CoreV1().ResourceQuotas(namespace).Create(ctx, quotaObj, metav1.CreateOptions{}); err != nil {
-				return err
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			existing, getErr := client.CoreV1().ResourceQuotas(namespace).Get(ctx, ManagedQuotaName, metav1.GetOptions{})
+			if apierrors.IsNotFound(getErr) {
+				_, createErr := client.CoreV1().ResourceQuotas(namespace).Create(ctx, quotaObj, metav1.CreateOptions{})
+				return createErr
 			}
-		} else if getErr != nil {
-			return getErr
-		} else {
+			if getErr != nil {
+				return getErr
+			}
 			copyObj := existing.DeepCopy()
 			copyObj.Spec.Hard = quotaObj.Spec.Hard
-			if _, err := client.CoreV1().ResourceQuotas(namespace).Update(ctx, copyObj, metav1.UpdateOptions{}); err != nil {
-				return err
-			}
+			_, updateErr := client.CoreV1().ResourceQuotas(namespace).Update(ctx, copyObj, metav1.UpdateOptions{})
+			return updateErr
+		}); err != nil {
+			return err
 		}
 	} else {
 		if err := client.CoreV1().ResourceQuotas(namespace).Delete(ctx, ManagedQuotaName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
@@ -372,19 +384,21 @@ func UpsertOrDeleteManagedQuota(ctx context.Context, client kubernetes.Interface
 	}
 
 	if limitObj != nil {
-		existing, getErr := client.CoreV1().LimitRanges(namespace).Get(ctx, ManagedLimitRangeName, metav1.GetOptions{})
-		if apierrors.IsNotFound(getErr) {
-			if _, err := client.CoreV1().LimitRanges(namespace).Create(ctx, limitObj, metav1.CreateOptions{}); err != nil {
-				return err
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			existing, getErr := client.CoreV1().LimitRanges(namespace).Get(ctx, ManagedLimitRangeName, metav1.GetOptions{})
+			if apierrors.IsNotFound(getErr) {
+				_, createErr := client.CoreV1().LimitRanges(namespace).Create(ctx, limitObj, metav1.CreateOptions{})
+				return createErr
 			}
-		} else if getErr != nil {
-			return getErr
-		} else {
+			if getErr != nil {
+				return getErr
+			}
 			copyObj := existing.DeepCopy()
 			copyObj.Spec.Limits = limitObj.Spec.Limits
-			if _, err := client.CoreV1().LimitRanges(namespace).Update(ctx, copyObj, metav1.UpdateOptions{}); err != nil {
-				return err
-			}
+			_, updateErr := client.CoreV1().LimitRanges(namespace).Update(ctx, copyObj, metav1.UpdateOptions{})
+			return updateErr
+		}); err != nil {
+			return err
 		}
 	} else {
 		if err := client.CoreV1().LimitRanges(namespace).Delete(ctx, ManagedLimitRangeName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {

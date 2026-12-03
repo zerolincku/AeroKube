@@ -1504,6 +1504,7 @@ export const en = {
             copyMessage: 'Copy message',
             copied: 'Copied',
             editMessage: 'Edit and resend',
+            scrollToBottom: 'Scroll to bottom',
             runCompletedToast: 'AI background task completed',
             runFailed: 'AI task failed',
             approval: {

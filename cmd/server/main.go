@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime"
+	"strings"
 	"syscall"
 
 	"aero-kube/internal/app"
@@ -83,7 +84,11 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "load config failed: %v\n", err)
 		return 1
 	}
-	if err := logger.Init(cfg.Log.Level); err != nil {
+	logFormat := "text"
+	if strings.EqualFold(cfg.Server.Mode, "release") {
+		logFormat = "json"
+	}
+	if err := logger.InitWithFormat(cfg.Log.Level, logFormat); err != nil {
 		_, _ = fmt.Fprintf(stderr, "init logger failed: %v\n", err)
 		return 1
 	}

@@ -40,6 +40,10 @@ const systemInstruction = `你是 AeroKube 云原生多集群 Kubernetes 自主�
 
 var errWaitingApproval = errors.New("ai: waiting for human approval")
 
+type mcpToolCaller interface {
+	CallTool(ctx context.Context, meta mcpclient.CallMetadata, toolName string, args map[string]any) (string, bool, error)
+}
+
 // Manager 管理所有后台异步 Run 的生命周期、事件广播与审批恢复。
 type Manager struct {
 	store     *store.Store
@@ -48,6 +52,7 @@ type Manager struct {
 
 	mu      sync.RWMutex
 	cancels map[string]context.CancelFunc
+	seqs    map[string]*atomic.Int64
 	subs    map[string]map[chan store.RunEvent]struct{}
 }
 
@@ -57,6 +62,7 @@ func NewManager(st *store.Store, cipher *crypto.Cipher, mcp *mcpclient.Client) *
 		cipher:    cipher,
 		mcpClient: mcp,
 		cancels:   make(map[string]context.CancelFunc),
+		seqs:      make(map[string]*atomic.Int64),
 		subs:      make(map[string]map[chan store.RunEvent]struct{}),
 	}
 }
@@ -104,18 +110,32 @@ func (m *Manager) Cancel(ctx context.Context, runID, userID string) error {
 	}
 	m.mu.RLock()
 	cancel := m.cancels[runID]
+	seq := m.seqs[runID]
 	m.mu.RUnlock()
 	if cancel != nil {
 		cancel()
 	}
 	if run.Status == store.RunStatusRunning || run.Status == store.RunStatusWaitingApproval {
 		_ = m.store.UpdateRunStatus(ctx, run.ID, run.SessionID, store.RunStatusCancelled, "已由用户手动停止", run.StepCount, run.WriteCount)
-		ev, err := m.store.AppendRunEvent(ctx, run.ID, 999999, "run_cancelled", map[string]any{"run_id": run.ID})
+		nextSeq := m.nextEventSeq(ctx, run.ID, seq)
+		ev, err := m.store.AppendRunEvent(ctx, run.ID, nextSeq, "run_cancelled", map[string]any{"run_id": run.ID})
 		if err == nil {
 			m.broadcast(run.ID, ev)
 		}
 	}
 	return nil
+}
+
+func (m *Manager) nextEventSeq(ctx context.Context, runID string, seq *atomic.Int64) int {
+	if seq != nil {
+		return int(seq.Add(1))
+	}
+	if m.store != nil {
+		if events, err := m.store.ListRunEventsAfter(ctx, runID, 0); err == nil && len(events) > 0 {
+			return events[len(events)-1].Seq + 1
+		}
+	}
+	return 1
 }
 
 // StartRun 写入用户消息并以独立后台 Context 启动 ADK-Go 异步执行。
@@ -219,13 +239,18 @@ func (m *Manager) DecideApproval(ctx context.Context, id auth.Identity, approval
 		return updated, nil, nil
 	}
 
+	effectiveMode := policy.EffectiveMode(sess.ExecutionMode, policyCfg, "")
+	if effectiveMode == store.ModeReadOnly {
+		return store.Approval{}, nil, errors.New("当前策略为只读模式（read_only），禁止执行已审批的写操作")
+	}
+
 	// approve: 先立即标记为已批准并创建后台续跑 Run，避免长耗时 SSH/K8s 工具阻塞 HTTP 请求触发前端超时
 	updated, err := m.store.DecideApproval(ctx, approval.ID, id.User.ID, store.ApprovalApproved, reason)
 	if err != nil {
 		return store.Approval{}, nil, err
 	}
 
-	resumeRun, err := m.store.CreateRun(ctx, sess.ID, id.User.ID, sess.ExecutionMode)
+	resumeRun, err := m.store.CreateRun(ctx, sess.ID, id.User.ID, effectiveMode)
 	if err != nil {
 		return updated, nil, err
 	}
@@ -244,8 +269,10 @@ func (m *Manager) launchBackgroundRun(
 	approvedAction *store.Approval,
 ) {
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	seq := &atomic.Int64{}
 	m.mu.Lock()
 	m.cancels[run.ID] = cancel
+	m.seqs[run.ID] = seq
 	m.mu.Unlock()
 
 	go func() {
@@ -253,14 +280,16 @@ func (m *Manager) launchBackgroundRun(
 			cancel()
 			m.mu.Lock()
 			delete(m.cancels, run.ID)
+			delete(m.seqs, run.ID)
 			m.mu.Unlock()
 		}()
-		m.executeRun(bgCtx, id, sess, run, modelCfg, policyCfg, prompt, ctxClusterID, ctxNamespace, approvedAction)
+		m.executeRun(bgCtx, seq, id, sess, run, modelCfg, policyCfg, prompt, ctxClusterID, ctxNamespace, approvedAction)
 	}()
 }
 
 func (m *Manager) executeRun(
 	ctx context.Context,
+	seq *atomic.Int64,
 	id auth.Identity,
 	sess store.Session,
 	run store.Run,
@@ -270,7 +299,9 @@ func (m *Manager) executeRun(
 	ctxClusterID, ctxNamespace string,
 	approvedAction *store.Approval,
 ) {
-	var seq atomic.Int64
+	if seq == nil {
+		seq = &atomic.Int64{}
+	}
 	emit := func(eventType string, payload any) {
 		n := int(seq.Add(1))
 		ev, err := m.store.AppendRunEvent(context.Background(), run.ID, n, eventType, payload)
@@ -290,7 +321,24 @@ func (m *Manager) executeRun(
 	// 若本次 Run 由人工审批触发，先在后台异步执行已批准的平台工具，再把结果交给 AI 继续总结/验证
 	if approvedAction != nil {
 		var args map[string]any
-		_ = json.Unmarshal(approvedAction.Args, &args)
+		if err := json.Unmarshal(approvedAction.Args, &args); err != nil {
+			_ = m.store.MarkApprovalStatus(context.Background(), approvedAction.ID, store.ApprovalFailed, "审批参数解析失败")
+			m.failRun(run, emit, "审批参数解析失败: "+err.Error(), 0, 0)
+			return
+		}
+
+		meta := mcpclient.CallMetadata{
+			BearerToken: id.BearerToken,
+			SessionID:   sess.ID,
+			RunID:       approvedAction.RunID,
+			ApprovalID:  approvedAction.ID,
+			Mode:        run.ExecutionMode,
+		}
+		if err := validateApprovedAction(ctx, m.mcpClient, meta, approvedAction, args, run.ExecutionMode, policyCfg); err != nil {
+			_ = m.store.MarkApprovalStatus(context.Background(), approvedAction.ID, store.ApprovalFailed, err.Error())
+			m.failRun(run, emit, err.Error(), 0, 0)
+			return
+		}
 
 		emit("tool_call", map[string]any{
 			"tool_call_id": approvedAction.ToolCallID,
@@ -300,13 +348,6 @@ func (m *Manager) executeRun(
 			"args":         args,
 		})
 
-		meta := mcpclient.CallMetadata{
-			BearerToken: id.BearerToken,
-			SessionID:   sess.ID,
-			RunID:       approvedAction.RunID,
-			ApprovalID:  approvedAction.ID,
-			Mode:        sess.ExecutionMode,
-		}
 		text, isErr, execErr := m.mcpClient.CallTool(ctx, meta, approvedAction.ToolName, args)
 		finalStatus := store.ApprovalExecuted
 		execMsg := text
@@ -372,12 +413,23 @@ func (m *Manager) executeRun(
 
 	adkTools := mcpclient.NewADKTools(m.mcpClient, mcpMeta, descriptors)
 
+	var stateMu sync.Mutex
 	var stepCount, writeCount int
 	var pendingApproval *store.Approval
+	snapshotState := func() (int, int, *store.Approval) {
+		stateMu.Lock()
+		defer stateMu.Unlock()
+		return stepCount, writeCount, pendingApproval
+	}
 
 	beforeTool := func(tctx agent.Context, t tool.Tool, args map[string]any) (map[string]any, error) {
+		stateMu.Lock()
 		stepCount++
-		if policyCfg.MaxStepsPerRun > 0 && stepCount > policyCfg.MaxStepsPerRun {
+		curStep := stepCount
+		curWrites := writeCount
+		stateMu.Unlock()
+
+		if policyCfg.MaxStepsPerRun > 0 && curStep > policyCfg.MaxStepsPerRun {
 			return map[string]any{"error": fmt.Sprintf("已达到策略配置的最大步骤数（%d 步）", policyCfg.MaxStepsPerRun)}, nil
 		}
 
@@ -390,17 +442,10 @@ func (m *Manager) executeRun(
 		clusterID, _ := args["cluster_id"].(string)
 		namespace, _ := args["namespace"].(string)
 
-		// 若目标集群属于 prod，查询集群环境以触发 prod_max_mode 保护
+		// 若目标集群属于 prod，查询集群环境以触发 prod_max_mode 保护；查询失败时 fail-closed 视为 prod
 		clusterEnv := ""
 		if risk != store.RiskRead && clusterID != "" {
-			if rawCluster, isErr, cErr := m.mcpClient.CallTool(ctx, mcpMeta, "get_cluster", map[string]any{"cluster_id": clusterID}); cErr == nil && !isErr {
-				var cInfo struct {
-					Environment string `json:"environment"`
-				}
-				if json.Unmarshal([]byte(rawCluster), &cInfo) == nil {
-					clusterEnv = cInfo.Environment
-				}
-			}
+			clusterEnv = resolveClusterEnv(ctx, m.mcpClient, mcpMeta, clusterID)
 		}
 
 		decision, reason := policy.Evaluate(policy.EvalInput{
@@ -408,7 +453,7 @@ func (m *Manager) executeRun(
 			ClusterEnv:       clusterEnv,
 			Policy:           policyCfg,
 			RiskLevel:        risk,
-			CurrentWriteUsed: writeCount,
+			CurrentWriteUsed: curWrites,
 		})
 
 		toolCallID := uuid.NewString()
@@ -461,13 +506,28 @@ func (m *Manager) executeRun(
 			if aErr != nil {
 				return nil, aErr
 			}
+			stateMu.Lock()
 			pendingApproval = &appr
+			stateMu.Unlock()
 			emit("approval_required", appr)
 			return nil, errWaitingApproval
 
 		default:
 			if risk != store.RiskRead {
+				stateMu.Lock()
+				if policyCfg.MaxWritesPerRun > 0 && writeCount >= policyCfg.MaxWritesPerRun {
+					stateMu.Unlock()
+					limitReason := fmt.Sprintf("已达到单次任务最大写操作熔断上限（%d 次）", policyCfg.MaxWritesPerRun)
+					emit("tool_result", map[string]any{
+						"tool_call_id": toolCallID,
+						"tool":         t.Name(),
+						"ok":           false,
+						"summary":      limitReason,
+					})
+					return map[string]any{"blocked": true, "reason": limitReason}, nil
+				}
 				writeCount++
+				stateMu.Unlock()
 			}
 			return nil, nil
 		}
@@ -521,7 +581,8 @@ func (m *Manager) executeRun(
 		AfterToolCallbacks:  []llmagent.AfterToolCallback{afterTool},
 	})
 	if err != nil {
-		m.failRun(run, emit, "初始化 ADK Agent 失败: "+err.Error(), stepCount, writeCount)
+		steps, writes, _ := snapshotState()
+		m.failRun(run, emit, "初始化 ADK Agent 失败: "+err.Error(), steps, writes)
 		return
 	}
 
@@ -533,7 +594,8 @@ func (m *Manager) executeRun(
 		AutoCreateSession: true,
 	})
 	if err != nil {
-		m.failRun(run, emit, "初始化 ADK Runner 失败: "+err.Error(), stepCount, writeCount)
+		steps, writes, _ := snapshotState()
+		m.failRun(run, emit, "初始化 ADK Runner 失败: "+err.Error(), steps, writes)
 		return
 	}
 
@@ -549,15 +611,16 @@ func (m *Manager) executeRun(
 		StreamingMode: agent.StreamingModeSSE,
 	}) {
 		if runErr != nil {
-			if errors.Is(runErr, errWaitingApproval) || pendingApproval != nil {
+			steps, writes, pending := snapshotState()
+			if errors.Is(runErr, errWaitingApproval) || pending != nil {
 				break
 			}
 			if errors.Is(ctx.Err(), context.Canceled) {
-				_ = m.store.UpdateRunStatus(context.Background(), run.ID, sess.ID, store.RunStatusCancelled, "已停止", stepCount, writeCount)
+				_ = m.store.UpdateRunStatus(context.Background(), run.ID, sess.ID, store.RunStatusCancelled, "已停止", steps, writes)
 				emit("run_cancelled", map[string]any{"run_id": run.ID})
 				return
 			}
-			m.failRun(run, emit, runErr.Error(), stepCount, writeCount)
+			m.failRun(run, emit, runErr.Error(), steps, writes)
 			return
 		}
 		if ev == nil || ev.Content == nil {
@@ -586,17 +649,63 @@ func (m *Manager) executeRun(
 		})
 	}
 
-	if pendingApproval != nil {
-		_ = m.store.UpdateRunStatus(context.Background(), run.ID, sess.ID, store.RunStatusWaitingApproval, "", stepCount, writeCount)
+	steps, writes, pending := snapshotState()
+	if pending != nil {
+		_ = m.store.UpdateRunStatus(context.Background(), run.ID, sess.ID, store.RunStatusWaitingApproval, "", steps, writes)
 		return
 	}
 
-	_ = m.store.UpdateRunStatus(context.Background(), run.ID, sess.ID, store.RunStatusCompleted, "", stepCount, writeCount)
+	_ = m.store.UpdateRunStatus(context.Background(), run.ID, sess.ID, store.RunStatusCompleted, "", steps, writes)
 	emit("run_completed", map[string]any{
 		"run_id":      run.ID,
-		"step_count":  stepCount,
-		"write_count": writeCount,
+		"step_count":  steps,
+		"write_count": writes,
 	})
+}
+
+func resolveClusterEnv(ctx context.Context, caller mcpToolCaller, meta mcpclient.CallMetadata, clusterID string) string {
+	if strings.TrimSpace(clusterID) == "" {
+		return ""
+	}
+	if caller == nil {
+		return "prod"
+	}
+	rawCluster, isErr, err := caller.CallTool(ctx, meta, "get_cluster", map[string]any{"cluster_id": clusterID})
+	if err != nil || isErr {
+		return "prod"
+	}
+	var cInfo struct {
+		Environment string `json:"environment"`
+	}
+	if err := json.Unmarshal([]byte(rawCluster), &cInfo); err != nil || strings.TrimSpace(cInfo.Environment) == "" {
+		return "prod"
+	}
+	return strings.TrimSpace(cInfo.Environment)
+}
+
+func validateApprovedAction(
+	ctx context.Context,
+	caller mcpToolCaller,
+	meta mcpclient.CallMetadata,
+	approved *store.Approval,
+	args map[string]any,
+	sessionMode string,
+	policyCfg store.PolicyConfig,
+) error {
+	if approved == nil {
+		return errors.New("审批单为空")
+	}
+	if strings.TrimSpace(approved.ArgsHash) == "" || policy.HashArgs(args) != approved.ArgsHash {
+		return errors.New("审批参数校验失败：参数哈希不匹配")
+	}
+	clusterEnv := ""
+	if strings.TrimSpace(approved.ClusterID) != "" {
+		clusterEnv = resolveClusterEnv(ctx, caller, meta, approved.ClusterID)
+	}
+	if policy.EffectiveMode(sessionMode, policyCfg, clusterEnv) == store.ModeReadOnly {
+		return errors.New("当前策略为只读模式（read_only），禁止执行已审批的写操作")
+	}
+	return nil
 }
 
 func (m *Manager) failRun(run store.Run, emit func(string, any), errMsg string, steps, writes int) {

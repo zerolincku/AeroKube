@@ -195,3 +195,33 @@ func (service *RBACService) RevokeOwnSession(ctx context.Context, id string) err
 		return transaction.DeleteSession(ctx, user.ID, id)
 	}, map[string]any{"session_id": id, "all": id == ""})
 }
+
+// AuthorizeUser 按数据库当前状态校验指定已启用用户的权限（用于异步任务等无 HTTP 会话的内部执行路径）。
+// HTTP 中间件与同步接口仍必须通过 Authorize 校验实时会话，严禁绕过会话校验。
+func (service *RBACService) AuthorizeUser(ctx context.Context, userID, permission string) error {
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return response.New(http.StatusUnauthorized, "UNAUTHORIZED", "缺少有效执行用户身份", nil)
+	}
+	user, err := service.repo.User(ctx, userID)
+	if err != nil {
+		if errors.Is(err, repository.ErrRBACNotFound) {
+			return response.New(http.StatusUnauthorized, "UNAUTHORIZED", "用户不存在或已删除", nil)
+		}
+		return err
+	}
+	if !user.Enabled {
+		return response.New(http.StatusUnauthorized, "UNAUTHORIZED", "用户已停用", nil)
+	}
+	if user.MustChangePassword {
+		return response.New(http.StatusForbidden, "PASSWORD_CHANGE_REQUIRED", "请先修改初始或重置密码", nil)
+	}
+	allowed, err := service.repo.HasPermission(ctx, user.ID, permission)
+	if err != nil {
+		return err
+	}
+	if !allowed {
+		return rbacForbidden()
+	}
+	return nil
+}

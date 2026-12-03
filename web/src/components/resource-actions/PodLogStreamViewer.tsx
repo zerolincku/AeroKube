@@ -32,6 +32,7 @@ import {
 import { buildTicketedWsURL } from './terminal-utils';
 
 const MAX_LOG_LINES = 5000;
+const WS_KEEPALIVE_MS = 25_000;
 
 function splitLogLines(raw: string): string[] {
   if (!raw) return [];
@@ -106,14 +107,62 @@ export function PodLogStreamViewer({
 
   const scrollBoxRef = useRef<HTMLDivElement | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
+  const pendingLinesRef = useRef<string[]>([]);
+  const flushRafRef = useRef<number | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const streamSeqRef = useRef(0);
+
+  const clearPingTimer = useCallback(() => {
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+  }, []);
+
+  const clearPendingFlush = useCallback(() => {
+    if (flushRafRef.current !== null) {
+      window.cancelAnimationFrame(flushRafRef.current);
+      flushRafRef.current = null;
+    }
+    pendingLinesRef.current = [];
+  }, []);
+
+  const flushPendingLines = useCallback(() => {
+    if (flushRafRef.current !== null) {
+      window.cancelAnimationFrame(flushRafRef.current);
+      flushRafRef.current = null;
+    }
+    const batch = pendingLinesRef.current;
+    if (batch.length === 0) return;
+    pendingLinesRef.current = [];
+    setLines((prev) => {
+      const next = prev.concat(batch);
+      if (next.length > MAX_LOG_LINES) {
+        setTruncated(true);
+        return next.slice(next.length - MAX_LOG_LINES);
+      }
+      return next;
+    });
+  }, []);
 
   const closeSocket = useCallback(() => {
     streamSeqRef.current += 1;
+    clearPingTimer();
+    clearPendingFlush();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
+  }, [clearPingTimer, clearPendingFlush]);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
   }, []);
 
   const fetchSnapshot = useCallback(async () => {
@@ -186,8 +235,17 @@ export function PodLogStreamViewer({
         wsRef.current = ws;
 
         ws.onopen = () => {
-          if (streamSeqRef.current !== seq) return;
+          if (streamSeqRef.current !== seq) {
+            ws.close();
+            return;
+          }
           setStreamState('live');
+          clearPingTimer();
+          pingTimerRef.current = window.setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ type: 'ping' }));
+            }
+          }, WS_KEEPALIVE_MS);
         };
 
         ws.onmessage = (event) => {
@@ -197,19 +255,24 @@ export function PodLogStreamViewer({
             if (msg.type === 'log' && msg.data) {
               const incoming = splitLogLines(msg.data);
               if (incoming.length > 0) {
-                setLines((prev) => {
-                  const next = prev.concat(incoming);
-                  if (next.length > MAX_LOG_LINES) {
-                    setTruncated(true);
-                    return next.slice(next.length - MAX_LOG_LINES);
-                  }
-                  return next;
-                });
+                pendingLinesRef.current.push(...incoming);
+                if (flushRafRef.current === null) {
+                  flushRafRef.current = window.requestAnimationFrame(() => {
+                    flushRafRef.current = null;
+                    if (streamSeqRef.current !== seq) {
+                      pendingLinesRef.current = [];
+                      return;
+                    }
+                    flushPendingLines();
+                  });
+                }
               }
             } else if (msg.type === 'error' && msg.data) {
+              flushPendingLines();
               setStreamError(msg.data);
               setStreamState('error');
             } else if (msg.type === 'end') {
+              flushPendingLines();
               setStreamState('idle');
             }
           } catch {
@@ -226,8 +289,10 @@ export function PodLogStreamViewer({
         ws.onclose = () => {
           if (wsRef.current === ws) {
             wsRef.current = null;
+            clearPingTimer();
           }
           if (streamSeqRef.current === seq) {
+            flushPendingLines();
             setStreamState((cur) => (cur === 'error' ? 'error' : 'idle'));
           }
         };
@@ -253,6 +318,8 @@ export function PodLogStreamViewer({
     timestamps,
     fetchSnapshot,
     closeSocket,
+    clearPingTimer,
+    flushPendingLines,
     t,
   ]);
 
@@ -278,8 +345,6 @@ export function PodLogStreamViewer({
     return { rows, matchCount };
   }, [lines, trimmedQuery, onlyMatches]);
 
-  const rawContent = useMemo(() => lines.join('\n'), [lines]);
-
   const handleScroll = () => {
     const el = scrollBoxRef.current;
     if (!el) return;
@@ -290,8 +355,8 @@ export function PodLogStreamViewer({
   };
 
   const handleDownload = () => {
-    if (!rawContent) return;
-    const blob = new Blob([rawContent], { type: 'text/plain;charset=utf-8' });
+    if (lines.length === 0) return;
+    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -388,7 +453,7 @@ export function PodLogStreamViewer({
           <Button
             size="sm"
             variant="outline"
-            disabled={!rawContent}
+            disabled={lines.length === 0}
             onClick={handleDownload}
           >
             <Download className="mr-1.5 h-3.5 w-3.5" />
@@ -397,13 +462,19 @@ export function PodLogStreamViewer({
           <Button
             size="sm"
             variant="outline"
-            disabled={!rawContent}
+            disabled={lines.length === 0}
             onClick={async () => {
-              if (!rawContent) return;
-              await navigator.clipboard.writeText(rawContent);
+              if (lines.length === 0) return;
+              await navigator.clipboard.writeText(lines.join('\n'));
               setCopied(true);
               toast.success(t('pods.logs.copied'));
-              window.setTimeout(() => setCopied(false), 1500);
+              if (copyTimerRef.current !== null) {
+                window.clearTimeout(copyTimerRef.current);
+              }
+              copyTimerRef.current = window.setTimeout(() => {
+                copyTimerRef.current = null;
+                setCopied(false);
+              }, 1500);
             }}
           >
             {copied ? <Check className="mr-1.5 h-3.5 w-3.5" /> : <Copy className="mr-1.5 h-3.5 w-3.5" />}
@@ -507,7 +578,10 @@ export function PodLogStreamViewer({
           variant="outline"
           className="h-8 text-xs"
           disabled={lines.length === 0}
-          onClick={() => setLines([])}
+          onClick={() => {
+            clearPendingFlush();
+            setLines([]);
+          }}
           title={t('pods.terminal.clear')}
         >
           <Trash2 className="h-3.5 w-3.5" />

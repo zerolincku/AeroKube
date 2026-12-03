@@ -80,8 +80,10 @@ func TestRBACAuthWithWSTicketsRejectsQueryTokenAndAcceptsOneTimeTicket(t *testin
 		c.String(http.StatusOK, u.Username)
 	})
 
+	ctx := context.Background()
+
 	// 1. Raw ?token= on WebSocket upgrade MUST be rejected (no long-lived token in URL).
-	req := httptest.NewRequest(http.MethodGet, "/ws?token=valid-token", nil)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/ws?token=valid-token", nil)
 	req.Header.Set("Upgrade", "websocket")
 	rec := httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -94,7 +96,7 @@ func TestRBACAuthWithWSTicketsRejectsQueryTokenAndAcceptsOneTimeTicket(t *testin
 	if err != nil {
 		t.Fatalf("Issue error: %v", err)
 	}
-	req = httptest.NewRequest(http.MethodGet, "/ws?ticket="+ticket, nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/ws?ticket="+ticket, nil)
 	req.Header.Set("Upgrade", "websocket")
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -103,7 +105,7 @@ func TestRBACAuthWithWSTicketsRejectsQueryTokenAndAcceptsOneTimeTicket(t *testin
 	}
 
 	// Replay same ticket must be rejected.
-	req = httptest.NewRequest(http.MethodGet, "/ws?ticket="+ticket, nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/ws?ticket="+ticket, nil)
 	req.Header.Set("Upgrade", "websocket")
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
@@ -113,7 +115,7 @@ func TestRBACAuthWithWSTicketsRejectsQueryTokenAndAcceptsOneTimeTicket(t *testin
 
 	// 3. ?ticket= on non-WebSocket HTTP request MUST be rejected.
 	ticket2, _, _ := store.Issue(user)
-	req = httptest.NewRequest(http.MethodGet, "/ws?ticket="+ticket2, nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/ws?ticket="+ticket2, nil)
 	rec = httptest.NewRecorder()
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
@@ -177,5 +179,33 @@ func TestWSTicketStoreWithSharedCacheCrossReplica(t *testing.T) {
 	}
 	if _, ok := replicaA.ConsumeCtx(context.Background(), ticket); ok {
 		t.Fatalf("expected replay after cross-replica consume to fail")
+	}
+}
+
+func TestWSTicketStoreInMemoryCapAndEviction(t *testing.T) {
+	store := NewWSTicketStore(time.Minute)
+	now := time.Now()
+	store.mu.Lock()
+	// Pre-populate to maxInMemoryTickets with one earliest-expiring entry.
+	for i := range maxInMemoryTickets {
+		exp := now.Add(time.Minute)
+		if i == 0 {
+			exp = now.Add(10 * time.Second)
+		}
+		store.entries[string(rune(i+1))+"-k"] = wsTicketEntry{
+			user:      model.UserContext{UserID: "u"},
+			expiresAt: exp,
+		}
+	}
+	store.mu.Unlock()
+
+	if _, _, err := store.Issue(model.UserContext{UserID: "new-user"}); err != nil {
+		t.Fatalf("Issue failed at cap: %v", err)
+	}
+	store.mu.Lock()
+	size := len(store.entries)
+	store.mu.Unlock()
+	if size > maxInMemoryTickets {
+		t.Fatalf("expected map size <= %d, got %d", maxInMemoryTickets, size)
 	}
 }

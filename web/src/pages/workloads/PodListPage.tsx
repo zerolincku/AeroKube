@@ -28,6 +28,7 @@ import {
   NoActiveClusterCard,
 } from '@/components/clusters/ClusterNamespaceSelector';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
+import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
   PodDetailSheet,
@@ -98,6 +99,7 @@ export default function PodListPage() {
 
   const [view, setView] = useState<'pods' | 'events'>(initialView);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 250);
   const [statusFilter, setStatusFilter] = useState('all');
   const [eventTypeFilter, setEventTypeFilter] = useState('all');
   const [page, setPage] = useState(1);
@@ -129,7 +131,7 @@ export default function PodListPage() {
         k8sResourcesApi.listPods(selectedClusterId, selectedNamespace, {
           page,
           page_size: pageSize,
-          search: search.trim() || undefined,
+          search: debouncedSearch.trim() || undefined,
           status: statusFilter === 'all' ? undefined : statusFilter,
           node: nodeFilter || undefined,
           label_selector: labelSelector || undefined,
@@ -142,7 +144,7 @@ export default function PodListPage() {
       page,
       page_size: pageSize,
       type: eventTypeFilter === 'all' ? undefined : eventTypeFilter,
-      search: search.trim() || undefined,
+      search: debouncedSearch.trim() || undefined,
     });
     return { pods: [] as PodItem[], events: res.items, total: res.total, podMetrics: emptyMetrics };
   }, [
@@ -151,7 +153,7 @@ export default function PodListPage() {
     view,
     page,
     pageSize,
-    search,
+    debouncedSearch,
     statusFilter,
     eventTypeFilter,
     nodeFilter,
@@ -164,7 +166,7 @@ export default function PodListPage() {
     error,
     refetch: loadData,
   } = useFetchData(fetchPodOrEvents, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${search}:${statusFilter}:${eventTypeFilter}:${nodeFilter}:${labelSelector}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${eventTypeFilter}:${nodeFilter}:${labelSelector}`,
   });
 
   const pods = pageData?.pods ?? [];

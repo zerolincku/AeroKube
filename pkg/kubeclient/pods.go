@@ -22,11 +22,11 @@ const maxPodLogBytes int64 = 1 << 20 // 1 MiB 日志单次读取上限，避免�
 
 // PodContainerStatus 描述单个容器的就绪状态、重启次数及当前原因。
 type PodContainerStatus struct {
-	Name         string `json:"name"`
-	Image        string `json:"image"`
-	Ready        bool   `json:"ready"`
-	RestartCount int32  `json:"restart_count"`
-	State        string `json:"state"`
+	Name               string `json:"name"`
+	Image              string `json:"image"`
+	Ready              bool   `json:"ready"`
+	RestartCount       int32  `json:"restart_count"`
+	State              string `json:"state"`
 	Reason             string `json:"reason,omitempty"`
 	Message            string `json:"message,omitempty"`
 	Init               bool   `json:"init,omitempty"`
@@ -81,12 +81,12 @@ type PodLogsParams struct {
 
 // PodLogsResult 表示拉取到的容器日志内容与截断提示。
 type PodLogsResult struct {
-	PodName    string `json:"pod_name"`
-	Namespace  string `json:"namespace"`
-	Container  string `json:"container"`
-	TailLines  int64  `json:"tail_lines"`
-	Truncated  bool   `json:"truncated"`
-	Content    string `json:"content"`
+	PodName   string `json:"pod_name"`
+	Namespace string `json:"namespace"`
+	Container string `json:"container"`
+	TailLines int64  `json:"tail_lines"`
+	Truncated bool   `json:"truncated"`
+	Content   string `json:"content"`
 }
 
 // K8sEventItem 表示 Kubernetes Event 诊断记录。
@@ -156,7 +156,10 @@ func GetPod(ctx context.Context, client kubernetes.Interface, namespace, name st
 	clean := pod.DeepCopy()
 	clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"}
 	clean.ManagedFields = nil
-	rawYAML, _ := yaml.Marshal(clean)
+	rawYAML, err := yaml.Marshal(clean)
+	if err != nil {
+		return PodDetail{}, fmt.Errorf("marshal pod yaml: %w", err)
+	}
 
 	return PodDetail{
 		PodSummary:  toPodSummary(pod),
@@ -195,12 +198,19 @@ func GetPodLogs(ctx context.Context, client kubernetes.Interface, namespace, pod
 		tailLines = 2000
 	}
 
+	var sinceSeconds *int64
+	if params.SinceSeconds != nil && *params.SinceSeconds > 0 {
+		v := *params.SinceSeconds
+		sinceSeconds = &v
+	}
+	limitBytes := maxPodLogBytes + 1
 	opts := &corev1.PodLogOptions{
 		Container:    containerName,
 		TailLines:    &tailLines,
 		Timestamps:   params.Timestamps,
 		Previous:     params.Previous,
-		SinceSeconds: params.SinceSeconds,
+		SinceSeconds: sinceSeconds,
+		LimitBytes:   &limitBytes,
 	}
 
 	stream, err := client.CoreV1().Pods(namespace).GetLogs(podName, opts).Stream(ctx)
@@ -262,12 +272,18 @@ func StreamPodLogs(
 		tailLines = 2000
 	}
 
+	var sinceSeconds *int64
+	if params.SinceSeconds != nil && *params.SinceSeconds > 0 {
+		v := *params.SinceSeconds
+		sinceSeconds = &v
+	}
+
 	opts := &corev1.PodLogOptions{
 		Container:    containerName,
 		TailLines:    &tailLines,
 		Timestamps:   params.Timestamps,
 		Previous:     params.Previous,
-		SinceSeconds: params.SinceSeconds,
+		SinceSeconds: sinceSeconds,
 		Follow:       !params.Previous,
 	}
 
@@ -288,8 +304,10 @@ func StreamPodLogs(
 	}()
 
 	const maxStreamLineBytes = 256 * 1024
+	const maxRetainedLineBufCap = 64 * 1024
 	reader := bufio.NewReaderSize(stream, 32*1024)
 	var lineBuf []byte
+	var truncated bool
 	for {
 		chunk, readErr := reader.ReadSlice('\n')
 		if len(chunk) > 0 {
@@ -297,19 +315,30 @@ func StreamPodLogs(
 				remain := maxStreamLineBytes - len(lineBuf)
 				if len(chunk) > remain {
 					lineBuf = append(lineBuf, chunk[:remain]...)
+					truncated = true
 				} else {
 					lineBuf = append(lineBuf, chunk...)
 				}
+			} else {
+				truncated = true
 			}
 		}
 		if errors.Is(readErr, bufio.ErrBufferFull) {
 			continue
 		}
 		if len(lineBuf) > 0 {
+			if truncated {
+				lineBuf = append(lineBuf, "... [truncated]\n"...)
+			}
 			if err := onLine(string(lineBuf)); err != nil {
 				return err
 			}
-			lineBuf = lineBuf[:0]
+			if cap(lineBuf) > maxRetainedLineBufCap {
+				lineBuf = nil
+			} else {
+				lineBuf = lineBuf[:0]
+			}
+			truncated = false
 		}
 		if readErr != nil {
 			if errors.Is(readErr, io.EOF) || ctx.Err() != nil {
@@ -458,17 +487,17 @@ func toPodSummary(pod *corev1.Pod) PodSummary {
 	}
 
 	return PodSummary{
-		Name:            pod.Name,
-		Namespace:       pod.Namespace,
-		Status:          computePodDisplayStatus(pod),
-		Phase:           string(pod.Status.Phase),
-		ReadyContainers: readyCount,
-		TotalContainers: len(pod.Spec.Containers),
-		Restarts:        restarts,
-		PodIP:           pod.Status.PodIP,
-		HostIP:          pod.Status.HostIP,
-		NodeName:        pod.Spec.NodeName,
-		QoSClass:        string(pod.Status.QOSClass),
+		Name:               pod.Name,
+		Namespace:          pod.Namespace,
+		Status:             computePodDisplayStatus(pod),
+		Phase:              string(pod.Status.Phase),
+		ReadyContainers:    readyCount,
+		TotalContainers:    len(pod.Spec.Containers),
+		Restarts:           restarts,
+		PodIP:              pod.Status.PodIP,
+		HostIP:             pod.Status.HostIP,
+		NodeName:           pod.Spec.NodeName,
+		QoSClass:           string(pod.Status.QOSClass),
 		OwnerKind:          ownerKind,
 		OwnerName:          ownerName,
 		CPURequestMilli:    totalCPUReq,
@@ -476,8 +505,8 @@ func toPodSummary(pod *corev1.Pod) PodSummary {
 		MemoryRequestBytes: totalMemReq,
 		MemoryLimitBytes:   totalMemLim,
 		Containers:         containers,
-		Labels:          copyStringMap(pod.Labels),
-		CreatedAt:       pod.CreationTimestamp.Time,
+		Labels:             copyStringMap(pod.Labels),
+		CreatedAt:          pod.CreationTimestamp.Time,
 	}
 }
 

@@ -37,6 +37,7 @@ import {
 import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
 const SAVED_SECRET_MASK = '************';
+const WS_KEEPALIVE_MS = 25_000;
 
 export function NodeWebSshSheet({
   open,
@@ -76,6 +77,8 @@ function NodeWebSshModal({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
+  const resizeTimerRef = useRef<number | null>(null);
   const authSentRef = useRef(false);
   const connectSeqRef = useRef(0);
 
@@ -162,15 +165,27 @@ function NodeWebSshModal({
     }
   }, []);
 
+  const clearTimers = useCallback(() => {
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (resizeTimerRef.current !== null) {
+      window.clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = null;
+    }
+  }, []);
+
   const disconnect = useCallback(() => {
     connectSeqRef.current += 1;
     authSentRef.current = false;
+    clearTimers();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
     setStatus('disconnected');
-  }, []);
+  }, [clearTimers]);
 
   useEffect(() => {
     const prevOverflow = document.body.style.overflow;
@@ -268,6 +283,10 @@ function NodeWebSshModal({
     wsRef.current = ws;
 
     ws.onopen = () => {
+      if (connectSeqRef.current !== seq) {
+        ws.close();
+        return;
+      }
       const parsedPort = Number.parseInt(port, 10);
       const effectivePort = Number.isNaN(parsedPort) ? 22 : parsedPort;
       const effectivePassword =
@@ -279,7 +298,7 @@ function NodeWebSshModal({
       const useSavedSecret = typedSecret === '' && hasSavedMatchingSecret;
 
       const term = termRef.current;
-      // 必须先发送首帧 auth 握手消息，之后才允许发送 resize 帧
+      // 必须先发送首帧 auth 握手消息，之后才允许发送 resize / ping 帧
       ws.send(
         JSON.stringify({
           type: 'auth',
@@ -310,10 +329,18 @@ function NodeWebSshModal({
         });
       }
       setStatus('connected');
-      window.setTimeout(() => {
+      clearTimers();
+      resizeTimerRef.current = window.setTimeout(() => {
+        resizeTimerRef.current = null;
+        if (connectSeqRef.current !== seq) return;
         sendResize();
         termRef.current?.focus();
       }, 60);
+      pingTimerRef.current = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN && authSentRef.current) {
+          ws.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, WS_KEEPALIVE_MS);
     };
 
     ws.onmessage = (event) => {
@@ -345,6 +372,7 @@ function NodeWebSshModal({
     ws.onclose = () => {
       if (wsRef.current === ws) {
         wsRef.current = null;
+        clearTimers();
       }
       if (connectSeqRef.current !== seq) return;
       setStatus('disconnected');

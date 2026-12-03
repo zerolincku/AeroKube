@@ -134,9 +134,14 @@ func RollbackDeployment(ctx context.Context, client kubernetes.Interface, namesp
 			return ErrRollbackSameRevision
 		}
 
+		type rsCandidate struct {
+			rs  *appsv1.ReplicaSet
+			rev int64
+		}
 		var (
-			chosenRS  *appsv1.ReplicaSet
-			chosenRev int64
+			chosenRS   *appsv1.ReplicaSet
+			chosenRev  int64
+			candidates []rsCandidate
 		)
 		for i := range rsList.Items {
 			rs := &rsList.Items[i]
@@ -153,10 +158,21 @@ func RollbackDeployment(ctx context.Context, client kubernetes.Interface, namesp
 					chosenRev = rev
 					break
 				}
-			} else if rev < curRev && rev > chosenRev {
-				chosenRS = rs
-				chosenRev = rev
+			} else if curRev > 0 {
+				if rev < curRev && rev > chosenRev {
+					chosenRS = rs
+					chosenRev = rev
+				}
+			} else {
+				candidates = append(candidates, rsCandidate{rs: rs, rev: rev})
 			}
+		}
+		if chosenRS == nil && targetRevision <= 0 && curRev == 0 && len(candidates) >= 2 {
+			slices.SortFunc(candidates, func(a, b rsCandidate) int {
+				return cmp.Compare(b.rev, a.rev)
+			})
+			chosenRS = candidates[1].rs
+			chosenRev = candidates[1].rev
 		}
 		if chosenRS == nil {
 			return ErrRevisionNotFound
@@ -206,7 +222,7 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 	case WorkloadKindDeployments:
 		var obj appsv1.Deployment
 		if err := yaml.UnmarshalStrict([]byte(rawYAML), &obj); err != nil {
-			return WorkloadDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+			return WorkloadDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 		}
 		if err := verifyTargetIdentity(obj.Kind, "Deployment", obj.Name, obj.Namespace, name, namespace); err != nil {
 			return WorkloadDetail{}, err
@@ -214,9 +230,11 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 		obj.Namespace = namespace
 		obj.ManagedFields = nil
 		if obj.ResourceVersion == "" {
-			if cur, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-				obj.ResourceVersion = cur.ResourceVersion
+			cur, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return WorkloadDetail{}, err
 			}
+			obj.ResourceVersion = cur.ResourceVersion
 		}
 		if _, err := client.AppsV1().Deployments(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 			return WorkloadDetail{}, err
@@ -225,7 +243,7 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 	case WorkloadKindStatefulSets:
 		var obj appsv1.StatefulSet
 		if err := yaml.UnmarshalStrict([]byte(rawYAML), &obj); err != nil {
-			return WorkloadDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+			return WorkloadDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 		}
 		if err := verifyTargetIdentity(obj.Kind, "StatefulSet", obj.Name, obj.Namespace, name, namespace); err != nil {
 			return WorkloadDetail{}, err
@@ -233,9 +251,11 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 		obj.Namespace = namespace
 		obj.ManagedFields = nil
 		if obj.ResourceVersion == "" {
-			if cur, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-				obj.ResourceVersion = cur.ResourceVersion
+			cur, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return WorkloadDetail{}, err
 			}
+			obj.ResourceVersion = cur.ResourceVersion
 		}
 		if _, err := client.AppsV1().StatefulSets(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 			return WorkloadDetail{}, err
@@ -244,7 +264,7 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 	case WorkloadKindDaemonSets:
 		var obj appsv1.DaemonSet
 		if err := yaml.UnmarshalStrict([]byte(rawYAML), &obj); err != nil {
-			return WorkloadDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+			return WorkloadDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 		}
 		if err := verifyTargetIdentity(obj.Kind, "DaemonSet", obj.Name, obj.Namespace, name, namespace); err != nil {
 			return WorkloadDetail{}, err
@@ -252,9 +272,11 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 		obj.Namespace = namespace
 		obj.ManagedFields = nil
 		if obj.ResourceVersion == "" {
-			if cur, err := client.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-				obj.ResourceVersion = cur.ResourceVersion
+			cur, err := client.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return WorkloadDetail{}, err
 			}
+			obj.ResourceVersion = cur.ResourceVersion
 		}
 		if _, err := client.AppsV1().DaemonSets(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 			return WorkloadDetail{}, err
@@ -263,7 +285,7 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 	case WorkloadKindCronJobs:
 		var obj batchv1.CronJob
 		if err := yaml.UnmarshalStrict([]byte(rawYAML), &obj); err != nil {
-			return WorkloadDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+			return WorkloadDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 		}
 		if err := verifyTargetIdentity(obj.Kind, "CronJob", obj.Name, obj.Namespace, name, namespace); err != nil {
 			return WorkloadDetail{}, err
@@ -271,9 +293,11 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 		obj.Namespace = namespace
 		obj.ManagedFields = nil
 		if obj.ResourceVersion == "" {
-			if cur, err := client.BatchV1().CronJobs(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-				obj.ResourceVersion = cur.ResourceVersion
+			cur, err := client.BatchV1().CronJobs(namespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return WorkloadDetail{}, err
 			}
+			obj.ResourceVersion = cur.ResourceVersion
 		}
 		if _, err := client.BatchV1().CronJobs(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 			return WorkloadDetail{}, err
@@ -282,7 +306,7 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 	case WorkloadKindJobs:
 		var obj batchv1.Job
 		if err := yaml.UnmarshalStrict([]byte(rawYAML), &obj); err != nil {
-			return WorkloadDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+			return WorkloadDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 		}
 		if err := verifyTargetIdentity(obj.Kind, "Job", obj.Name, obj.Namespace, name, namespace); err != nil {
 			return WorkloadDetail{}, err
@@ -290,9 +314,11 @@ func ApplyWorkloadYAML(ctx context.Context, client kubernetes.Interface, kind Wo
 		obj.Namespace = namespace
 		obj.ManagedFields = nil
 		if obj.ResourceVersion == "" {
-			if cur, err := client.BatchV1().Jobs(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-				obj.ResourceVersion = cur.ResourceVersion
+			cur, err := client.BatchV1().Jobs(namespace).Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return WorkloadDetail{}, err
 			}
+			obj.ResourceVersion = cur.ResourceVersion
 		}
 		if _, err := client.BatchV1().Jobs(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 			return WorkloadDetail{}, err

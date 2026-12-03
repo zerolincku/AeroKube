@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"path"
@@ -17,6 +18,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
+	k8sexec "k8s.io/client-go/util/exec"
 )
 
 func (s *ClusterService) resolveSavedNodeSSHConfig(ctx context.Context, clusterID, nodeName string) (model.Cluster, sshclient.Config, error) {
@@ -324,7 +326,16 @@ func (s *ClusterService) ExecPodCommand(ctx context.Context, clusterID, namespac
 	resolvedContainer, stdout, stderr, truncated, execErr := kubeclient.ExecPodCommand(execCtx, restCfg, client, namespace, podName, container, command)
 	exitCode := 0
 	if execErr != nil {
-		exitCode = 1
+		var codeExitErr k8sexec.CodeExitError
+		var exitErr k8sexec.ExitError
+		switch {
+		case errors.As(execErr, &codeExitErr):
+			exitCode = codeExitErr.ExitStatus()
+		case errors.As(execErr, &exitErr):
+			exitCode = exitErr.ExitStatus()
+		default:
+			exitCode = 1
+		}
 		if stderr == "" {
 			stderr = execErr.Error()
 		}

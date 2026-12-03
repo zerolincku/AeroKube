@@ -19,7 +19,7 @@ import (
 
 const (
 	maxCRDTopoClusterScopedListLimit int64 = 500
-	maxCRDTopoPods                         = 20
+	maxCRDTopoPods                   int   = 20
 )
 
 // GetCustomObjectTopology 构建以指定 CRD CustomObject 为中心的多层资源关系拓扑图。
@@ -117,7 +117,10 @@ func GetCustomObjectTopology(
 	go func() { defer wg.Done(); podList, _ = client.CoreV1().Pods(queryNS).List(ctx, listOpts) }()
 	go func() { defer wg.Done(); svcList, _ = client.CoreV1().Services(queryNS).List(ctx, listOpts) }()
 	go func() { defer wg.Done(); ingList, _ = client.NetworkingV1().Ingresses(queryNS).List(ctx, listOpts) }()
-	go func() { defer wg.Done(); pvcList, _ = client.CoreV1().PersistentVolumeClaims(queryNS).List(ctx, listOpts) }()
+	go func() {
+		defer wg.Done()
+		pvcList, _ = client.CoreV1().PersistentVolumeClaims(queryNS).List(ctx, listOpts)
+	}()
 	if !isClusterScoped {
 		wg.Add(2)
 		go func() { defer wg.Done(); cmList, _ = client.CoreV1().ConfigMaps(queryNS).List(ctx, listOpts) }()

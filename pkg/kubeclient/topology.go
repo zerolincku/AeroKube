@@ -373,7 +373,7 @@ func GetWorkloadTopology(
 			}
 			pID := topoNodeID("Pod", namespace, pod.Name)
 			dispStatus := computePodDisplayStatus(pod)
-			pStatus := "healthy"
+			var pStatus string
 			switch strings.ToLower(dispStatus) {
 			case "running", "succeeded":
 				pStatus = "healthy"
@@ -544,7 +544,7 @@ func GetPodTopology(
 	rootID := topoNodeID("Pod", namespace, pod.Name)
 	visitedOwners := map[string]bool{rootID: true}
 	dispStatus := computePodDisplayStatus(pod)
-	pStatus := "healthy"
+	var pStatus string
 	switch strings.ToLower(dispStatus) {
 	case "running", "succeeded":
 		pStatus = "healthy"

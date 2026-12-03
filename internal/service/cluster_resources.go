@@ -100,7 +100,8 @@ func (s *ClusterService) GetWorkload(ctx context.Context, clusterID, namespace, 
 
 // GetWorkloadTopology 构建以指定工作负载为中心的多层资源关系拓扑图。
 func (s *ClusterService) GetWorkloadTopology(ctx context.Context, clusterID, namespace, kindRaw, name string) (model.WorkloadTopology, error) {
-	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
 		return model.WorkloadTopology{}, err
 	}
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
@@ -116,12 +117,13 @@ func (s *ClusterService) GetWorkloadTopology(ctx context.Context, clusterID, nam
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
-	return toModelTopology(topo), nil
+	return filterTopologyByScope(toModelTopology(topo), clusterID, scope), nil
 }
 
 // GetPodTopology 构建以指定 Pod 为中心的多层资源关系拓扑图。
 func (s *ClusterService) GetPodTopology(ctx context.Context, clusterID, namespace, podName string) (model.WorkloadTopology, error) {
-	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
 		return model.WorkloadTopology{}, err
 	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
@@ -133,7 +135,31 @@ func (s *ClusterService) GetPodTopology(ctx context.Context, clusterID, namespac
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
-	return toModelTopology(topo), nil
+	return filterTopologyByScope(toModelTopology(topo), clusterID, scope), nil
+}
+
+func filterTopologyByScope(result model.WorkloadTopology, clusterID string, scope UserDataScope) model.WorkloadTopology {
+	if scope.Unrestricted {
+		return result
+	}
+	allowedIDs := make(map[string]bool, len(result.Nodes))
+	filteredNodes := make([]model.TopologyNode, 0, len(result.Nodes))
+	for _, n := range result.Nodes {
+		if n.Namespace != "" && !scope.CanReadNamespace(clusterID, n.Namespace) {
+			continue
+		}
+		allowedIDs[n.ID] = true
+		filteredNodes = append(filteredNodes, n)
+	}
+	filteredEdges := make([]model.TopologyEdge, 0, len(result.Edges))
+	for _, e := range result.Edges {
+		if allowedIDs[e.Source] && allowedIDs[e.Target] {
+			filteredEdges = append(filteredEdges, e)
+		}
+	}
+	result.Nodes = filteredNodes
+	result.Edges = filteredEdges
+	return result
 }
 
 func toModelTopology(topo kubeclient.WorkloadTopology) model.WorkloadTopology {
@@ -292,6 +318,7 @@ func (s *ClusterService) SetWorkloadSuspended(ctx context.Context, clusterID, na
 	})
 	return toModelWorkloadItem(updated), nil
 }
+
 // ListPods 优先从 Per-Cluster Informer 缓存查询命名空间下符合条件的 Pod 分页列表。
 func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error) {
 	var page model.RBACPage[model.PodItem]
@@ -773,8 +800,8 @@ func toModelPodItem(p kubeclient.PodSummary) model.PodItem {
 		MemoryRequestBytes: p.MemoryRequestBytes,
 		MemoryLimitBytes:   p.MemoryLimitBytes,
 		Containers:         containers,
-		Labels:          nonNilMap(p.Labels),
-		CreatedAt:       p.CreatedAt,
+		Labels:             nonNilMap(p.Labels),
+		CreatedAt:          p.CreatedAt,
 	}
 }
 

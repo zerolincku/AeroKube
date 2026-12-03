@@ -9,10 +9,12 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"aero-kube/ai-agent/internal/app"
 	"aero-kube/ai-agent/internal/config"
+	"aero-kube/ai-agent/internal/logger"
 )
 
 var (
@@ -50,6 +52,13 @@ func main() {
 func run(cfgPath string) error {
 	cfg, err := config.Load(cfgPath)
 	if err != nil {
+		return err
+	}
+	logFormat := "text"
+	if strings.EqualFold(cfg.Server.Mode, "release") {
+		logFormat = "json"
+	}
+	if err := logger.InitWithFormat(cfg.Log.Level, logFormat); err != nil {
 		return err
 	}
 

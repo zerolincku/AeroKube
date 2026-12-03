@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"aero-kube/internal/model"
 	"aero-kube/internal/response"
@@ -70,8 +71,18 @@ type wsExecOutbound struct {
 }
 
 type wsOutputWriter struct {
-	mu   *sync.Mutex
-	conn *websocket.Conn
+	mu      *sync.Mutex
+	conn    *websocket.Conn
+	pending []byte
+	send    func(wsExecOutbound) error
+}
+
+func (w *wsOutputWriter) writeFrameLocked(frame wsExecOutbound) error {
+	if w.send != nil {
+		return w.send(frame)
+	}
+	_ = w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return w.conn.WriteJSON(frame)
 }
 
 func (w *wsOutputWriter) Write(p []byte) (int, error) {
@@ -80,11 +91,45 @@ func (w *wsOutputWriter) Write(p []byte) (int, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	_ = w.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-	if err := w.conn.WriteJSON(wsExecOutbound{Type: "output", Data: string(p)}); err != nil {
+
+	var data []byte
+	if len(w.pending) > 0 {
+		data = make([]byte, 0, len(w.pending)+len(p))
+		data = append(data, w.pending...)
+		data = append(data, p...)
+		w.pending = nil
+	} else {
+		data = p
+	}
+
+	split := len(data)
+	for back := 1; back <= 3 && back <= len(data); back++ {
+		if !utf8.FullRune(data[len(data)-back:]) {
+			split = len(data) - back
+			break
+		}
+	}
+	if split < len(data) {
+		w.pending = append([]byte(nil), data[split:]...)
+	}
+	if split == 0 {
+		return len(p), nil
+	}
+	if err := w.writeFrameLocked(wsExecOutbound{Type: "output", Data: string(data[:split])}); err != nil {
 		return 0, err
 	}
 	return len(p), nil
+}
+
+func (w *wsOutputWriter) Flush() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if len(w.pending) == 0 {
+		return
+	}
+	remaining := w.pending
+	w.pending = nil
+	_ = w.writeFrameLocked(wsExecOutbound{Type: "output", Data: string(remaining)})
 }
 
 func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm PermissionGuard) {
@@ -267,6 +312,7 @@ func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm
 			Rows:           authFrame.Rows,
 		}, stdinReader, outWriter, outWriter, resizeCh)
 
+		outWriter.Flush()
 		if sshErr != nil && sshCtx.Err() == nil {
 			sendFrame("error", sshErr.Error())
 		} else {
@@ -426,7 +472,8 @@ func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm
 			}
 		}()
 
-		execErr := h.service.ExecPod(execCtx, clusterID, ns, podName, container, shell, stdinReader, outWriter, outWriter, resizeCh)
+		execErr := h.service.ExecPod(execCtx, clusterID, ns, podName, container, shell, stdinReader, outWriter, nil, resizeCh)
+		outWriter.Flush()
 		writeMu.Lock()
 		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 		if execErr != nil && execCtx.Err() == nil {

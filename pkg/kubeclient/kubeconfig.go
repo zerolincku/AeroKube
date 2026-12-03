@@ -2,11 +2,15 @@
 package kubeclient
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
+	"syscall"
 	"time"
 
 	"k8s.io/client-go/rest"
@@ -17,8 +21,15 @@ import (
 var (
 	// ErrInvalidKubeconfig 表示 KubeConfig 格式不合法或缺少必要上下文。
 	ErrInvalidKubeconfig = errors.New("invalid kubeconfig")
-	// ErrUnsafeKubeconfig 表示 KubeConfig 包含本地文件路径引用或外部命令插件等不安全字段。
+	// ErrUnsafeKubeconfig 表示 KubeConfig 包含本地文件路径引用、外部命令插件或不安全目标地址等禁止配置。
 	ErrUnsafeKubeconfig = errors.New("unsafe kubeconfig: local file paths, exec plugins, and auth providers are forbidden")
+
+	blockedDialPrefixes = []netip.Prefix{
+		netip.MustParsePrefix("169.254.0.0/16"),     // IPv4 link-local & AWS/GCP/Azure IMDS
+		netip.MustParsePrefix("fe80::/10"),          // IPv6 link-local
+		netip.MustParsePrefix("100.100.100.200/32"), // Alibaba Cloud metadata
+		netip.MustParsePrefix("fd00:ec2::254/128"),  // AWS IMDSv2 IPv6
+	}
 )
 
 // ParseAndValidateKubeconfig 安全解析并校验直连模式的 KubeConfig 内容。
@@ -31,7 +42,7 @@ func ParseAndValidateKubeconfig(raw []byte, proxyURL string, insecureSkipTLSVeri
 
 	apiCfg, err := clientcmd.Load(raw)
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrInvalidKubeconfig, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrInvalidKubeconfig, err)
 	}
 	if err := validateSafeRawConfig(apiCfg); err != nil {
 		return nil, "", err
@@ -40,13 +51,15 @@ func ParseAndValidateKubeconfig(raw []byte, proxyURL string, insecureSkipTLSVeri
 	clientCfg := clientcmd.NewDefaultClientConfig(*apiCfg, &clientcmd.ConfigOverrides{})
 	restCfg, err := clientCfg.ClientConfig()
 	if err != nil {
-		return nil, "", fmt.Errorf("%w: %v", ErrInvalidKubeconfig, err)
+		return nil, "", fmt.Errorf("%w: %w", ErrInvalidKubeconfig, err)
 	}
 
 	if insecureSkipTLSVerify {
-		restCfg.TLSClientConfig.Insecure = true
-		restCfg.TLSClientConfig.CAData = nil
-		restCfg.TLSClientConfig.CAFile = ""
+		restCfg.Insecure = true
+		restCfg.CAData = nil
+		restCfg.CAFile = ""
+	} else {
+		restCfg.Insecure = false
 	}
 
 	serverURL, err := normalizeServerURL(restCfg.Host)
@@ -56,17 +69,15 @@ func ParseAndValidateKubeconfig(raw []byte, proxyURL string, insecureSkipTLSVeri
 	restCfg.Host = serverURL
 
 	if trimmedProxy := strings.TrimSpace(proxyURL); trimmedProxy != "" {
-		parsedProxy, err := url.Parse(trimmedProxy)
-		if err != nil || parsedProxy.Scheme == "" || parsedProxy.Host == "" {
-			return nil, "", fmt.Errorf("%w: invalid proxy_url", ErrInvalidKubeconfig)
-		}
-		switch strings.ToLower(parsedProxy.Scheme) {
-		case "http", "https", "socks5":
-		default:
-			return nil, "", fmt.Errorf("%w: unsupported proxy scheme %q", ErrInvalidKubeconfig, parsedProxy.Scheme)
+		parsedProxy, err := validateProxyURL(trimmedProxy, ErrInvalidKubeconfig)
+		if err != nil {
+			return nil, "", err
 		}
 		restCfg.Proxy = http.ProxyURL(parsedProxy)
 	}
+
+	// 拨号阶段 SSRF 防护：拦截云元数据与链路本地地址，同时保留 127.0.0.1 与私网集群地址。
+	restCfg.Dial = newSafeDialContext()
 
 	// timeout == 0 表示显式禁用整请求超时（用于 Informer Watch / Pod Logs Stream / Exec 长连接）；
 	// 仅在 timeout < 0 时回落默认 10 秒短请求超时。
@@ -94,6 +105,7 @@ func validateSafeRawConfig(cfg *clientcmdapi.Config) error {
 	if ctxName == "" {
 		return fmt.Errorf("%w: current-context is empty", ErrInvalidKubeconfig)
 	}
+	cfg.CurrentContext = ctxName
 
 	activeCtx, ok := cfg.Contexts[ctxName]
 	if !ok || activeCtx == nil {
@@ -108,7 +120,7 @@ func validateSafeRawConfig(cfg *clientcmdapi.Config) error {
 			return fmt.Errorf("%w: cluster %q uses local certificate-authority file path", ErrUnsafeKubeconfig, name)
 		}
 		if strings.TrimSpace(cluster.ProxyURL) != "" {
-			if u, err := url.Parse(cluster.ProxyURL); err != nil || (u.Scheme != "http" && u.Scheme != "https" && u.Scheme != "socks5") {
+			if _, err := validateProxyURL(cluster.ProxyURL, ErrUnsafeKubeconfig); err != nil {
 				return fmt.Errorf("%w: cluster %q contains invalid proxy-url", ErrUnsafeKubeconfig, name)
 			}
 		}
@@ -149,4 +161,48 @@ func normalizeServerURL(rawHost string) (string, error) {
 		return "", fmt.Errorf("%w: unsupported server URL scheme %q", ErrInvalidKubeconfig, parsed.Scheme)
 	}
 	return strings.TrimRight(parsed.String(), "/"), nil
+}
+
+func validateProxyURL(raw string, sentinel error) (*url.URL, error) {
+	parsed, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return nil, fmt.Errorf("%w: invalid proxy_url", sentinel)
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		return parsed, nil
+	default:
+		return nil, fmt.Errorf("%w: unsupported proxy scheme %q", sentinel, parsed.Scheme)
+	}
+}
+
+func newSafeDialContext() func(ctx context.Context, network, addr string) (net.Conn, error) {
+	dialer := &net.Dialer{
+		Timeout:   30 * time.Second,
+		KeepAlive: 30 * time.Second,
+		Control: func(_, address string, _ syscall.RawConn) error {
+			ap, err := netip.ParseAddrPort(address)
+			if err != nil {
+				return fmt.Errorf("%w: invalid dial address %q: %w", ErrUnsafeKubeconfig, address, err)
+			}
+			if isBlockedDialIP(ap.Addr()) {
+				return fmt.Errorf("%w: dial target %s is blocked", ErrUnsafeKubeconfig, ap.Addr().String())
+			}
+			return nil
+		},
+	}
+	return dialer.DialContext
+}
+
+func isBlockedDialIP(addr netip.Addr) bool {
+	if !addr.IsValid() {
+		return true
+	}
+	unmapped := addr.Unmap()
+	for _, prefix := range blockedDialPrefixes {
+		if prefix.Contains(unmapped) {
+			return true
+		}
+	}
+	return false
 }

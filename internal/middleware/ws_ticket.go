@@ -19,6 +19,7 @@ import (
 const (
 	defaultWSTicketTTL   = 30 * time.Second
 	wsTicketCacheKeyPref = "ws:ticket:"
+	maxInMemoryTickets   = 10000
 )
 
 type wsTicketEntry struct {
@@ -93,6 +94,9 @@ func (s *WSTicketStore) IssueCtx(ctx context.Context, user model.UserContext) (s
 	now := time.Now()
 	s.mu.Lock()
 	s.purgeExpiredLocked(now)
+	if len(s.entries) >= maxInMemoryTickets {
+		s.evictEarliestLocked()
+	}
 	s.entries[ticket] = wsTicketEntry{
 		user:      user,
 		expiresAt: now.Add(s.ttl),
@@ -148,6 +152,24 @@ func (s *WSTicketStore) purgeExpiredLocked(now time.Time) {
 		if now.After(v.expiresAt) {
 			delete(s.entries, k)
 		}
+	}
+}
+
+func (s *WSTicketStore) evictEarliestLocked() {
+	var (
+		oldestKey string
+		oldestExp time.Time
+		found     bool
+	)
+	for k, v := range s.entries {
+		if !found || v.expiresAt.Before(oldestExp) {
+			oldestKey = k
+			oldestExp = v.expiresAt
+			found = true
+		}
+	}
+	if found {
+		delete(s.entries, oldestKey)
 	}
 }
 

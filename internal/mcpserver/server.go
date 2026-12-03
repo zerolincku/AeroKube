@@ -202,11 +202,18 @@ func (s *Server) handleHTTP(c *gin.Context) {
 		return
 	}
 
-	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxMCPBodyBytes))
+	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxMCPBodyBytes+1))
 	if err != nil {
 		c.JSON(http.StatusBadRequest, rpcResponse{
 			JSONRPC: "2.0",
 			Error:   &rpcError{Code: -32700, Message: "读取请求体失败"},
+		})
+		return
+	}
+	if len(body) > maxMCPBodyBytes {
+		c.JSON(http.StatusRequestEntityTooLarge, rpcResponse{
+			JSONRPC: "2.0",
+			Error:   &rpcError{Code: -32600, Message: "请求体超过大小限制"},
 		})
 		return
 	}
@@ -318,7 +325,11 @@ func (s *Server) listAuthorizedTools(ctx context.Context) ([]ToolDescriptor, err
 }
 
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) callToolResult {
-	def, ok := s.toolMap[strings.TrimSpace(name)]
+	toolName := strings.TrimSpace(name)
+	if aiCtx, ok := model.AIContextFromContext(ctx); ok && aiCtx.Source == model.ExecutionSourceAI && aiCtx.Tool != "" && aiCtx.Tool != toolName {
+		return errorToolResult(fmt.Sprintf("AI 签名绑定的工具 (%s) 与请求工具 (%s) 不一致", aiCtx.Tool, toolName))
+	}
+	def, ok := s.toolMap[toolName]
 	if !ok {
 		return errorToolResult(fmt.Sprintf("未知的 MCP 工具: %s", name))
 	}

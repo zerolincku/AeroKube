@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"runtime/debug"
 	"time"
 
 	"aero-kube/internal/model"
@@ -15,6 +17,10 @@ import (
 // TaskProcessor 定义异步任务执行处理器接口。
 type TaskProcessor interface {
 	ExecuteTask(ctx context.Context, msg model.AsyncTaskQueueMessage) error
+}
+
+type taskFailureMarker interface {
+	FailTask(ctx context.Context, taskID string, errMsg string) error
 }
 
 // TaskWorker 消费 PGMQ/RabbitMQ 队列中的平台异步运维任务。
@@ -34,7 +40,7 @@ func NewTaskWorker(taskQueue queue.TaskQueue, queueName string, processor TaskPr
 	w, err := queue.NewQueueWorker(
 		taskQueue,
 		queueName,
-		func(ctx context.Context, msg queue.Message) error {
+		func(ctx context.Context, msg queue.Message) (retErr error) {
 			var payload model.AsyncTaskQueueMessage
 			if err := json.Unmarshal(msg.Payload, &payload); err != nil {
 				slog.Error("invalid async task queue payload, dropping message", "msg_id", msg.ID, "err", err)
@@ -43,6 +49,24 @@ func NewTaskWorker(taskQueue queue.TaskQueue, queueName string, processor TaskPr
 			if payload.TaskID == "" {
 				return nil
 			}
+			defer func() {
+				if r := recover(); r != nil {
+					slog.Error("async task execution panicked",
+						"task_id", payload.TaskID,
+						"msg_id", msg.ID,
+						"panic", r,
+						"stack", string(debug.Stack()),
+					)
+					if marker, ok := processor.(taskFailureMarker); ok {
+						failCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+						defer cancel()
+						if err := marker.FailTask(failCtx, payload.TaskID, fmt.Sprintf("任务执行发生内部异常: %v", r)); err != nil {
+							slog.Error("mark panicked async task failed error", "task_id", payload.TaskID, "err", err)
+						}
+					}
+					retErr = nil
+				}
+			}()
 			return processor.ExecuteTask(ctx, payload)
 		},
 		queue.WithConcurrency(2),

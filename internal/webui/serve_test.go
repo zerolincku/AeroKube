@@ -89,7 +89,7 @@ func TestServeEmbeddedFile(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(rec)
-	ctx.Request = httptest.NewRequest(http.MethodGet, "/", nil)
+	ctx.Request = httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/", nil)
 
 	serveEmbeddedFile(ctx, mfs, "index.html")
 

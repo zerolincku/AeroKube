@@ -26,7 +26,7 @@ type Identity struct {
 		Username    string `json:"username"`
 		DisplayName string `json:"display_name"`
 	} `json:"user"`
-	Roles       []struct {
+	Roles []struct {
 		ID      string `json:"id"`
 		Code    string `json:"code"`
 		Name    string `json:"name"`
@@ -60,11 +60,14 @@ type cacheEntry struct {
 	expiresAt time.Time
 }
 
+const defaultMaxCacheEntries = 1000
+
 // Client 通过调用主控制面 /api/v1/auth/me 校验 Bearer Token，并做极短 TTL 缓存。
 type Client struct {
-	baseURL    string
-	httpClient *http.Client
-	ttl        time.Duration
+	baseURL         string
+	httpClient      *http.Client
+	ttl             time.Duration
+	maxCacheEntries int
 
 	mu    sync.RWMutex
 	cache map[string]cacheEntry
@@ -75,10 +78,11 @@ func NewClient(baseURL string, timeout time.Duration) *Client {
 		timeout = 10 * time.Second
 	}
 	return &Client{
-		baseURL:    strings.TrimRight(strings.TrimSpace(baseURL), "/"),
-		httpClient: &http.Client{Timeout: timeout},
-		ttl:        5 * time.Second,
-		cache:      make(map[string]cacheEntry),
+		baseURL:         strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		httpClient:      &http.Client{Timeout: timeout},
+		ttl:             5 * time.Second,
+		maxCacheEntries: defaultMaxCacheEntries,
+		cache:           make(map[string]cacheEntry),
 	}
 }
 
@@ -124,9 +128,41 @@ func (c *Client) Authenticate(ctx context.Context, token string) (Identity, erro
 	id.BearerToken = token
 
 	c.mu.Lock()
+	c.evictLocked(now, key)
 	c.cache[key] = cacheEntry{identity: id, expiresAt: now.Add(c.ttl)}
 	c.mu.Unlock()
 	return id, nil
+}
+
+func (c *Client) evictLocked(now time.Time, incomingKey string) {
+	maxEntries := c.maxCacheEntries
+	if maxEntries <= 0 {
+		maxEntries = defaultMaxCacheEntries
+	}
+	for k, entry := range c.cache {
+		if !now.Before(entry.expiresAt) {
+			delete(c.cache, k)
+		}
+	}
+	if _, exists := c.cache[incomingKey]; exists {
+		return
+	}
+	for len(c.cache) >= maxEntries {
+		var oldestKey string
+		var oldestExp time.Time
+		first := true
+		for k, entry := range c.cache {
+			if first || entry.expiresAt.Before(oldestExp) {
+				oldestKey = k
+				oldestExp = entry.expiresAt
+				first = false
+			}
+		}
+		if first {
+			break
+		}
+		delete(c.cache, oldestKey)
+	}
 }
 
 // Middleware 校验当前请求的 Bearer Token（支持 SSE 的 ?token= 回退或 Header）。

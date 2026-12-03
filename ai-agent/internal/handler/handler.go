@@ -11,6 +11,7 @@ import (
 	"aero-kube/ai-agent/internal/auth"
 	"aero-kube/ai-agent/internal/crypto"
 	"aero-kube/ai-agent/internal/llm"
+	"aero-kube/ai-agent/internal/policy"
 	"aero-kube/ai-agent/internal/runner"
 	"aero-kube/ai-agent/internal/store"
 
@@ -98,12 +99,14 @@ func (h *Handler) createSession(c *gin.Context) {
 	_ = c.ShouldBindJSON(&in)
 	policyCfg, _ := h.store.GetPolicyConfig(c.Request.Context())
 	mode := strings.TrimSpace(in.ExecutionMode)
+	if mode != "" && !policy.IsValidMode(mode) {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": "execution_mode 必须为 read_only、approval 或 full"})
+		return
+	}
 	if mode == "" {
 		mode = policyCfg.DefaultMode
 	}
-	if mode == "" {
-		mode = store.ModeApproval
-	}
+	mode = policy.EffectiveMode(mode, policyCfg, "")
 	sess, err := h.store.CreateSession(c.Request.Context(), store.Session{
 		UserID:           id.User.ID,
 		Username:         id.User.Username,
@@ -151,6 +154,20 @@ func (h *Handler) updateSession(c *gin.Context) {
 	if err := c.ShouldBindJSON(&in); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": "请求参数非法"})
 		return
+	}
+	if in.ExecutionMode != nil {
+		rawMode := strings.TrimSpace(*in.ExecutionMode)
+		if !policy.IsValidMode(rawMode) {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": "execution_mode 必须为 read_only、approval 或 full"})
+			return
+		}
+		policyCfg, err := h.store.GetPolicyConfig(c.Request.Context())
+		if err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"code": "INTERNAL_ERROR", "message": err.Error()})
+			return
+		}
+		clamped := policy.EffectiveMode(rawMode, policyCfg, "")
+		in.ExecutionMode = &clamped
 	}
 	updated, err := h.store.UpdateSession(c.Request.Context(), c.Param("sessionId"), id.User.ID, in.Title, in.ExecutionMode, in.ContextClusterID, in.ContextNamespace)
 	if errors.Is(err, store.ErrNotFound) {
@@ -203,7 +220,12 @@ func (h *Handler) startRun(c *gin.Context) {
 
 func (h *Handler) streamRunEvents(c *gin.Context) {
 	id, _ := auth.IdentityFromContext(c.Request.Context())
-	runID := c.Param("runId")
+	runID := strings.ToLower(strings.TrimSpace(c.Param("runId")))
+
+	// 先订阅再查库，避免在 GetRun 与 Subscribe 之间错过终态事件导致 SSE 永久挂起。
+	ch, unsub := h.manager.Subscribe(runID)
+	defer unsub()
+
 	run, err := h.store.GetRun(c.Request.Context(), runID, id.User.ID)
 	if errors.Is(err, store.ErrNotFound) {
 		c.JSON(http.StatusNotFound, gin.H{"code": "NOT_FOUND", "message": "任务不存在"})
@@ -215,9 +237,11 @@ func (h *Handler) streamRunEvents(c *gin.Context) {
 	}
 
 	afterSeq, _ := strconv.Atoi(c.Query("after_seq"))
-	ch, unsub := h.manager.Subscribe(run.ID)
-	defer unsub()
+	history, _ := h.store.ListRunEventsAfter(c.Request.Context(), run.ID, afterSeq)
+	streamSSE(c, run.Status, afterSeq, history, ch)
+}
 
+func streamSSE(c *gin.Context, runStatus string, afterSeq int, history []store.RunEvent, ch <-chan store.RunEvent) {
 	c.Header("Content-Type", "text/event-stream; charset=utf-8")
 	c.Header("Cache-Control", "no-cache")
 	c.Header("Connection", "keep-alive")
@@ -229,22 +253,26 @@ func (h *Handler) streamRunEvents(c *gin.Context) {
 		return
 	}
 
-	writeEvent := func(ev store.RunEvent) {
-		_, _ = fmt.Fprintf(c.Writer, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.EventType, string(ev.Payload))
+	writeEvent := func(ev store.RunEvent) bool {
+		if _, err := fmt.Fprintf(c.Writer, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.EventType, string(ev.Payload)); err != nil {
+			return false
+		}
 		flusher.Flush()
+		return true
 	}
 
 	lastSeq := afterSeq
-	history, _ := h.store.ListRunEventsAfter(c.Request.Context(), run.ID, afterSeq)
 	for _, ev := range history {
-		writeEvent(ev)
+		if !writeEvent(ev) {
+			return
+		}
 		lastSeq = ev.Seq
 		if isTerminalEvent(ev.EventType) {
 			return
 		}
 	}
 
-	if run.Status == store.RunStatusCompleted || run.Status == store.RunStatusFailed || run.Status == store.RunStatusCancelled {
+	if isTerminalRunStatus(runStatus) {
 		return
 	}
 
@@ -256,19 +284,33 @@ func (h *Handler) streamRunEvents(c *gin.Context) {
 		case <-c.Request.Context().Done():
 			return
 		case <-heartbeat.C:
-			_, _ = fmt.Fprint(c.Writer, ": ping\n\n")
+			if _, err := fmt.Fprint(c.Writer, ": ping\n\n"); err != nil {
+				return
+			}
 			flusher.Flush()
-		case ev := <-ch:
+		case ev, ok := <-ch:
+			if !ok {
+				return
+			}
 			if ev.Seq <= lastSeq {
 				continue
 			}
-			writeEvent(ev)
+			if !writeEvent(ev) {
+				return
+			}
 			lastSeq = ev.Seq
 			if isTerminalEvent(ev.EventType) {
 				return
 			}
 		}
 	}
+}
+
+func isTerminalRunStatus(status string) bool {
+	return status == store.RunStatusCompleted ||
+		status == store.RunStatusFailed ||
+		status == store.RunStatusCancelled ||
+		status == store.RunStatusWaitingApproval
 }
 
 func isTerminalEvent(t string) bool {
@@ -385,6 +427,10 @@ func (h *Handler) createModel(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": "模型配置参数非法: " + err.Error()})
 		return
 	}
+	if err := llm.ValidateBaseURL(in.BaseURL); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": err.Error()})
+		return
+	}
 	encKey, err := h.cipher.Encrypt(strings.TrimSpace(in.APIKey))
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "INTERNAL_ERROR", "message": "加密 API Key 失败"})
@@ -454,6 +500,10 @@ func (h *Handler) updateModel(c *gin.Context) {
 		existing.Name = strings.TrimSpace(*in.Name)
 	}
 	if in.BaseURL != nil {
+		if err := llm.ValidateBaseURL(*in.BaseURL); err != nil {
+			c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": err.Error()})
+			return
+		}
 		existing.BaseURL = strings.TrimRight(strings.TrimSpace(*in.BaseURL), "/")
 	}
 	if in.ModelName != nil {
@@ -525,6 +575,14 @@ func (h *Handler) testModel(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "INTERNAL_ERROR", "message": err.Error()})
 		return
 	}
+	if err := llm.ValidateBaseURL(m.BaseURL); err != nil {
+		c.JSON(http.StatusOK, gin.H{
+			"ok":         false,
+			"latency_ms": 0,
+			"message":    err.Error(),
+		})
+		return
+	}
 	apiKey, err := h.cipher.Decrypt(m.APIKeyEncrypted)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"code": "INTERNAL_ERROR", "message": "解密 API Key 失败"})
@@ -541,7 +599,7 @@ func (h *Handler) testModel(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{
 			"ok":         false,
 			"latency_ms": latency.Milliseconds(),
-			"message":    err.Error(),
+			"message":    sanitizeErrorMessage(err.Error(), 200),
 		})
 		return
 	}
@@ -550,4 +608,13 @@ func (h *Handler) testModel(c *gin.Context) {
 		"latency_ms": latency.Milliseconds(),
 		"message":    "连接成功",
 	})
+}
+
+func sanitizeErrorMessage(msg string, maxRunes int) string {
+	clean := strings.Join(strings.Fields(strings.TrimSpace(msg)), " ")
+	runes := []rune(clean)
+	if len(runes) <= maxRunes {
+		return clean
+	}
+	return string(runes[:maxRunes]) + "..."
 }

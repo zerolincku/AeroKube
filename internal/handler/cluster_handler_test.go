@@ -134,9 +134,11 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	}
 	router := setupClusterTestRouter(svc)
 
+	ctx := context.Background()
+
 	// 1. Invalid cluster UUID rejected with 400
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/v1/clusters/not-a-uuid/metrics/nodes", nil)
+	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/not-a-uuid/metrics/nodes", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 for invalid UUID, got %d", rec.Code)
@@ -144,7 +146,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 
 	// 2. List clusters
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters?page=1&page_size=20", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters?page=1&page_size=20", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dev-113") {
 		t.Fatalf("expected 200 with dev-113, got %d: %s", rec.Code, rec.Body.String())
@@ -152,7 +154,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 
 	// 3. Workload topology endpoint
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/workloads/deployments/demo-app/topology", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/workloads/deployments/demo-app/topology", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for topology, got %d: %s", rec.Code, rec.Body.String())
@@ -167,7 +169,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 
 	// 3b. Pod topology endpoint
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/topology", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/topology", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 for pod topology, got %d: %s", rec.Code, rec.Body.String())
@@ -175,7 +177,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 
 	// 4. Node metrics endpoint
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/metrics/nodes", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/"+clusterID+"/metrics/nodes", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "k3s-master") {
 		t.Fatalf("expected 200 with k3s-master metric, got %d: %s", rec.Code, rec.Body.String())
@@ -183,7 +185,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 
 	// 5. CRDs endpoint
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/crds?page=1&page_size=20", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/"+clusterID+"/crds?page=1&page_size=20", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "HelmChart") {
 		t.Fatalf("expected 200 with HelmChart CRD, got %d: %s", rec.Code, rec.Body.String())
@@ -193,7 +195,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	roleID := "11111111-2222-4333-8444-555555555555"
 	putBody := `{"items":[{"cluster_id":"` + clusterID + `","namespace":"default","access_level":"write"}]}`
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPut, "/api/v1/rbac/roles/"+roleID+"/cluster-scopes", strings.NewReader(putBody))
+	req = httptest.NewRequestWithContext(ctx, http.MethodPut, "/api/v1/rbac/roles/"+roleID+"/cluster-scopes", strings.NewReader(putBody))
 	req.Header.Set("Content-Type", "application/json")
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"access_level":"write"`) {
@@ -201,7 +203,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/rbac/roles/"+roleID+"/cluster-scopes", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/rbac/roles/"+roleID+"/cluster-scopes", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"namespace":"default"`) {
 		t.Fatalf("expected 200 on GET role cluster-scopes, got %d: %s", rec.Code, rec.Body.String())
@@ -209,7 +211,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 
 	// 7. Node SSH & Pod file transfer endpoints (list, upload, download)
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/nodes/k3s-master/ssh/files?path=/etc", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/"+clusterID+"/nodes/k3s-master/ssh/files?path=/etc", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"name":"hosts"`) {
 		t.Fatalf("expected 200 on node ssh files list, got %d: %s", rec.Code, rec.Body.String())
@@ -223,7 +225,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	_ = mw.Close()
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/files/upload", &uploadBuf)
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/files/upload", &uploadBuf)
 	req.Header.Set("Content-Type", mw.FormDataContentType())
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"size":9`) {
@@ -231,9 +233,15 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	}
 
 	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/files/download?path=/var/log/app.log", nil)
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/"+clusterID+"/namespaces/default/pods/demo-pod/files/download?path=/var/log/app.log", nil)
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || rec.Body.String() != "pod-file-data" {
 		t.Fatalf("expected 200 with pod-file-data on download, got %d: %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("expected X-Content-Type-Options: nosniff, got %q", rec.Header().Get("X-Content-Type-Options"))
+	}
+	if !strings.Contains(rec.Header().Get("Content-Disposition"), "attachment") {
+		t.Fatalf("expected attachment Content-Disposition, got %q", rec.Header().Get("Content-Disposition"))
 	}
 }

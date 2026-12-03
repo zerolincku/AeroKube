@@ -151,59 +151,62 @@ func GetService(ctx context.Context, client kubernetes.Interface, namespace, nam
 	}
 
 	endpoints := make([]ServiceEndpointAddress, 0)
-	ep, epErr := client.CoreV1().Endpoints(namespace).Get(ctx, name, metav1.GetOptions{})
-	if epErr == nil && ep != nil {
-		for _, subset := range ep.Subsets {
-			for _, addr := range subset.Addresses {
-				endpoints = append(endpoints, endpointAddress(addr, true))
-			}
-			for _, addr := range subset.NotReadyAddresses {
-				endpoints = append(endpoints, endpointAddress(addr, false))
+	sel := labels.Set{"kubernetes.io/service-name": name}.AsSelector().String()
+	esList, esErr := client.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{LabelSelector: sel})
+	if esErr == nil && esList != nil {
+		seen := make(map[string]struct{})
+		for i := range esList.Items {
+			for _, epEntry := range esList.Items[i].Endpoints {
+				ready := epEntry.Conditions.Ready == nil || *epEntry.Conditions.Ready
+				var nodeName, podName string
+				if epEntry.NodeName != nil {
+					nodeName = *epEntry.NodeName
+				}
+				if epEntry.TargetRef != nil && epEntry.TargetRef.Kind == "Pod" {
+					podName = epEntry.TargetRef.Name
+				}
+				for _, addr := range epEntry.Addresses {
+					key := fmt.Sprintf("%s|%t", addr, ready)
+					if _, dup := seen[key]; dup {
+						continue
+					}
+					seen[key] = struct{}{}
+					endpoints = append(endpoints, ServiceEndpointAddress{
+						IP:       addr,
+						NodeName: nodeName,
+						PodName:  podName,
+						Ready:    ready,
+					})
+				}
 			}
 		}
-	} else if epErr != nil && !apierrors.IsNotFound(epErr) && !apierrors.IsForbidden(epErr) {
-		return ServiceDetail{}, epErr
+	} else if esErr != nil && !apierrors.IsNotFound(esErr) && !apierrors.IsForbidden(esErr) && !apierrors.IsMethodNotSupported(esErr) {
+		return ServiceDetail{}, esErr
 	}
 
 	if len(endpoints) == 0 {
-		sel := labels.Set{"kubernetes.io/service-name": name}.AsSelector().String()
-		esList, esErr := client.DiscoveryV1().EndpointSlices(namespace).List(ctx, metav1.ListOptions{LabelSelector: sel})
-		if esErr == nil && esList != nil {
-			seen := make(map[string]struct{})
-			for i := range esList.Items {
-				for _, epEntry := range esList.Items[i].Endpoints {
-					ready := epEntry.Conditions.Ready == nil || *epEntry.Conditions.Ready
-					var nodeName, podName string
-					if epEntry.NodeName != nil {
-						nodeName = *epEntry.NodeName
-					}
-					if epEntry.TargetRef != nil && epEntry.TargetRef.Kind == "Pod" {
-						podName = epEntry.TargetRef.Name
-					}
-					for _, addr := range epEntry.Addresses {
-						key := fmt.Sprintf("%s|%t", addr, ready)
-						if _, dup := seen[key]; dup {
-							continue
-						}
-						seen[key] = struct{}{}
-						endpoints = append(endpoints, ServiceEndpointAddress{
-							IP:       addr,
-							NodeName: nodeName,
-							PodName:  podName,
-							Ready:    ready,
-						})
-					}
+		ep, epErr := client.CoreV1().Endpoints(namespace).Get(ctx, name, metav1.GetOptions{})
+		if epErr == nil && ep != nil {
+			for _, subset := range ep.Subsets {
+				for _, addr := range subset.Addresses {
+					endpoints = append(endpoints, endpointAddress(addr, true))
+				}
+				for _, addr := range subset.NotReadyAddresses {
+					endpoints = append(endpoints, endpointAddress(addr, false))
 				}
 			}
-		} else if esErr != nil && !apierrors.IsNotFound(esErr) && !apierrors.IsForbidden(esErr) {
-			return ServiceDetail{}, esErr
+		} else if epErr != nil && !apierrors.IsNotFound(epErr) && !apierrors.IsForbidden(epErr) {
+			return ServiceDetail{}, epErr
 		}
 	}
 
 	clean := svc.DeepCopy()
 	clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Service"}
 	clean.ManagedFields = nil
-	rawYAML, _ := yaml.Marshal(clean)
+	rawYAML, err := yaml.Marshal(clean)
+	if err != nil {
+		return ServiceDetail{}, fmt.Errorf("marshal service yaml: %w", err)
+	}
 
 	return ServiceDetail{
 		ServiceSummary:  toServiceSummary(svc),
@@ -253,7 +256,10 @@ func GetConfigMap(ctx context.Context, client kubernetes.Interface, namespace, n
 	clean := cm.DeepCopy()
 	clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "ConfigMap"}
 	clean.ManagedFields = nil
-	rawYAML, _ := yaml.Marshal(clean)
+	rawYAML, err := yaml.Marshal(clean)
+	if err != nil {
+		return ConfigMapDetail{}, fmt.Errorf("marshal configmap yaml: %w", err)
+	}
 
 	return ConfigMapDetail{
 		ConfigMapSummary: toConfigMapSummary(cm),
@@ -302,11 +308,15 @@ func GetSecretMasked(ctx context.Context, client kubernetes.Interface, namespace
 	clean := secret.DeepCopy()
 	clean.TypeMeta = metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"}
 	clean.ManagedFields = nil
-	if len(clean.Data) > 0 {
-		clean.StringData = make(map[string]string, len(clean.Data))
+	if len(clean.Data) > 0 || len(clean.StringData) > 0 {
+		redacted := make(map[string]string, len(clean.Data)+len(clean.StringData))
 		for k := range clean.Data {
-			clean.StringData[k] = secretRedactedValue
+			redacted[k] = secretRedactedValue
 		}
+		for k := range clean.StringData {
+			redacted[k] = secretRedactedValue
+		}
+		clean.StringData = redacted
 		clean.Data = nil
 	}
 	if clean.Annotations != nil {
@@ -314,7 +324,10 @@ func GetSecretMasked(ctx context.Context, client kubernetes.Interface, namespace
 			clean.Annotations[corev1.LastAppliedConfigAnnotation] = secretRedactedValue
 		}
 	}
-	rawYAML, _ := yaml.Marshal(clean)
+	rawYAML, err := yaml.Marshal(clean)
+	if err != nil {
+		return SecretDetail{}, fmt.Errorf("marshal secret yaml: %w", err)
+	}
 
 	anns := copyStringMap(secret.Annotations)
 	if _, ok := anns[corev1.LastAppliedConfigAnnotation]; ok {

@@ -326,7 +326,8 @@ func (s *ClusterService) DeleteNodeSSHProfile(ctx context.Context, clusterID, no
 	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
 		return err
 	}
-	if _, _, err := s.activeClusterClient(ctx, clusterID); err != nil {
+	cluster, _, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
 		return err
 	}
 	store, ok := s.store.(NodeSSHProfileStore)
@@ -336,6 +337,12 @@ func (s *ClusterService) DeleteNodeSSHProfile(ctx context.Context, clusterID, no
 	if err := store.DeleteNodeSSHProfile(ctx, clusterID, nodeName); err != nil {
 		return response.Internal("清除节点 SSH 配置失败", err)
 	}
+	_ = s.store.RecordAudit(ctx, "clusters.node.ssh.profile.delete", fmt.Sprintf("%s/%s", cluster.Code, nodeName), map[string]any{
+		"target_snapshot": map[string]any{
+			"cluster": cluster.Code,
+			"node":    nodeName,
+		},
+	})
 	return nil
 }
 

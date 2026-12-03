@@ -5,6 +5,7 @@ import (
 	"context"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync"
 
 	"aero-kube/internal/config"
@@ -200,7 +201,11 @@ func (a *App) Router() *gin.Engine {
 	r.Use(middleware.Auth())
 	r.Use(metrics.Middleware())
 	r.Use(middleware.Recovery())
-	r.Use(middleware.Logger())
+	if a.cfg != nil && strings.EqualFold(a.cfg.Server.Mode, "release") {
+		r.Use(middleware.Logger())
+	} else {
+		r.Use(gin.Logger())
+	}
 
 	a.registerRoutes(r)
 

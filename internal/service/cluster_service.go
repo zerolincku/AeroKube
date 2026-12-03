@@ -254,9 +254,10 @@ func (s *ClusterService) List(ctx context.Context, query model.ClusterQuery) (mo
 		allowed = append(allowed, c)
 		summary.TotalClusters++
 		if c.Enabled {
-			if c.Status == "ready" {
+			switch c.Status {
+			case "ready":
 				summary.ReadyClusters++
-			} else if c.Status == "degraded" || c.Status == "unreachable" {
+			case "degraded", "unreachable":
 				summary.AbnormalClusters++
 			}
 			summary.TotalNodes += int64(c.NodeCount)
@@ -575,6 +576,9 @@ func (s *ClusterService) UpdateCredential(ctx context.Context, id string, input 
 
 // Sync 手动触发单个集群的状态与容量同步。
 func (s *ClusterService) Sync(ctx context.Context, id string) (model.Cluster, error) {
+	if _, err := s.requireClusterRead(ctx, id); err != nil {
+		return model.Cluster{}, err
+	}
 	current, err := s.store.GetByID(ctx, id)
 	if err != nil {
 		return model.Cluster{}, mapStoreErr(err)
@@ -582,7 +586,18 @@ func (s *ClusterService) Sync(ctx context.Context, id string) (model.Cluster, er
 	if !current.Enabled {
 		return model.Cluster{}, response.BadRequest("集群当前处于停用状态，请先启用后再同步", nil)
 	}
-	return s.syncClusterRecord(ctx, current)
+	synced, err := s.syncClusterRecord(ctx, current)
+	if err != nil {
+		return synced, err
+	}
+	_ = s.store.RecordAudit(ctx, "clusters.sync", current.Code, map[string]any{
+		"target_snapshot": map[string]any{
+			"code":   current.Code,
+			"name":   current.Name,
+			"status": synced.Status,
+		},
+	})
+	return synced, nil
 }
 
 // Delete 软删除解除集群纳管。
@@ -707,6 +722,8 @@ func (s *ClusterService) SetNodeUnschedulable(ctx context.Context, clusterID, no
 		CreatedAt:              updated.CreatedAt,
 	}, nil
 }
+
+// ListNamespaces 分页查询目标集群的命名空间列表（按用户数据权限过滤）。
 func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, query model.NamespaceQuery) (model.RBACPage[model.ClusterNamespace], error) {
 	var page model.RBACPage[model.ClusterNamespace]
 	scope, err := s.requireClusterRead(ctx, clusterID)
@@ -897,7 +914,7 @@ func (s *ClusterService) PatchNamespace(ctx context.Context, clusterID string, n
 
 // UpdateNamespaceQuota 创建、更新或清空命名空间受管的 ResourceQuota 与 LimitRange。
 func (s *ClusterService) UpdateNamespaceQuota(ctx context.Context, clusterID string, name string, input model.NamespaceQuotaConfig) (model.ClusterNamespaceDetail, error) {
-	if err := s.requireNamespaceWrite(ctx, clusterID, name); err != nil {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
 		return model.ClusterNamespaceDetail{}, err
 	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)
@@ -925,7 +942,7 @@ func (s *ClusterService) UpdateNamespaceQuota(ctx context.Context, clusterID str
 
 // DeleteNamespace 删除非系统保护的原生命名空间。
 func (s *ClusterService) DeleteNamespace(ctx context.Context, clusterID string, name string) error {
-	if err := s.requireNamespaceWrite(ctx, clusterID, name); err != nil {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
 		return err
 	}
 	cluster, client, err := s.activeClusterClient(ctx, clusterID)

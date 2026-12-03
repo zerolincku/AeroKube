@@ -46,16 +46,18 @@ func TestTaskHandlerEndpoints(t *testing.T) {
 	h := NewTaskHandler(stubAsyncTaskService{})
 	h.Register(api, noop, func(_ string) gin.HandlerFunc { return noop })
 
+	ctx := context.Background()
+
 	// 1. List tasks
 	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks", nil))
+	r.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/tasks", nil))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200 on list tasks, got %d", rec.Code)
 	}
 
 	// 2. Invalid task UUID
 	rec = httptest.NewRecorder()
-	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/not-a-uuid", nil))
+	r.ServeHTTP(rec, httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/tasks/not-a-uuid", nil))
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 on invalid task uuid, got %d", rec.Code)
 	}
@@ -65,7 +67,7 @@ func TestTaskHandlerEndpoints(t *testing.T) {
 		ClusterID: "22222222-2222-2222-2222-222222222222",
 		NodeName:  "worker-1",
 	})
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/tasks/node-drain", bytes.NewReader(body))
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/tasks/node-drain", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec = httptest.NewRecorder()
 	r.ServeHTTP(rec, req)

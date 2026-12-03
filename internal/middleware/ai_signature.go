@@ -15,6 +15,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// AI 签名与执行溯源 HTTP 请求头常量。
 const (
 	HeaderAISession   = "X-Aero-AI-Session"
 	HeaderAIRun       = "X-Aero-AI-Run"
@@ -57,7 +58,9 @@ func AISignature(sharedSecret string, defaultSource string) gin.HandlerFunc {
 		hasAnyAIHeader := sig != "" || tsRaw != "" ||
 			strings.TrimSpace(c.GetHeader(HeaderAISession)) != "" ||
 			strings.TrimSpace(c.GetHeader(HeaderAIRun)) != "" ||
-			strings.TrimSpace(c.GetHeader(HeaderAIApproval)) != ""
+			strings.TrimSpace(c.GetHeader(HeaderAIApproval)) != "" ||
+			strings.TrimSpace(c.GetHeader(HeaderAIMode)) != "" ||
+			strings.TrimSpace(c.GetHeader(HeaderAITool)) != ""
 
 		if !hasAnyAIHeader {
 			if defaultSource != model.ExecutionSourceHuman {

@@ -37,6 +37,8 @@ import {
 } from './terminal-utils';
 import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
+const WS_KEEPALIVE_MS = 25_000;
+
 export function PodWebTerminalModal({
   open,
   clusterId,
@@ -90,6 +92,8 @@ function PodWebTerminalBody({
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
+  const resizeTimerRef = useRef<number | null>(null);
   const connectSeqRef = useRef(0);
 
   const [containers, setContainers] = useState<PodContainerStatus[]>(initialContainers ?? []);
@@ -182,14 +186,26 @@ function PodWebTerminalBody({
     }
   }, []);
 
+  const clearTimers = useCallback(() => {
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+    if (resizeTimerRef.current !== null) {
+      window.clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = null;
+    }
+  }, []);
+
   const disconnect = useCallback(() => {
     connectSeqRef.current += 1;
+    clearTimers();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
     setStatus('disconnected');
-  }, []);
+  }, [clearTimers]);
 
   // 初始化 xterm.js 画布
   useEffect(() => {
@@ -257,12 +273,25 @@ function PodWebTerminalBody({
       wsRef.current = ws;
 
       ws.onopen = () => {
-        if (connectSeqRef.current !== seq) return;
+        if (connectSeqRef.current !== seq) {
+          ws.close();
+          return;
+        }
         setStatus('connected');
         const target = `${podName}${targetContainer ? ` (${targetContainer})` : ''}`;
         termRef.current?.writeln(`\x1b[32m${t('pods.terminal.connectedMsg', { target })}\x1b[0m`);
         termRef.current?.focus();
-        window.setTimeout(() => sendResize(), 40);
+        clearTimers();
+        resizeTimerRef.current = window.setTimeout(() => {
+          resizeTimerRef.current = null;
+          if (connectSeqRef.current !== seq) return;
+          sendResize();
+        }, 40);
+        pingTimerRef.current = window.setInterval(() => {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: 'ping' }));
+          }
+        }, WS_KEEPALIVE_MS);
       };
 
       ws.onmessage = (event) => {
@@ -294,12 +323,13 @@ function PodWebTerminalBody({
       ws.onclose = () => {
         if (wsRef.current === ws) {
           wsRef.current = null;
+          clearTimers();
         }
         if (connectSeqRef.current !== seq) return;
         setStatus('disconnected');
       };
     },
-    [clusterId, namespace, podName, disconnect, sendResize, t],
+    [clusterId, namespace, podName, clearTimers, disconnect, sendResize, t],
   );
 
   // 打开弹窗且默认容器就绪后自动建立终端连接

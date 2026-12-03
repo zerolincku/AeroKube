@@ -3,14 +3,20 @@ package kubeclient
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -245,5 +251,220 @@ stringData:
 	}
 	if updated.Load() {
 		t.Fatalf("ApplySecretYAML must NOT call Update when Get fails (risk of overwriting secret with ***REDACTED***)")
+	}
+}
+
+func TestDrainNode_NoSemaphoreStarvationAndUsesListNotGet(t *testing.T) {
+	oldRetry, oldPoll := drainPDBRetryInterval, drainPollInterval
+	drainPDBRetryInterval = 200 * time.Millisecond
+	drainPollInterval = 15 * time.Millisecond
+	defer func() {
+		drainPDBRetryInterval = oldRetry
+		drainPollInterval = oldPoll
+	}()
+
+	isCtrl := true
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "worker-starve"}}
+	objs := []runtime.Object{node}
+	// 8 PDB-blocked pods (equal to maxConcurrentEvictions) + 4 normal pods
+	for i := 0; i < maxConcurrentEvictions; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      fmt.Sprintf("pdb-%d", i),
+				Namespace: "default",
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "ReplicaSet", Name: "pdb-rs", Controller: &isCtrl},
+				},
+			},
+			Spec: corev1.PodSpec{NodeName: "worker-starve"},
+		})
+	}
+	for i := 0; i < 4; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      fmt.Sprintf("ok-%d", i),
+				Namespace: "default",
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "ReplicaSet", Name: "ok-rs", Controller: &isCtrl},
+				},
+			},
+			Spec: corev1.PodSpec{NodeName: "worker-starve"},
+		})
+	}
+	// Pod on another node to verify Go-side nodeName filter in checkPending
+	objs = append(objs, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "other-node-pod", Namespace: "default"},
+		Spec:       corev1.PodSpec{NodeName: "worker-other"},
+	})
+
+	client := fake.NewClientset(objs...)
+
+	var okEvicted atomic.Int32
+	var podGetCalls atomic.Int32
+	client.PrependReactor("get", "pods", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+		podGetCalls.Add(1)
+		return false, nil, nil
+	})
+	client.PrependReactor("create", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetSubresource() != "eviction" {
+			return false, nil, nil
+		}
+		metaObj := action.(k8stesting.CreateAction).GetObject().(metav1.Object)
+		if strings.HasPrefix(metaObj.GetName(), "pdb-") {
+			return true, nil, apierrors.NewTooManyRequests("pdb blocked", 1)
+		}
+		okEvicted.Add(1)
+		_ = client.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("pods"), action.GetNamespace(), metaObj.GetName())
+		return true, action.(k8stesting.CreateAction).GetObject(), nil
+	})
+
+	// Short timeout: PDB pods will sleep 200ms and timeout, while ok-* pods MUST finish well before timeout
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+
+	res, err := DrainNode(ctx, client, "worker-starve", DrainNodeOptions{TimeoutSeconds: 5})
+	if err != nil {
+		t.Fatalf("DrainNode returned unexpected error: %v", err)
+	}
+	if okEvicted.Load() != 4 {
+		t.Fatalf("expected all 4 non-PDB pods to be evicted without semaphore starvation, got %d", okEvicted.Load())
+	}
+	if len(res.EvictedPods) != 4 {
+		t.Fatalf("expected 4 evicted pods, got %+v", res.EvictedPods)
+	}
+	if len(res.FailedPods) != maxConcurrentEvictions {
+		t.Fatalf("expected %d PDB-blocked failed pods, got %d", maxConcurrentEvictions, len(res.FailedPods))
+	}
+	if podGetCalls.Load() != 0 {
+		t.Fatalf("expected checkPending to use List instead of per-pod Get, got %d Get calls", podGetCalls.Load())
+	}
+}
+
+func TestUpdateNodeMetadata_ProtectsSystemLabelsAndTaintsAndDeduplicates(t *testing.T) {
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "worker-sec",
+			Labels: map[string]string{
+				"kubernetes.io/hostname":         "real-host",
+				"node-role.kubernetes.io/worker": "",
+				"topology.kubernetes.io/zone":    "us-east-1a",
+				"custom-old":                     "old-val",
+			},
+		},
+		Spec: corev1.NodeSpec{
+			Taints: []corev1.Taint{
+				{Key: "node.kubernetes.io/unschedulable", Effect: corev1.TaintEffectNoSchedule},
+			},
+		},
+	}
+	client := fake.NewClientset(node)
+
+	labels := map[string]string{
+		"kubernetes.io/hostname":                "spoofed-host",
+		"node-role.kubernetes.io/control-plane": "true",
+		"env":                                   "prod",
+	}
+	taints := []NodeTaint{
+		{Key: "node.kubernetes.io/unschedulable", Value: "spoof", Effect: "NoSchedule"},
+		{Key: "node.kubernetes.io/not-ready", Value: "fake", Effect: "NoExecute"},
+		{Key: "gpu", Value: "a100", Effect: "NoSchedule"},
+		{Key: "gpu", Value: "h100", Effect: "NoSchedule"}, // duplicate Key+Effect
+		{Key: "gpu", Value: "h100", Effect: "NoExecute"},  // different Effect -> kept
+	}
+
+	summary, err := UpdateNodeMetadata(context.Background(), client, "worker-sec", &labels, &taints)
+	if err != nil {
+		t.Fatalf("UpdateNodeMetadata failed: %v", err)
+	}
+	if summary.Labels["kubernetes.io/hostname"] != "real-host" {
+		t.Fatalf("protected label was overwritten: %+v", summary.Labels)
+	}
+	if _, injected := summary.Labels["node-role.kubernetes.io/control-plane"]; injected {
+		t.Fatalf("protected system label should not be injectable: %+v", summary.Labels)
+	}
+	if summary.Labels["env"] != "prod" {
+		t.Fatalf("expected custom label env=prod, got %+v", summary.Labels)
+	}
+	if _, oldExists := summary.Labels["custom-old"]; oldExists {
+		t.Fatalf("expected removed custom label to be cleared, got %+v", summary.Labels)
+	}
+
+	// Expected taints: gpu:NoSchedule (deduped to h100), gpu:NoExecute, and preserved node.kubernetes.io/unschedulable (empty value)
+	if len(summary.Taints) != 3 {
+		t.Fatalf("expected 3 taints (2 deduped user + 1 preserved system), got %+v", summary.Taints)
+	}
+	var sawSys, sawFakeSys, sawGPUNoSched, sawGPUNoExec bool
+	for _, tt := range summary.Taints {
+		switch {
+		case tt.Key == "node.kubernetes.io/unschedulable" && tt.Value == "":
+			sawSys = true
+		case tt.Key == "node.kubernetes.io/not-ready":
+			sawFakeSys = true
+		case tt.Key == "gpu" && tt.Effect == "NoSchedule" && tt.Value == "h100":
+			sawGPUNoSched = true
+		case tt.Key == "gpu" && tt.Effect == "NoExecute":
+			sawGPUNoExec = true
+		}
+	}
+	if !sawSys || sawFakeSys || !sawGPUNoSched || !sawGPUNoExec {
+		t.Fatalf("unexpected merged taints: %+v", summary.Taints)
+	}
+}
+
+func TestApplyUnstructuredObjects_RemovesReadOnlyMetadataFields(t *testing.T) {
+	scheme := runtime.NewScheme()
+	dynClient := dynamicfake.NewSimpleDynamicClient(scheme)
+
+	var appliedObj *unstructured.Unstructured
+	dynClient.PrependReactor("patch", "configmaps", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		pa := action.(k8stesting.PatchAction)
+		obj := &unstructured.Unstructured{}
+		if err := obj.UnmarshalJSON(pa.GetPatch()); err != nil {
+			return true, nil, err
+		}
+		appliedObj = obj
+		return true, obj, nil
+	})
+
+	mapper := apimeta.NewDefaultRESTMapper([]schema.GroupVersion{{Group: "", Version: "v1"}})
+	mapper.Add(schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ConfigMap"}, apimeta.RESTScopeNamespace)
+
+	rawYAML := `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: test-cm
+  namespace: default
+  resourceVersion: "12345"
+  uid: "abc-uid"
+  creationTimestamp: "2026-01-01T00:00:00Z"
+  generation: 3
+  selfLink: "/api/v1/namespaces/default/configmaps/test-cm"
+  managedFields:
+    - manager: kubectl
+data:
+  key: val
+status:
+  phase: Active
+`
+	objs, err := ParseMultiDocYAML(rawYAML)
+	if err != nil {
+		t.Fatalf("ParseMultiDocYAML failed: %v", err)
+	}
+
+	_, err = applyUnstructuredObjects(context.Background(), dynClient, mapper, objs, "default", false, nil)
+	if err != nil {
+		t.Fatalf("applyUnstructuredObjects failed: %v", err)
+	}
+	if appliedObj == nil {
+		t.Fatalf("expected patch reactor to capture applied object")
+	}
+	metaMap, _, _ := unstructured.NestedMap(appliedObj.Object, "metadata")
+	for _, field := range []string{"managedFields", "resourceVersion", "uid", "creationTimestamp", "generation", "selfLink"} {
+		if _, exists := metaMap[field]; exists {
+			t.Fatalf("expected metadata.%s to be removed, still present in %+v", field, metaMap)
+		}
+	}
+	if _, exists := appliedObj.Object["status"]; exists {
+		t.Fatalf("expected status to be removed")
 	}
 }

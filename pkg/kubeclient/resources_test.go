@@ -168,9 +168,9 @@ func TestPodStatusesEventsAndSecretMasking(t *testing.T) {
 		},
 	}
 	node1 := "node-1"
-	ep := &corev1.Endpoints{
+	ep := &corev1.Endpoints{ //nolint:staticcheck // intentionally tests legacy Endpoints fallback
 		ObjectMeta: metav1.ObjectMeta{Name: "web-api", Namespace: "prod"},
-		Subsets: []corev1.EndpointSubset{
+		Subsets: []corev1.EndpointSubset{ //nolint:staticcheck // intentionally tests legacy Endpoints fallback
 			{Addresses: []corev1.EndpointAddress{{IP: "10.244.1.12", NodeName: &node1}}},
 		},
 	}
@@ -516,6 +516,19 @@ func TestJobAndCronJobOperations(t *testing.T) {
 	}
 
 	client := fake.NewClientset(jobCompleted, cj)
+	var seenGenerateName string
+	client.PrependReactor("create", "jobs", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		job := action.(k8stesting.CreateAction).GetObject().(*batchv1.Job).DeepCopy()
+		if job.Name == "" && job.GenerateName != "" {
+			seenGenerateName = job.GenerateName
+			job.Name = job.GenerateName + "abc12"
+			if err := client.Tracker().Add(job); err != nil {
+				return true, nil, err
+			}
+			return true, job, nil
+		}
+		return false, nil, nil
+	})
 
 	jobs, err := ListWorkloads(context.Background(), client, WorkloadKindJobs, AllNamespaces)
 	if err != nil || len(jobs) != 1 || jobs[0].Status != "Completed" || jobs[0].DesiredReplicas != 2 {
@@ -535,12 +548,66 @@ func TestJobAndCronJobOperations(t *testing.T) {
 	}
 
 	triggered, err := TriggerCronJob(context.Background(), client, "prod", "nightly-backup")
-	if err != nil || !strings.HasPrefix(triggered.Name, "nightly-backup-manual-") {
-		t.Fatalf("expected manual Job triggered from CronJob, got %+v err=%v", triggered, err)
+	if err != nil || seenGenerateName != "nightly-backup-manual-" || !strings.HasPrefix(triggered.Name, "nightly-backup-manual-") {
+		t.Fatalf("expected manual Job triggered via GenerateName, got generateName=%q triggered=%+v err=%v", seenGenerateName, triggered, err)
 	}
 
 	suspended, err := SetWorkloadSuspended(context.Background(), client, WorkloadKindCronJobs, "prod", "nightly-backup", true)
 	if err != nil || suspended.Status != "Paused" || !suspended.Paused {
 		t.Fatalf("expected CronJob suspended status Paused, got %+v err=%v", suspended, err)
+	}
+}
+
+func TestSecretStringDataRedactionAndServiceClusterIPPreservation(t *testing.T) {
+	t.Parallel()
+
+	sec := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "string-only", Namespace: "prod"},
+		Type:       corev1.SecretTypeOpaque,
+		StringData: map[string]string{"token": "plain-string-secret"},
+	}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "api", Namespace: "prod", ResourceVersion: "42"},
+		Spec: corev1.ServiceSpec{
+			Type:       corev1.ServiceTypeClusterIP,
+			ClusterIP:  "10.96.10.20",
+			ClusterIPs: []string{"10.96.10.20"},
+			Ports:      []corev1.ServicePort{{Port: 80}},
+		},
+	}
+	client := fake.NewClientset(sec, svc)
+
+	masked, err := GetSecretMasked(context.Background(), client, "prod", "string-only")
+	if err != nil {
+		t.Fatalf("GetSecretMasked failed: %v", err)
+	}
+	if strings.Contains(masked.YAML, "plain-string-secret") || !strings.Contains(masked.YAML, secretRedactedValue) {
+		t.Fatalf("expected StringData to be redacted in YAML, got:\n%s", masked.YAML)
+	}
+
+	rawSvcYAML := `apiVersion: v1
+kind: Service
+metadata:
+  name: api
+  namespace: prod
+  resourceVersion: "42"
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+`
+	updatedSvc, err := ApplyServiceYAML(context.Background(), client, "prod", "api", rawSvcYAML)
+	if err != nil {
+		t.Fatalf("ApplyServiceYAML failed: %v", err)
+	}
+	if updatedSvc.ClusterIP != "10.96.10.20" {
+		t.Fatalf("expected ClusterIP preserved when ResourceVersion is set, got %q", updatedSvc.ClusterIP)
+	}
+	gotSvc, err := client.CoreV1().Services("prod").Get(context.Background(), "api", metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get updated service failed: %v", err)
+	}
+	if len(gotSvc.Spec.ClusterIPs) != 1 || gotSvc.Spec.ClusterIPs[0] != "10.96.10.20" {
+		t.Fatalf("expected ClusterIPs preserved, got %v", gotSvc.Spec.ClusterIPs)
 	}
 }

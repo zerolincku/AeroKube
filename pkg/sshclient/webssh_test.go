@@ -15,6 +15,8 @@ func TestValidateHostAndResolvedIP(t *testing.T) {
 		"127.0.0.1",
 		"::1",
 		"169.254.169.254",
+		"100.100.100.200",
+		"fd00:ec2::254",
 		"0.0.0.0",
 		"224.0.0.1",
 		"192.168.1.1/bad",
@@ -36,8 +38,10 @@ func TestValidateHostAndResolvedIP(t *testing.T) {
 		}
 	}
 
-	if err := validateResolvedIP(net.ParseIP("169.254.169.254"), "169.254.169.254"); err == nil {
-		t.Fatal("expected metadata IP to be rejected by validateResolvedIP")
+	for _, ipStr := range []string{"169.254.169.254", "100.100.100.200", "::ffff:100.100.100.200", "fd00:ec2::254"} {
+		if err := validateResolvedIP(net.ParseIP(ipStr), ipStr); err == nil {
+			t.Fatalf("expected metadata IP %s to be rejected by validateResolvedIP", ipStr)
+		}
 	}
 	if err := validateResolvedIP(net.ParseIP("192.168.1.113"), "192.168.1.113"); err != nil {
 		t.Fatalf("expected private LAN IP to pass validateResolvedIP, got: %v", err)

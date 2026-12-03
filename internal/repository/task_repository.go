@@ -174,20 +174,23 @@ func (r *TaskRepository) List(ctx context.Context, query model.AsyncTaskQuery) (
 	}, nil
 }
 
-// MarkRunning 将任务状态更新为运行中。
-func (r *TaskRepository) MarkRunning(ctx context.Context, id string, progress int) error {
+// MarkRunning 原子地将待执行任务状态更新为运行中；若任务已非 pending 状态则返回 false。
+func (r *TaskRepository) MarkRunning(ctx context.Context, id string, progress int) (bool, error) {
 	if r == nil || r.pool == nil {
-		return errors.New("database pool is nil")
+		return false, errors.New("database pool is nil")
 	}
-	_, err := r.pool.Exec(ctx, `
+	tag, err := r.pool.Exec(ctx, `
 		UPDATE async_tasks
 		SET status = $2,
 		    progress = $3,
 		    started_at = COALESCE(started_at, NOW()),
 		    updated_at = NOW()
-		WHERE id = $1::uuid
-	`, id, model.TaskStatusRunning, progress)
-	return err
+		WHERE id = $1::uuid AND status = $4
+	`, id, model.TaskStatusRunning, progress, model.TaskStatusPending)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
 }
 
 // MarkSucceeded 将任务状态标记为成功并保存执行结果。

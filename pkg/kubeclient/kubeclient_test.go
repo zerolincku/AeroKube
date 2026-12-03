@@ -41,6 +41,67 @@ users:
 	if serverURL != "https://127.0.0.1:6443" || cfg.Host != "https://127.0.0.1:6443" {
 		t.Fatalf("unexpected serverURL=%q host=%q", serverURL, cfg.Host)
 	}
+	if cfg.Insecure {
+		t.Fatalf("expected cfg.Insecure=false when insecureSkipTLSVerify=false")
+	}
+	if cfg.Dial == nil {
+		t.Fatalf("expected SSRF-protected Dial function to be set")
+	}
+	if _, dialErr := cfg.Dial(context.Background(), "tcp", "169.254.169.254:80"); !errors.Is(dialErr, ErrUnsafeKubeconfig) {
+		t.Fatalf("expected metadata IP dial to be blocked with ErrUnsafeKubeconfig, got %v", dialErr)
+	}
+	if _, dialErr := cfg.Dial(context.Background(), "tcp", "100.100.100.200:80"); !errors.Is(dialErr, ErrUnsafeKubeconfig) {
+		t.Fatalf("expected Alibaba metadata IP dial to be blocked with ErrUnsafeKubeconfig, got %v", dialErr)
+	}
+
+	// Test single-context fallback when current-context is omitted
+	singleCtxYAML := `apiVersion: v1
+kind: Config
+clusters:
+  - name: dev
+    cluster:
+      server: https://127.0.0.1:6443
+contexts:
+  - name: only-ctx
+    context:
+      cluster: dev
+      user: admin
+users:
+  - name: admin
+    user:
+      token: sample-bearer-token
+`
+	if _, srv, err := ParseAndValidateKubeconfig([]byte(singleCtxYAML), "HTTP://proxy.internal:8080", false, 5*time.Second); err != nil || srv != "https://127.0.0.1:6443" {
+		t.Fatalf("expected single-context fallback and uppercase HTTP proxy to succeed, got srv=%q err=%v", srv, err)
+	}
+	if _, _, err := ParseAndValidateKubeconfig([]byte(singleCtxYAML), "socks5://proxy.internal:1080", false, 5*time.Second); !errors.Is(err, ErrInvalidKubeconfig) {
+		t.Fatalf("expected socks5 proxy_url rejected with ErrInvalidKubeconfig, got %v", err)
+	}
+	if _, _, err := ParseAndValidateKubeconfig([]byte(singleCtxYAML), "http://", false, 5*time.Second); !errors.Is(err, ErrInvalidKubeconfig) {
+		t.Fatalf("expected empty-host proxy_url rejected with ErrInvalidKubeconfig, got %v", err)
+	}
+
+	badClusterProxyYAML := `apiVersion: v1
+kind: Config
+current-context: ctx
+clusters:
+  - name: c
+    cluster:
+      server: https://127.0.0.1:6443
+      proxy-url: http://
+contexts:
+  - name: ctx
+    context:
+      cluster: c
+      user: u
+users:
+  - name: u
+    user:
+      token: abc
+`
+	if _, _, err := ParseAndValidateKubeconfig([]byte(badClusterProxyYAML), "", false, 5*time.Second); !errors.Is(err, ErrUnsafeKubeconfig) {
+		t.Fatalf("expected invalid cluster proxy-url rejected with ErrUnsafeKubeconfig, got %v", err)
+	}
 
 	// Test insecureSkipTLSVerify clears inline certificate-authority-data without client-go conflict
 	caWithInsecureYAML := `apiVersion: v1
@@ -62,7 +123,7 @@ users:
       token: sample-bearer-token
 `
 	insecureCfg, _, err := ParseAndValidateKubeconfig([]byte(caWithInsecureYAML), "", true, 5*time.Second)
-	if err != nil || !insecureCfg.TLSClientConfig.Insecure || len(insecureCfg.TLSClientConfig.CAData) != 0 {
+	if err != nil || !insecureCfg.Insecure || len(insecureCfg.CAData) != 0 {
 		t.Fatalf("expected insecure override to clear CAData cleanly, err=%v cfg=%+v", err, insecureCfg)
 	}
 

@@ -32,18 +32,18 @@ type K8sCondition struct {
 
 // WorkloadItem 表示 Deployment / StatefulSet / DaemonSet 列表项。
 type WorkloadItem struct {
-	Kind              string            `json:"kind"`
-	Name              string            `json:"name"`
-	Namespace         string            `json:"namespace"`
-	Status            string            `json:"status"`
-	DesiredReplicas   int32             `json:"desired_replicas"`
-	ReadyReplicas     int32             `json:"ready_replicas"`
-	UpdatedReplicas   int32             `json:"updated_replicas"`
-	AvailableReplicas int32             `json:"available_replicas"`
-	Images            []string          `json:"images"`
-	Labels            map[string]string `json:"labels"`
-	Selector          string            `json:"selector"`
-	Strategy          string            `json:"strategy"`
+	Kind               string            `json:"kind"`
+	Name               string            `json:"name"`
+	Namespace          string            `json:"namespace"`
+	Status             string            `json:"status"`
+	DesiredReplicas    int32             `json:"desired_replicas"`
+	ReadyReplicas      int32             `json:"ready_replicas"`
+	UpdatedReplicas    int32             `json:"updated_replicas"`
+	AvailableReplicas  int32             `json:"available_replicas"`
+	Images             []string          `json:"images"`
+	Labels             map[string]string `json:"labels"`
+	Selector           string            `json:"selector"`
+	Strategy           string            `json:"strategy"`
 	ServiceName        string            `json:"service_name,omitempty"`
 	Paused             bool              `json:"paused,omitempty"`
 	RestartedAt        string            `json:"restarted_at,omitempty"`
@@ -112,11 +112,11 @@ type PodQuery struct {
 
 // PodContainerStatus 描述 Pod 内单个容器的实时状态。
 type PodContainerStatus struct {
-	Name         string `json:"name"`
-	Image        string `json:"image"`
-	Ready        bool   `json:"ready"`
-	RestartCount int32  `json:"restart_count"`
-	State        string `json:"state"`
+	Name               string `json:"name"`
+	Image              string `json:"image"`
+	Ready              bool   `json:"ready"`
+	RestartCount       int32  `json:"restart_count"`
+	State              string `json:"state"`
 	Reason             string `json:"reason,omitempty"`
 	Message            string `json:"message,omitempty"`
 	Init               bool   `json:"init,omitempty"`

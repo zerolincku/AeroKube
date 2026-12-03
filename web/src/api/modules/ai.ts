@@ -1,5 +1,6 @@
 import { apiClient } from '@/api/client';
-import { getAccessToken } from '@/auth/session';
+import { getAccessToken, handleUnauthorizedSession } from '@/auth/session';
+import { ENV } from '@/config/env';
 
 export type AIExecutionMode = 'read_only' | 'approval' | 'full';
 export type AIRiskLevel = 'read' | 'write' | 'destructive';
@@ -198,11 +199,16 @@ export async function streamAIRunEvents(
   signal?: AbortSignal,
 ): Promise<void> {
   const token = getAccessToken();
-  const res = await fetch(`/api/v1/ai/runs/${encodeURIComponent(runId)}/events?after_seq=${afterSeq}`, {
+  const baseUrl = ENV.API_BASE_URL.replace(/\/$/, '');
+  const res = await fetch(`${baseUrl}/ai/runs/${encodeURIComponent(runId)}/events?after_seq=${afterSeq}`, {
     method: 'GET',
     headers: token ? { Authorization: `Bearer ${token}` } : undefined,
     signal,
   });
+  if (res.status === 401) {
+    handleUnauthorizedSession();
+    throw new Error('SSE stream unauthorized (401)');
+  }
   if (!res.ok || !res.body) {
     throw new Error(`SSE stream failed (${res.status})`);
   }
@@ -227,30 +233,36 @@ export async function streamAIRunEvents(
     currentEvent = 'message';
   };
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) {
-      flush();
-      break;
-    }
-    buffer += decoder.decode(value, { stream: true });
-    const lines = buffer.split('\n');
-    buffer = lines.pop() ?? '';
-    for (const rawLine of lines) {
-      const line = rawLine.replace(/\r$/, '');
-      if (line === '') {
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
         flush();
-        continue;
+        break;
       }
-      if (line.startsWith(':')) continue;
-      if (line.startsWith('id:')) {
-        const parsedId = Number.parseInt(line.slice(3).trim(), 10);
-        if (!Number.isNaN(parsedId)) currentId = parsedId;
-      } else if (line.startsWith('event:')) {
-        currentEvent = line.slice(6).trim();
-      } else if (line.startsWith('data:')) {
-        dataLines.push(line.slice(5).trim());
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const rawLine of lines) {
+        const line = rawLine.replace(/\r$/, '');
+        if (line === '') {
+          flush();
+          continue;
+        }
+        if (line.startsWith(':')) continue;
+        if (line.startsWith('id:')) {
+          const parsedId = Number.parseInt(line.slice(3).trim(), 10);
+          if (!Number.isNaN(parsedId)) currentId = parsedId;
+        } else if (line.startsWith('event:')) {
+          currentEvent = line.slice(6).trim();
+        } else if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trim());
+        }
       }
     }
+  } finally {
+    await reader.cancel().catch(() => {
+      // ignore cancel errors on already-closed or aborted streams
+    });
   }
 }

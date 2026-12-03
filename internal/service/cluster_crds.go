@@ -36,6 +36,9 @@ func (s *ClusterService) activeClusterDynamicClient(ctx context.Context, cluster
 const crdListCacheTTL = 30 * time.Second
 
 func (s *ClusterService) getCachedCRDs(ctx context.Context, clusterID string) ([]kubeclient.CRDSummary, error) {
+	if _, err := s.requireClusterRead(ctx, clusterID); err != nil {
+		return nil, err
+	}
 	now := time.Now()
 	s.crdCacheMu.RLock()
 	if entry, ok := s.crdCache[clusterID]; ok && now.Before(entry.expiresAt) {
@@ -111,6 +114,9 @@ func (s *ClusterService) ListCustomObjects(ctx context.Context, clusterID, crdNa
 	if err != nil {
 		return model.RBACPage[model.CustomObjectItem]{}, mapResourceErr(err)
 	}
+	if !strings.EqualFold(crd.Scope, "Namespaced") && !scope.CanReadAllNamespaces(clusterID) {
+		return model.RBACPage[model.CustomObjectItem]{}, response.Forbidden("无权读取集群级自定义资源")
+	}
 	objs, err := kubeclient.ListCustomObjects(ctx, dynClient, crd, query.Version, query.Namespace)
 	if err != nil {
 		return model.RBACPage[model.CustomObjectItem]{}, mapResourceErr(err)
@@ -147,6 +153,14 @@ func (s *ClusterService) GetCustomObject(ctx context.Context, clusterID, crdName
 		if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
 			return model.CustomObjectDetail{}, err
 		}
+	} else {
+		scope, err := s.requireClusterRead(ctx, clusterID)
+		if err != nil {
+			return model.CustomObjectDetail{}, err
+		}
+		if !scope.CanReadAllNamespaces(clusterID) {
+			return model.CustomObjectDetail{}, response.Forbidden("无权读取集群级自定义资源")
+		}
 	}
 	detail, err := kubeclient.GetCustomObject(ctx, dynClient, crd, version, namespace, objectName)
 	if err != nil {
@@ -176,6 +190,9 @@ func (s *ClusterService) GetCustomObjectTopology(ctx context.Context, clusterID,
 		if err != nil {
 			return model.WorkloadTopology{}, err
 		}
+		if !scope.CanReadAllNamespaces(clusterID) {
+			return model.WorkloadTopology{}, response.Forbidden("无权读取集群级自定义资源")
+		}
 	}
 	_, client, err := s.activeClusterClient(ctx, clusterID)
 	if err != nil {
@@ -185,27 +202,7 @@ func (s *ClusterService) GetCustomObjectTopology(ctx context.Context, clusterID,
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
-	result := toModelTopology(topo)
-	if !scope.Unrestricted {
-		allowedIDs := make(map[string]bool, len(result.Nodes))
-		filteredNodes := make([]model.TopologyNode, 0, len(result.Nodes))
-		for _, n := range result.Nodes {
-			if n.Namespace != "" && !scope.CanReadNamespace(clusterID, n.Namespace) {
-				continue
-			}
-			allowedIDs[n.ID] = true
-			filteredNodes = append(filteredNodes, n)
-		}
-		filteredEdges := make([]model.TopologyEdge, 0, len(result.Edges))
-		for _, e := range result.Edges {
-			if allowedIDs[e.Source] && allowedIDs[e.Target] {
-				filteredEdges = append(filteredEdges, e)
-			}
-		}
-		result.Nodes = filteredNodes
-		result.Edges = filteredEdges
-	}
-	return result, nil
+	return filterTopologyByScope(toModelTopology(topo), clusterID, scope), nil
 }
 
 // ApplyCustomObjectYAML 在线更新指定 CR 实例的 YAML 并写入审计日志。

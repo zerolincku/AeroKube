@@ -2,13 +2,20 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"fmt"
+	"log/slog"
 	"net/http"
+	"runtime/debug"
 	"strings"
+	"time"
 
 	"aero-kube/ai-agent/internal/auth"
 	"aero-kube/ai-agent/internal/config"
 	"aero-kube/ai-agent/internal/crypto"
 	"aero-kube/ai-agent/internal/handler"
+	"aero-kube/ai-agent/internal/logger"
 	"aero-kube/ai-agent/internal/mcpclient"
 	"aero-kube/ai-agent/internal/runner"
 	"aero-kube/ai-agent/internal/store"
@@ -54,12 +61,23 @@ func (a *App) Close() {
 	}
 }
 
+const (
+	requestIDKey    = "request_id"
+	requestIDHeader = "X-Request-ID"
+)
+
 func (a *App) Router() *gin.Engine {
+	isRelease := a.cfg != nil && strings.EqualFold(a.cfg.Server.Mode, "release")
 	if a.cfg != nil && a.cfg.Server.Mode != "" {
 		gin.SetMode(a.cfg.Server.Mode)
 	}
 	r := gin.New()
-	r.Use(gin.Recovery(), gin.Logger())
+	r.Use(requestIDMiddleware(), recoveryMiddleware())
+	if isRelease {
+		r.Use(loggerMiddleware())
+	} else {
+		r.Use(gin.Logger())
+	}
 
 	r.GET("/healthz", func(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"status": "ok"})
@@ -75,4 +93,61 @@ func (a *App) Router() *gin.Engine {
 	api := r.Group("/api/v1")
 	a.handler.Register(api, a.auth.Middleware())
 	return r
+}
+
+func requestIDMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		requestID := c.GetHeader(requestIDHeader)
+		if requestID == "" {
+			requestID = generateRequestID()
+		}
+		c.Set(requestIDKey, requestID)
+		c.Writer.Header().Set(requestIDHeader, requestID)
+		c.Request = c.Request.WithContext(logger.WithRequestID(c.Request.Context(), requestID))
+		c.Next()
+	}
+}
+
+func generateRequestID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return time.Now().UTC().Format("20060102150405.000000000")
+	}
+	return hex.EncodeToString(b[:])
+}
+
+func recoveryMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		defer func() {
+			if v := recover(); v != nil {
+				err := fmt.Errorf("%v", v)
+				slog.Error("panic recovered",
+					"request_id", c.GetString(requestIDKey),
+					"path", c.Request.URL.Path,
+					"err", err,
+					"stack", string(debug.Stack()),
+				)
+				c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{
+					"code":       "INTERNAL",
+					"message":    "服务器内部错误",
+					"request_id": c.GetString(requestIDKey),
+				})
+			}
+		}()
+		c.Next()
+	}
+}
+
+func loggerMiddleware() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		start := time.Now()
+		c.Next()
+		slog.Info("request",
+			"request_id", c.GetString(requestIDKey),
+			"method", c.Request.Method,
+			"path", c.Request.URL.Path,
+			"status", c.Writer.Status(),
+			"latency_ms", time.Since(start).Milliseconds(),
+		)
+	}
 }

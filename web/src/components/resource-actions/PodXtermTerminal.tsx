@@ -30,6 +30,8 @@ import {
   type TerminalConnectionStatus,
 } from './terminal-utils';
 
+const WS_KEEPALIVE_MS = 25_000;
+
 export function PodXtermTerminal({
   clusterId,
   namespace,
@@ -49,11 +51,20 @@ export function PodXtermTerminal({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
+  const onDataDisposableRef = useRef<{ dispose: () => void } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
   const connectSeqRef = useRef(0);
   const [selectedShell, setSelectedShell] = useState<PodShellOption>('auto');
   const [status, setStatus] = useState<TerminalConnectionStatus>('disconnected');
   const [fullscreen, setFullscreen] = useState(false);
+
+  const clearPingTimer = useCallback(() => {
+    if (pingTimerRef.current !== null) {
+      window.clearInterval(pingTimerRef.current);
+      pingTimerRef.current = null;
+    }
+  }, []);
 
   const sendResize = useCallback(() => {
     const fit = fitRef.current;
@@ -77,12 +88,13 @@ export function PodXtermTerminal({
 
   const disconnect = useCallback(() => {
     connectSeqRef.current += 1;
+    clearPingTimer();
     if (wsRef.current) {
       wsRef.current.close();
       wsRef.current = null;
     }
     setStatus('disconnected');
-  }, []);
+  }, [clearPingTimer]);
 
   // 初始化 xterm.js，切换全屏时把同一个终端 DOM 重新挂载到新容器中（不中断 WebSocket 会话！）
   useEffect(() => {
@@ -100,7 +112,8 @@ export function PodXtermTerminal({
       fitRef.current = fit;
 
       term.writeln(`\x1b[90m${t('pods.terminal.placeholder')}\x1b[0m`);
-      term.onData((data) => {
+      onDataDisposableRef.current?.dispose();
+      onDataDisposableRef.current = term.onData((data) => {
         if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
           wsRef.current.send(JSON.stringify({ type: 'input', data }));
         }
@@ -120,9 +133,18 @@ export function PodXtermTerminal({
     };
   }, [fullscreen, sendResize, t]);
 
+  // 目标 Pod 变更或卸载时断开当前 WebSocket
   useEffect(() => {
     return () => {
       disconnect();
+    };
+  }, [clusterId, namespace, podName, disconnect]);
+
+  useEffect(() => {
+    return () => {
+      disconnect();
+      onDataDisposableRef.current?.dispose();
+      onDataDisposableRef.current = null;
       termRef.current?.dispose();
       termRef.current = null;
       fitRef.current = null;
@@ -157,12 +179,21 @@ export function PodXtermTerminal({
     wsRef.current = ws;
 
     ws.onopen = () => {
-      if (connectSeqRef.current !== seq) return;
+      if (connectSeqRef.current !== seq) {
+        ws.close();
+        return;
+      }
       setStatus('connected');
       const target = `${podName}${selectedContainer ? ` (${selectedContainer})` : ''}`;
       termRef.current?.writeln(`\r\n\x1b[32m${t('pods.terminal.connectedMsg', { target })}\x1b[0m`);
       termRef.current?.focus();
       sendResize();
+      clearPingTimer();
+      pingTimerRef.current = window.setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: 'ping' }));
+        }
+      }, WS_KEEPALIVE_MS);
     };
 
     ws.onmessage = (event) => {
@@ -194,11 +225,12 @@ export function PodXtermTerminal({
     ws.onclose = () => {
       if (wsRef.current === ws) {
         wsRef.current = null;
+        clearPingTimer();
       }
       if (connectSeqRef.current !== seq) return;
       setStatus('disconnected');
     };
-  }, [clusterId, namespace, podName, selectedContainer, selectedShell, disconnect, sendResize, t]);
+  }, [clusterId, namespace, podName, selectedContainer, selectedShell, clearPingTimer, disconnect, sendResize, t]);
 
   const statusDotClass = getTerminalStatusDotClass(status);
 

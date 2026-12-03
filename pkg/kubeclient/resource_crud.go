@@ -91,19 +91,26 @@ func ApplyServiceYAML(ctx context.Context, client kubernetes.Interface, namespac
 	name = strings.TrimSpace(name)
 	var obj corev1.Service
 	if err := yaml.UnmarshalStrict([]byte(strings.TrimSpace(rawYAML)), &obj); err != nil {
-		return ServiceDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+		return ServiceDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 	}
 	if err := verifyTargetIdentity(obj.Kind, "Service", obj.Name, obj.Namespace, name, namespace); err != nil {
 		return ServiceDetail{}, err
 	}
 	obj.Namespace = namespace
 	obj.ManagedFields = nil
-	if obj.ResourceVersion == "" {
-		if cur, err := client.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
+	if obj.ResourceVersion == "" || obj.Spec.ClusterIP == "" || len(obj.Spec.ClusterIPs) == 0 {
+		cur, err := client.CoreV1().Services(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return ServiceDetail{}, err
+		}
+		if obj.ResourceVersion == "" {
 			obj.ResourceVersion = cur.ResourceVersion
-			if obj.Spec.ClusterIP == "" {
-				obj.Spec.ClusterIP = cur.Spec.ClusterIP
-			}
+		}
+		if obj.Spec.ClusterIP == "" {
+			obj.Spec.ClusterIP = cur.Spec.ClusterIP
+		}
+		if len(obj.Spec.ClusterIPs) == 0 && len(cur.Spec.ClusterIPs) > 0 {
+			obj.Spec.ClusterIPs = append([]string(nil), cur.Spec.ClusterIPs...)
 		}
 	}
 	if _, err := client.CoreV1().Services(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
@@ -120,7 +127,7 @@ func ApplyIngressYAML(ctx context.Context, client kubernetes.Interface, namespac
 	name = strings.TrimSpace(name)
 	var obj networkingv1.Ingress
 	if err := yaml.UnmarshalStrict([]byte(strings.TrimSpace(rawYAML)), &obj); err != nil {
-		return IngressDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+		return IngressDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 	}
 	if err := verifyTargetIdentity(obj.Kind, "Ingress", obj.Name, obj.Namespace, name, namespace); err != nil {
 		return IngressDetail{}, err
@@ -128,9 +135,11 @@ func ApplyIngressYAML(ctx context.Context, client kubernetes.Interface, namespac
 	obj.Namespace = namespace
 	obj.ManagedFields = nil
 	if obj.ResourceVersion == "" {
-		if cur, err := client.NetworkingV1().Ingresses(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-			obj.ResourceVersion = cur.ResourceVersion
+		cur, err := client.NetworkingV1().Ingresses(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return IngressDetail{}, err
 		}
+		obj.ResourceVersion = cur.ResourceVersion
 	}
 	if _, err := client.NetworkingV1().Ingresses(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 		return IngressDetail{}, err
@@ -146,7 +155,7 @@ func ApplyConfigMapYAML(ctx context.Context, client kubernetes.Interface, namesp
 	name = strings.TrimSpace(name)
 	var obj corev1.ConfigMap
 	if err := yaml.UnmarshalStrict([]byte(strings.TrimSpace(rawYAML)), &obj); err != nil {
-		return ConfigMapDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+		return ConfigMapDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 	}
 	if err := verifyTargetIdentity(obj.Kind, "ConfigMap", obj.Name, obj.Namespace, name, namespace); err != nil {
 		return ConfigMapDetail{}, err
@@ -154,9 +163,11 @@ func ApplyConfigMapYAML(ctx context.Context, client kubernetes.Interface, namesp
 	obj.Namespace = namespace
 	obj.ManagedFields = nil
 	if obj.ResourceVersion == "" {
-		if cur, err := client.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-			obj.ResourceVersion = cur.ResourceVersion
+		cur, err := client.CoreV1().ConfigMaps(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return ConfigMapDetail{}, err
 		}
+		obj.ResourceVersion = cur.ResourceVersion
 	}
 	if _, err := client.CoreV1().ConfigMaps(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 		return ConfigMapDetail{}, err
@@ -173,7 +184,7 @@ func ApplySecretYAML(ctx context.Context, client kubernetes.Interface, namespace
 	name = strings.TrimSpace(name)
 	var obj corev1.Secret
 	if err := yaml.UnmarshalStrict([]byte(strings.TrimSpace(rawYAML)), &obj); err != nil {
-		return SecretDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+		return SecretDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 	}
 	if err := verifyTargetIdentity(obj.Kind, "Secret", obj.Name, obj.Namespace, name, namespace); err != nil {
 		return SecretDetail{}, err
@@ -242,7 +253,7 @@ func ApplyPVCYAML(ctx context.Context, client kubernetes.Interface, namespace, n
 	name = strings.TrimSpace(name)
 	var obj corev1.PersistentVolumeClaim
 	if err := yaml.UnmarshalStrict([]byte(strings.TrimSpace(rawYAML)), &obj); err != nil {
-		return PVCDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+		return PVCDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 	}
 	if err := verifyTargetIdentity(obj.Kind, "PersistentVolumeClaim", obj.Name, obj.Namespace, name, namespace); err != nil {
 		return PVCDetail{}, err
@@ -250,9 +261,11 @@ func ApplyPVCYAML(ctx context.Context, client kubernetes.Interface, namespace, n
 	obj.Namespace = namespace
 	obj.ManagedFields = nil
 	if obj.ResourceVersion == "" {
-		if cur, err := client.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, name, metav1.GetOptions{}); err == nil {
-			obj.ResourceVersion = cur.ResourceVersion
+		cur, err := client.CoreV1().PersistentVolumeClaims(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return PVCDetail{}, err
 		}
+		obj.ResourceVersion = cur.ResourceVersion
 	}
 	if _, err := client.CoreV1().PersistentVolumeClaims(namespace).Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 		return PVCDetail{}, err
@@ -265,16 +278,18 @@ func ApplyStorageClassYAML(ctx context.Context, client kubernetes.Interface, nam
 	name = strings.TrimSpace(name)
 	var obj storagev1.StorageClass
 	if err := yaml.UnmarshalStrict([]byte(strings.TrimSpace(rawYAML)), &obj); err != nil {
-		return StorageClassDetail{}, fmt.Errorf("%w: %v", ErrInvalidYAMLPayload, err)
+		return StorageClassDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
 	}
 	if err := verifyTargetIdentity(obj.Kind, "StorageClass", obj.Name, obj.Namespace, name, ""); err != nil {
 		return StorageClassDetail{}, err
 	}
 	obj.ManagedFields = nil
 	if obj.ResourceVersion == "" {
-		if cur, err := client.StorageV1().StorageClasses().Get(ctx, name, metav1.GetOptions{}); err == nil {
-			obj.ResourceVersion = cur.ResourceVersion
+		cur, err := client.StorageV1().StorageClasses().Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return StorageClassDetail{}, err
 		}
+		obj.ResourceVersion = cur.ResourceVersion
 	}
 	if _, err := client.StorageV1().StorageClasses().Update(ctx, &obj, metav1.UpdateOptions{}); err != nil {
 		return StorageClassDetail{}, err

@@ -229,11 +229,11 @@ type ClusterNamespaceDetail struct {
 
 // NamespaceQuery 定义命名空间列表查询与过滤条件。
 type NamespaceQuery struct {
-	Page        int    `form:"page"`
-	PageSize    int    `form:"page_size"`
-	Search      string `form:"search"`
-	Status      string `form:"status"`
-	HideSystem  bool   `form:"hide_system"`
+	Page       int    `form:"page"`
+	PageSize   int    `form:"page_size"`
+	Search     string `form:"search"`
+	Status     string `form:"status"`
+	HideSystem bool   `form:"hide_system"`
 }
 
 // NamespaceCreateInput 定义创建集群原生命名空间参数。

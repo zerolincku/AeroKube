@@ -51,6 +51,12 @@ func writeAnn(title string) ToolAnnotations {
 	return ToolAnnotations{Title: title, ReadOnlyHint: false, DestructiveHint: false, IdempotentHint: false}
 }
 
+func openWorldWriteAnn(title string) ToolAnnotations {
+	ann := writeAnn(title)
+	ann.OpenWorldHint = true
+	return ann
+}
+
 func destructiveAnn(title string) ToolAnnotations {
 	return ToolAnnotations{Title: title, ReadOnlyHint: false, DestructiveHint: true, IdempotentHint: false}
 }
@@ -419,7 +425,7 @@ func (s *Server) registerDefaultTools() {
 				"namespace":  strProp("命名空间名称"),
 				"pod_name":   strProp("Pod 名称"),
 				"container":  strProp("容器名称（单容器可省略）"),
-				"tail_lines": intProp("返回末尾行数，默认 200"),
+				"tail_lines": intProp("返回末尾行数，默认 200，最大 5000"),
 				"previous":   boolProp("是否查看上一次已退出容器的日志"),
 			}, "cluster_id", "namespace", "pod_name"),
 			Annotations: readAnn("获取 Pod 日志"),
@@ -438,6 +444,9 @@ func (s *Server) registerDefaultTools() {
 			}
 			if in.TailLines <= 0 {
 				in.TailLines = 200
+			}
+			if in.TailLines > 5000 {
+				in.TailLines = 5000
 			}
 			return s.clusters.GetPodLogs(ctx, in.ClusterID, in.Namespace, in.PodName, model.PodLogsQuery{
 				Container: in.Container,
@@ -959,11 +968,11 @@ func (s *Server) registerDefaultTools() {
 			Name:        "drain_node",
 			Description: "封锁并驱逐节点上的工作负载（高危运维操作）",
 			InputSchema: objSchema(map[string]any{
-				"cluster_id":          strProp("集群 UUID"),
-				"node_name":           strProp("节点名称"),
-				"ignore_daemonsets":   boolProp("是否忽略 DaemonSet，默认 true"),
+				"cluster_id":           strProp("集群 UUID"),
+				"node_name":            strProp("节点名称"),
+				"ignore_daemonsets":    boolProp("是否忽略 DaemonSet，默认 true"),
 				"delete_emptydir_data": boolProp("是否允许删除 emptyDir 数据，默认 false"),
-				"force":               boolProp("是否强制驱逐孤立 Pod，默认 false"),
+				"force":                boolProp("是否强制驱逐孤立 Pod，默认 false"),
 			}, "cluster_id", "node_name"),
 			Annotations: destructiveAnn("驱逐节点 (Drain)"),
 		},
@@ -1286,7 +1295,7 @@ func (s *Server) registerDefaultTools() {
 				"insecure_skip_tls_verify": boolProp("是否跳过 TLS 证书校验，默认 false"),
 				"exclude_cluster_id":       strProp("可选，更新已有集群凭证时排除该集群 UUID 的重复检测"),
 			}, "kubeconfig"),
-			Annotations: readAnn("测试集群连通性"),
+			Annotations: openWorldWriteAnn("测试集群连通性"),
 		},
 		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			in, err := decodeArgs[model.ClusterTestConnectionInput](raw)

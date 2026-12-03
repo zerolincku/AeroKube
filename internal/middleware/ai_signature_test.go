@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -32,7 +33,7 @@ func TestAISignatureMiddleware(t *testing.T) {
 
 	t.Run("human request without AI headers passes", func(t *testing.T) {
 		r := newRouter(model.ExecutionSourceHuman)
-		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/probe", nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -42,7 +43,7 @@ func TestAISignatureMiddleware(t *testing.T) {
 
 	t.Run("mcp route without AI headers marks source as mcp", func(t *testing.T) {
 		r := newRouter(model.ExecutionSourceMCP)
-		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/probe", nil)
 		w := httptest.NewRecorder()
 		r.ServeHTTP(w, req)
 		if w.Code != http.StatusOK {
@@ -59,7 +60,7 @@ func TestAISignatureMiddleware(t *testing.T) {
 		token := "user-session-token-abc"
 		sig := ComputeAISignature(secret, ts, token, "sess-1", "run-1", "appr-1", "approval", "scale_workload")
 
-		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/probe", nil)
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set(HeaderAISession, "sess-1")
 		req.Header.Set(HeaderAIRun, "run-1")
@@ -81,7 +82,7 @@ func TestAISignatureMiddleware(t *testing.T) {
 
 	t.Run("forged AI signature is rejected with 403", func(t *testing.T) {
 		r := newRouter(model.ExecutionSourceHuman)
-		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/probe", nil)
 		req.Header.Set("Authorization", "Bearer tok")
 		req.Header.Set(HeaderAISession, "sess-1")
 		req.Header.Set(HeaderAITimestamp, strconv.FormatInt(time.Now().Unix(), 10))
@@ -94,12 +95,31 @@ func TestAISignatureMiddleware(t *testing.T) {
 		}
 	})
 
+	t.Run("unsigned AI mode or tool header alone is rejected with 403", func(t *testing.T) {
+		for _, hdr := range []struct {
+			key string
+			val string
+		}{
+			{HeaderAIMode, "full"},
+			{HeaderAITool, "delete_pod"},
+		} {
+			r := newRouter(model.ExecutionSourceMCP)
+			req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/probe", nil)
+			req.Header.Set(hdr.key, hdr.val)
+			w := httptest.NewRecorder()
+			r.ServeHTTP(w, req)
+			if w.Code != http.StatusForbidden {
+				t.Fatalf("header %s=%s: expected 403, got %d", hdr.key, hdr.val, w.Code)
+			}
+		}
+	})
+
 	t.Run("expired AI signature is rejected with 403", func(t *testing.T) {
 		r := newRouter(model.ExecutionSourceMCP)
 		ts := strconv.FormatInt(time.Now().Add(-5*time.Minute).Unix(), 10)
 		sig := ComputeAISignature(secret, ts, "tok", "sess-1", "", "", "read_only", "list_pods")
 
-		req := httptest.NewRequest(http.MethodGet, "/probe", nil)
+		req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/probe", nil)
 		req.Header.Set("Authorization", "Bearer tok")
 		req.Header.Set(HeaderAISession, "sess-1")
 		req.Header.Set(HeaderAIMode, "read_only")

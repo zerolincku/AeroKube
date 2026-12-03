@@ -137,11 +137,11 @@ func TestClusterAndNamespaceServiceFlow(t *testing.T) {
 	)
 
 	mgr := kubeclient.NewManager(5*time.Second, func(raw []byte, proxy string, insecure bool, timeout time.Duration) (kubernetes.Interface, string, error) {
-		if _, serverURL, err := kubeclient.ParseAndValidateKubeconfig(raw, proxy, insecure, timeout); err != nil {
+		_, serverURL, err := kubeclient.ParseAndValidateKubeconfig(raw, proxy, insecure, timeout)
+		if err != nil {
 			return nil, "", err
-		} else {
-			return fakeK8s, serverURL, nil
 		}
+		return fakeK8s, serverURL, nil
 	})
 
 	store := newMemoryClusterStore()

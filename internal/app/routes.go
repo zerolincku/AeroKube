@@ -62,11 +62,12 @@ func (a *App) registerRoutes(r *gin.Engine) {
 		if a.cfg != nil {
 			aiSharedSecret = a.cfg.AI.SharedSecret
 		}
-		api.Use(middleware.AISignature(aiSharedSecret, model.ExecutionSourceHuman))
-		api.POST("/auth/ws-ticket", auth, middleware.IssueWSTicketHandler(wsTickets))
-		deps.rbacHandler.Register(api, auth)
-		deps.clusterHandler.Register(api, auth, perm)
-		deps.taskHandler.Register(api, auth, perm)
+		standardAPI := api.Group("")
+		standardAPI.Use(middleware.AISignature(aiSharedSecret, model.ExecutionSourceHuman))
+		standardAPI.POST("/auth/ws-ticket", auth, middleware.IssueWSTicketHandler(wsTickets))
+		deps.rbacHandler.Register(standardAPI, auth)
+		deps.clusterHandler.Register(standardAPI, auth, perm)
+		deps.taskHandler.Register(standardAPI, auth, perm)
 		deps.mcpServer.Register(api, auth, middleware.AISignature(aiSharedSecret, model.ExecutionSourceMCP))
 	}
 }

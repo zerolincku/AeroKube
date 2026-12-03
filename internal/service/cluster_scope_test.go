@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"testing"
+	"time"
 
 	"aero-kube/internal/model"
 	"aero-kube/pkg/kubeclient"
@@ -163,10 +164,69 @@ func TestRequiredApplyPermission(t *testing.T) {
 		{schema.GroupVersionKind{Group: "admissionregistration.k8s.io", Version: "v1", Kind: "MutatingWebhookConfiguration"}, true, "clusters.write"},
 		{schema.GroupVersionKind{Group: "storage.k8s.io", Version: "v1", Kind: "StorageClass"}, true, "resources.write"},
 		{schema.GroupVersionKind{Group: "example.io", Version: "v1", Kind: "ClusterPolicy"}, true, "clusters.write"},
+		{schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "Role"}, false, "clusters.write"},
+		{schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "RoleBinding"}, false, "clusters.write"},
+		{schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRole"}, true, "clusters.write"},
+		{schema.GroupVersionKind{Group: "rbac.authorization.k8s.io", Version: "v1", Kind: "ClusterRoleBinding"}, true, "clusters.write"},
+		{schema.GroupVersionKind{Group: "", Version: "v1", Kind: "ServiceAccount"}, false, "clusters.write"},
 	}
 	for _, tc := range cases {
 		if got := requiredApplyPermission(tc.gvk, tc.clusterScoped); got != tc.want {
 			t.Fatalf("requiredApplyPermission(%v, clusterScoped=%v) = %q, want %q", tc.gvk, tc.clusterScoped, got, tc.want)
 		}
+	}
+}
+
+func TestFilterTopologyByScope(t *testing.T) {
+	scope := BuildUserDataScope(false, []model.RoleClusterScope{
+		{ClusterID: "c1", Namespace: "dev", AccessLevel: "read"},
+	})
+	topo := model.WorkloadTopology{
+		RootID: "Deployment/dev/web",
+		Nodes: []model.TopologyNode{
+			{ID: "Deployment/dev/web", Namespace: "dev"},
+			{ID: "Pod/dev/web-1", Namespace: "dev"},
+			{ID: "Service/prod/secret-svc", Namespace: "prod"},
+			{ID: "Node/worker-1", Namespace: ""},
+		},
+		Edges: []model.TopologyEdge{
+			{Source: "Deployment/dev/web", Target: "Pod/dev/web-1"},
+			{Source: "Pod/dev/web-1", Target: "Service/prod/secret-svc"},
+			{Source: "Pod/dev/web-1", Target: "Node/worker-1"},
+		},
+	}
+	filtered := filterTopologyByScope(topo, "c1", scope)
+	if len(filtered.Nodes) != 3 {
+		t.Fatalf("expected 3 allowed nodes, got %+v", filtered.Nodes)
+	}
+	if len(filtered.Edges) != 2 {
+		t.Fatalf("expected 2 allowed edges, got %+v", filtered.Edges)
+	}
+	for _, n := range filtered.Nodes {
+		if n.Namespace == "prod" {
+			t.Fatalf("unauthorized namespace node leaked: %+v", n)
+		}
+	}
+}
+
+func TestGetCachedCRDsEnforcesClusterScopeBeforeCacheHit(t *testing.T) {
+	store := &stubScopeStore{
+		unrestricted: false,
+		userRules: []model.RoleClusterScope{
+			{ClusterID: "c1", Namespace: "dev", AccessLevel: "read"},
+		},
+	}
+	svc := &ClusterService{
+		store: store,
+		crdCache: map[string]crdListCacheEntry{
+			"c2": {
+				items:     []kubeclient.CRDSummary{{Name: "secrets.example.io"}},
+				expiresAt: time.Now().Add(time.Minute),
+			},
+		},
+	}
+	ctx := model.WithUser(context.Background(), model.UserContext{UserID: "u-restricted"})
+	if _, err := svc.getCachedCRDs(ctx, "c2"); err == nil {
+		t.Fatalf("expected getCachedCRDs to reject unauthorized cluster even when cache is warm")
 	}
 }

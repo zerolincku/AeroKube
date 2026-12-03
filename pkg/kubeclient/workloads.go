@@ -17,13 +17,16 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/yaml"
 )
 
 // WorkloadKind 表示受支持的 Kubernetes 控制器类型（统一复数路由标识）。
 type WorkloadKind string
 
+// 受支持的工作负载类型常量定义。
 const (
+	// WorkloadKindDeployments 表示 Deployment 工作负载类型。
 	WorkloadKindDeployments  WorkloadKind = "deployments"
 	WorkloadKindStatefulSets WorkloadKind = "statefulsets"
 	WorkloadKindDaemonSets   WorkloadKind = "daemonsets"
@@ -104,18 +107,18 @@ type WorkloadCondition struct {
 
 // WorkloadSummary 表示工作负载列表页使用的统一摘要结构。
 type WorkloadSummary struct {
-	Kind              WorkloadKind      `json:"kind"`
-	Name              string            `json:"name"`
-	Namespace         string            `json:"namespace"`
-	Status            string            `json:"status"`
-	DesiredReplicas   int32             `json:"desired_replicas"`
-	ReadyReplicas     int32             `json:"ready_replicas"`
-	UpdatedReplicas   int32             `json:"updated_replicas"`
-	AvailableReplicas int32             `json:"available_replicas"`
-	Images            []string          `json:"images"`
-	Labels            map[string]string `json:"labels"`
-	Selector          string            `json:"selector"`
-	Strategy          string            `json:"strategy"`
+	Kind               WorkloadKind      `json:"kind"`
+	Name               string            `json:"name"`
+	Namespace          string            `json:"namespace"`
+	Status             string            `json:"status"`
+	DesiredReplicas    int32             `json:"desired_replicas"`
+	ReadyReplicas      int32             `json:"ready_replicas"`
+	UpdatedReplicas    int32             `json:"updated_replicas"`
+	AvailableReplicas  int32             `json:"available_replicas"`
+	Images             []string          `json:"images"`
+	Labels             map[string]string `json:"labels"`
+	Selector           string            `json:"selector"`
+	Strategy           string            `json:"strategy"`
 	ServiceName        string            `json:"service_name,omitempty"`
 	Paused             bool              `json:"paused,omitempty"`
 	RestartedAt        string            `json:"restarted_at,omitempty"`
@@ -223,6 +226,10 @@ func GetWorkload(ctx context.Context, client kubernetes.Interface, kind Workload
 		if err != nil {
 			return WorkloadDetail{}, err
 		}
+		yamlStr, err := marshalAppsYAML(obj.DeepCopy(), "Deployment")
+		if err != nil {
+			return WorkloadDetail{}, err
+		}
 		conds := make([]WorkloadCondition, 0, len(obj.Status.Conditions))
 		for _, c := range obj.Status.Conditions {
 			conds = append(conds, WorkloadCondition{Type: string(c.Type), Status: string(c.Status), Reason: c.Reason, Message: c.Message})
@@ -232,10 +239,14 @@ func GetWorkload(ctx context.Context, client kubernetes.Interface, kind Workload
 			Annotations:     copyStringMap(obj.Annotations),
 			Containers:      extractWorkloadContainers(obj.Spec.Template.Spec),
 			Conditions:      conds,
-			YAML:            marshalAppsYAML(obj.DeepCopy(), "Deployment"),
+			YAML:            yamlStr,
 		}, nil
 	case WorkloadKindStatefulSets:
 		obj, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return WorkloadDetail{}, err
+		}
+		yamlStr, err := marshalAppsYAML(obj.DeepCopy(), "StatefulSet")
 		if err != nil {
 			return WorkloadDetail{}, err
 		}
@@ -248,10 +259,14 @@ func GetWorkload(ctx context.Context, client kubernetes.Interface, kind Workload
 			Annotations:     copyStringMap(obj.Annotations),
 			Containers:      extractWorkloadContainers(obj.Spec.Template.Spec),
 			Conditions:      conds,
-			YAML:            marshalAppsYAML(obj.DeepCopy(), "StatefulSet"),
+			YAML:            yamlStr,
 		}, nil
 	case WorkloadKindDaemonSets:
 		obj, err := client.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return WorkloadDetail{}, err
+		}
+		yamlStr, err := marshalAppsYAML(obj.DeepCopy(), "DaemonSet")
 		if err != nil {
 			return WorkloadDetail{}, err
 		}
@@ -264,10 +279,14 @@ func GetWorkload(ctx context.Context, client kubernetes.Interface, kind Workload
 			Annotations:     copyStringMap(obj.Annotations),
 			Containers:      extractWorkloadContainers(obj.Spec.Template.Spec),
 			Conditions:      conds,
-			YAML:            marshalAppsYAML(obj.DeepCopy(), "DaemonSet"),
+			YAML:            yamlStr,
 		}, nil
 	case WorkloadKindJobs:
 		obj, err := client.BatchV1().Jobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return WorkloadDetail{}, err
+		}
+		yamlStr, err := marshalAppsYAML(obj.DeepCopy(), "Job")
 		if err != nil {
 			return WorkloadDetail{}, err
 		}
@@ -280,10 +299,14 @@ func GetWorkload(ctx context.Context, client kubernetes.Interface, kind Workload
 			Annotations:     copyStringMap(obj.Annotations),
 			Containers:      extractWorkloadContainers(obj.Spec.Template.Spec),
 			Conditions:      conds,
-			YAML:            marshalAppsYAML(obj.DeepCopy(), "Job"),
+			YAML:            yamlStr,
 		}, nil
 	case WorkloadKindCronJobs:
 		obj, err := client.BatchV1().CronJobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return WorkloadDetail{}, err
+		}
+		yamlStr, err := marshalAppsYAML(obj.DeepCopy(), "CronJob")
 		if err != nil {
 			return WorkloadDetail{}, err
 		}
@@ -292,7 +315,7 @@ func GetWorkload(ctx context.Context, client kubernetes.Interface, kind Workload
 			Annotations:     copyStringMap(obj.Annotations),
 			Containers:      extractWorkloadContainers(obj.Spec.JobTemplate.Spec.Template.Spec),
 			Conditions:      []WorkloadCondition{},
-			YAML:            marshalAppsYAML(obj.DeepCopy(), "CronJob"),
+			YAML:            yamlStr,
 		}, nil
 	default:
 		return WorkloadDetail{}, fmt.Errorf("%w: %q", ErrInvalidWorkloadKind, kind)
@@ -311,12 +334,15 @@ func ScaleWorkload(ctx context.Context, client kubernetes.Interface, kind Worklo
 
 	switch kind {
 	case WorkloadKindDeployments:
-		scale, err := client.AppsV1().Deployments(namespace).GetScale(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return WorkloadSummary{}, err
-		}
-		scale.Spec.Replicas = replicas
-		if _, err := client.AppsV1().Deployments(namespace).UpdateScale(ctx, name, scale, metav1.UpdateOptions{}); err != nil {
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			scale, err := client.AppsV1().Deployments(namespace).GetScale(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			scale.Spec.Replicas = replicas
+			_, err = client.AppsV1().Deployments(namespace).UpdateScale(ctx, name, scale, metav1.UpdateOptions{})
+			return err
+		}); err != nil {
 			return WorkloadSummary{}, err
 		}
 		updated, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
@@ -325,12 +351,15 @@ func ScaleWorkload(ctx context.Context, client kubernetes.Interface, kind Worklo
 		}
 		return deploymentSummary(updated), nil
 	case WorkloadKindStatefulSets:
-		scale, err := client.AppsV1().StatefulSets(namespace).GetScale(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return WorkloadSummary{}, err
-		}
-		scale.Spec.Replicas = replicas
-		if _, err := client.AppsV1().StatefulSets(namespace).UpdateScale(ctx, name, scale, metav1.UpdateOptions{}); err != nil {
+		if err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			scale, err := client.AppsV1().StatefulSets(namespace).GetScale(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				return err
+			}
+			scale.Spec.Replicas = replicas
+			_, err = client.AppsV1().StatefulSets(namespace).UpdateScale(ctx, name, scale, metav1.UpdateOptions{})
+			return err
+		}); err != nil {
 			return WorkloadSummary{}, err
 		}
 		updated, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
@@ -410,13 +439,16 @@ func TriggerCronJob(ctx context.Context, client kubernetes.Interface, namespace,
 		return WorkloadSummary{}, err
 	}
 
-	suffix := fmt.Sprintf("-manual-%d", time.Now().UTC().UnixMilli()%10000000)
-	baseMax := 63 - len(suffix)
+	const (
+		manualSuffix          = "-manual-"
+		k8sGeneratedSuffixLen = 5
+	)
+	baseMax := 63 - len(manualSuffix) - k8sGeneratedSuffixLen
 	base := name
 	if len(base) > baseMax {
 		base = strings.TrimRight(base[:baseMax], "-")
 	}
-	jobName := base + suffix
+	generateName := base + manualSuffix
 
 	anns := copyStringMap(cj.Spec.JobTemplate.Annotations)
 	anns["cronjob.kubernetes.io/instantiate"] = "manual"
@@ -425,10 +457,10 @@ func TriggerCronJob(ctx context.Context, client kubernetes.Interface, namespace,
 	controller := true
 	job := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:        jobName,
-			Namespace:   namespace,
-			Labels:      copyStringMap(cj.Spec.JobTemplate.Labels),
-			Annotations: anns,
+			GenerateName: generateName,
+			Namespace:    namespace,
+			Labels:       copyStringMap(cj.Spec.JobTemplate.Labels),
+			Annotations:  anns,
 			OwnerReferences: []metav1.OwnerReference{
 				{
 					APIVersion:         "batch/v1",
@@ -824,7 +856,7 @@ func copyStringMap(in map[string]string) map[string]string {
 
 func marshalAppsYAML(obj interface {
 	SetManagedFields([]metav1.ManagedFieldsEntry)
-}, kind string) string {
+}, kind string) (string, error) {
 	obj.SetManagedFields(nil)
 	switch typed := obj.(type) {
 	case *appsv1.Deployment:
@@ -838,6 +870,9 @@ func marshalAppsYAML(obj interface {
 	case *batchv1.CronJob:
 		typed.TypeMeta = metav1.TypeMeta{APIVersion: "batch/v1", Kind: kind}
 	}
-	raw, _ := yaml.Marshal(obj)
-	return string(raw)
+	raw, err := yaml.Marshal(obj)
+	if err != nil {
+		return "", fmt.Errorf("marshal %s yaml: %w", kind, err)
+	}
+	return string(raw), nil
 }
