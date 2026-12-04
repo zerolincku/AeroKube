@@ -35,6 +35,7 @@ type Authorizer interface {
 type ClusterService interface {
 	List(ctx context.Context, query model.ClusterQuery) (model.ClusterListResult, error)
 	Get(ctx context.Context, id string) (model.Cluster, error)
+	Sync(ctx context.Context, id string) (model.Cluster, error)
 	TestConnection(ctx context.Context, input model.ClusterTestConnectionInput) (model.ClusterTestConnectionResult, error)
 	Create(ctx context.Context, input model.ClusterCreateInput) (model.Cluster, error)
 	Patch(ctx context.Context, id string, input model.ClusterPatchInput) (model.Cluster, error)
@@ -94,9 +95,21 @@ type ClusterService interface {
 	ListStorageClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.StorageClassItem], error)
 	GetStorageClass(ctx context.Context, clusterID, name string) (model.StorageClassDetail, error)
 	DeleteStorageClass(ctx context.Context, clusterID, name string) error
+	GetGatewayAPIStatus(ctx context.Context, clusterID string) (model.GatewayAPICapabilities, error)
+	ListGatewayClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.GatewayClassItem], error)
+	GetGatewayClass(ctx context.Context, clusterID, name string) (model.GatewayClassDetail, error)
+	DeleteGatewayClass(ctx context.Context, clusterID, name string) error
+	ListGateways(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.GatewayItem], error)
+	GetGateway(ctx context.Context, clusterID, namespace, name string) (model.GatewayDetail, error)
+	DeleteGateway(ctx context.Context, clusterID, namespace, name string) error
+	ListHTTPRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HTTPRouteItem], error)
+	GetHTTPRoute(ctx context.Context, clusterID, namespace, name string) (model.HTTPRouteDetail, error)
+	DeleteHTTPRoute(ctx context.Context, clusterID, namespace, name string) error
 
 	ListCRDs(ctx context.Context, clusterID string, query model.CRDQuery) (model.RBACPage[model.CRDItem], error)
 	ListCustomObjects(ctx context.Context, clusterID, crdName string, query model.CustomObjectQuery) (model.RBACPage[model.CustomObjectItem], error)
+	GetCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.CustomObjectDetail, error)
+	GetCustomObjectTopology(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.WorkloadTopology, error)
 	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
 
 	ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error)

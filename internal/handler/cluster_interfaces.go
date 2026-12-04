@@ -105,6 +105,22 @@ type K8sResourceService interface {
 	GetCustomObjectTopology(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.WorkloadTopology, error)
 	ApplyCustomObjectYAML(ctx context.Context, clusterID, crdName, version, namespace, objectName string, input model.ResourceYAMLInput) (model.CustomObjectDetail, error)
 	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
+
+	GetGatewayAPIStatus(ctx context.Context, clusterID string) (model.GatewayAPICapabilities, error)
+	ListGatewayClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.GatewayClassItem], error)
+	GetGatewayClass(ctx context.Context, clusterID, name string) (model.GatewayClassDetail, error)
+	ApplyGatewayClassYAML(ctx context.Context, clusterID, name string, input model.ResourceYAMLInput) (model.GatewayClassDetail, error)
+	DeleteGatewayClass(ctx context.Context, clusterID, name string) error
+
+	ListGateways(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.GatewayItem], error)
+	GetGateway(ctx context.Context, clusterID, namespace, name string) (model.GatewayDetail, error)
+	ApplyGatewayYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.GatewayDetail, error)
+	DeleteGateway(ctx context.Context, clusterID, namespace, name string) error
+
+	ListHTTPRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HTTPRouteItem], error)
+	GetHTTPRoute(ctx context.Context, clusterID, namespace, name string) (model.HTTPRouteDetail, error)
+	ApplyHTTPRouteYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.HTTPRouteDetail, error)
+	DeleteHTTPRoute(ctx context.Context, clusterID, namespace, name string) error
 }
 
 // RemoteTerminalFileService 定义 WebSSH、Pod Exec/流式日志及宿主机/容器文件传输接口。

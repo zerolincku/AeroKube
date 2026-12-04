@@ -121,3 +121,19 @@ Authorization: Bearer {{token}}
 ### 25. Delete CustomObject
 DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/crds/{{crdName}}/objects/{{objectName}}?namespace=default
 Authorization: Bearer {{token}}
+
+### 26. Detect Gateway API capabilities (Envoy Gateway / gateway.networking.k8s.io)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/gateway-api/status
+Authorization: Bearer {{token}}
+
+### 27. List GatewayClasses
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/gatewayclasses?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 28. List Gateways (all namespaces)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/gateways?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 29. List HTTPRoutes (all namespaces)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/httproutes?page=1&page_size=20
+Authorization: Bearer {{token}}

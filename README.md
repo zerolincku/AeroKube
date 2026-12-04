@@ -84,6 +84,7 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
   - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../:podName/files` · `POST .../files/upload` · `GET .../files/download` · `GET .../events`
 - **Network, Config, Storage & CRDs** (`resources.read` / `resources.write` / `resources.secrets.read` / `resources.secrets.write`)
   - `services` / `ingresses` / `pvcs` / `storageclasses`: list, detail, apply YAML, delete
+  - **Gateway API** (`gateway.networking.k8s.io` `v1` / `v1beta1`, e.g., Envoy Gateway): `GET .../gateway-api/status`, `gatewayclasses`, `gateways`, `httproutes` list, detail, apply YAML, delete
   - `configmaps` / `secrets`: list, detail, `PUT .../data`, apply YAML, delete; Secrets support masked read & audited `POST .../reveal`
   - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / GET .../topology / PUT .../yaml / DELETE .../:objectName`
 - **Privileged Terminal & File Transfer Guards** (`nodes.ssh` / `pods.exec`)

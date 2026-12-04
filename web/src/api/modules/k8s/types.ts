@@ -375,6 +375,99 @@ export interface WorkloadTopology {
   edges: TopologyEdge[];
 }
 
+export interface GatewayAPICapabilities {
+  installed: boolean;
+  gateway_class_version: string;
+  gateway_version: string;
+  http_route_version: string;
+}
+
+export interface GatewayClassItem {
+  name: string;
+  api_version: string;
+  controller_name: string;
+  description: string;
+  accepted: boolean;
+  status_reason: string;
+  status_message: string;
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface GatewayClassDetail extends GatewayClassItem {
+  annotations: Record<string, string>;
+  yaml: string;
+}
+
+export interface GatewayListenerInfo {
+  name: string;
+  protocol: string;
+  port: number;
+  hostname: string;
+  tls_mode: string;
+  attached_routes: number;
+}
+
+export interface GatewayItem {
+  name: string;
+  namespace: string;
+  api_version: string;
+  gateway_class_name: string;
+  listeners: GatewayListenerInfo[];
+  addresses: string[];
+  programmed: boolean;
+  accepted: boolean;
+  attached_routes: number;
+  status_reason: string;
+  status_message: string;
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface GatewayDetail extends GatewayItem {
+  annotations: Record<string, string>;
+  yaml: string;
+}
+
+export interface GatewayParentRefInfo {
+  name: string;
+  namespace: string;
+  section_name: string;
+  accepted: boolean;
+  resolved_refs: boolean;
+}
+
+export interface HTTPRouteBackendInfo {
+  kind: string;
+  name: string;
+  namespace: string;
+  port: number;
+  weight: number;
+}
+
+export interface HTTPRouteRuleInfo {
+  matches: string[];
+  backends: HTTPRouteBackendInfo[];
+}
+
+export interface HTTPRouteItem {
+  name: string;
+  namespace: string;
+  api_version: string;
+  hostnames: string[];
+  parent_refs: GatewayParentRefInfo[];
+  rules: HTTPRouteRuleInfo[];
+  accepted: boolean;
+  resolved_refs: boolean;
+  labels: Record<string, string>;
+  created_at: string;
+}
+
+export interface HTTPRouteDetail extends HTTPRouteItem {
+  annotations: Record<string, string>;
+  yaml: string;
+}
+
 export function nsBase(clusterId: string, namespace: string) {
   return `/clusters/${clusterId}/namespaces/${encodeURIComponent(namespace)}`;
 }

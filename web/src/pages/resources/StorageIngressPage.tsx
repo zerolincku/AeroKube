@@ -16,6 +16,7 @@ import {
 import { toast } from 'sonner';
 import {
   k8sResourcesApi,
+  type GatewayAPICapabilities,
   type IngressDetail,
   type IngressItem,
   type PVCDetail,
@@ -23,6 +24,7 @@ import {
   type StorageClassDetail,
   type StorageClassItem,
 } from '@/api/modules/k8sResources';
+import { GatewayApiPanel, type GatewayApiTab } from './GatewayApiPanel';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
@@ -220,11 +222,41 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
   const [wizardOpen, setWizardOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<InspectTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [routingTab, setRoutingTab] = useState<'ingresses' | GatewayApiTab>('ingresses');
+  const [gatewayCaps, setGatewayCaps] = useState<GatewayAPICapabilities | null>(null);
+  const [gatewayCapsLoading, setGatewayCapsLoading] = useState(false);
+  const [gatewayRefreshNonce, setGatewayRefreshNonce] = useState(0);
+  const [gatewayLoading, setGatewayLoading] = useState(false);
 
-  const isClusterScoped = resourceType === 'storageclasses';
+  const isGatewayTab = resourceType === 'ingresses' && routingTab !== 'ingresses';
+  const isClusterScoped =
+    resourceType === 'storageclasses' || (resourceType === 'ingresses' && routingTab === 'gatewayclasses');
+
+  useEffect(() => {
+    if (resourceType !== 'ingresses' || !selectedClusterId) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      setGatewayCapsLoading(true);
+      k8sResourcesApi
+        .getGatewayAPIStatus(selectedClusterId)
+        .then((res) => {
+          if (active) setGatewayCaps(res);
+        })
+        .catch(() => {
+          if (active) setGatewayCaps({ installed: false, gateway_class_version: '', gateway_version: '', http_route_version: '' });
+        })
+        .finally(() => {
+          if (active) setGatewayCapsLoading(false);
+        });
+    });
+    return () => {
+      active = false;
+    };
+  }, [resourceType, selectedClusterId, gatewayRefreshNonce]);
 
   const fetcher = useCallback(async () => {
-    if (!selectedClusterId || (!isClusterScoped && !selectedNamespace)) {
+    if (isGatewayTab || !selectedClusterId || (!isClusterScoped && !selectedNamespace)) {
       return {
         ingresses: [] as IngressItem[],
         pvcs: [] as PVCItem[],
@@ -246,11 +278,22 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
     }
     const res = await k8sResourcesApi.listStorageClasses(selectedClusterId, q);
     return { ingresses: [] as IngressItem[], pvcs: [] as PVCItem[], storageClasses: res.items, total: res.total };
-  }, [selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, pageSize, search, statusFilter]);
+  }, [isGatewayTab, selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, pageSize, search, statusFilter]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${page}:${pageSize}:${search}:${statusFilter}`,
+    requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${isGatewayTab ? 'gw' : 'std'}:${page}:${pageSize}:${search}:${statusFilter}`,
   });
+
+  const handleRefresh = useCallback(() => {
+    if (isGatewayTab) {
+      setGatewayRefreshNonce((n) => n + 1);
+    } else {
+      void refetch();
+      if (resourceType === 'ingresses') {
+        setGatewayRefreshNonce((n) => n + 1);
+      }
+    }
+  }, [isGatewayTab, refetch, resourceType]);
 
   const ingresses = data?.ingresses ?? [];
   const pvcs = data?.pvcs ?? [];
@@ -287,8 +330,8 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                     </SelectContent>
                   </Select>
                 </div>
-                <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={loading}>
-                  <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+                <Button variant="outline" size="sm" onClick={handleRefresh} disabled={isGatewayTab ? gatewayLoading : loading}>
+                  <RefreshCw className={`mr-1.5 h-4 w-4 ${(isGatewayTab ? gatewayLoading : loading) ? 'animate-spin' : ''}`} />
                   {t('common.refresh')}
                 </Button>
               </>
@@ -307,8 +350,8 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                   setNamespace(ns);
                   setPage(1);
                 }}
-                onRefresh={() => void refetch()}
-                refreshing={loading}
+                onRefresh={handleRefresh}
+                refreshing={isGatewayTab ? gatewayLoading : loading}
               />
             )}
             {canWrite && selectedClusterId && (
@@ -333,10 +376,62 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         )}
       </PageHeader>
 
-      <ErrorNotice error={error} retry={() => void refetch()} />
+      {resourceType === 'ingresses' && clusters.length > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="inline-flex items-center rounded-lg border bg-muted/40 p-1">
+            {(
+              [
+                { id: 'ingresses', label: 'Ingress' },
+                { id: 'httproutes', label: 'HTTPRoute' },
+                { id: 'gateways', label: 'Gateway' },
+                { id: 'gatewayclasses', label: 'GatewayClass' },
+              ] as const
+            ).map((tabItem) => {
+              const active = routingTab === tabItem.id;
+              return (
+                <button
+                  key={tabItem.id}
+                  type="button"
+                  onClick={() => setRoutingTab(tabItem.id)}
+                  className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
+                    active
+                      ? 'bg-background text-foreground shadow-xs'
+                      : 'text-muted-foreground hover:text-foreground'
+                  }`}
+                >
+                  <span>{tabItem.label}</span>
+                  {tabItem.id === 'httproutes' && gatewayCaps?.http_route_version && (
+                    <span className="rounded bg-primary/10 px-1 py-0.2 font-mono text-[10px] text-primary">
+                      {gatewayCaps.http_route_version}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </div>
+          {gatewayCaps?.installed && (
+            <span className="text-xs text-muted-foreground">
+              {t('k8sResources.gatewayApi.detectedBadge')}
+            </span>
+          )}
+        </div>
+      )}
+
+      {!isGatewayTab && <ErrorNotice error={error} retry={() => void refetch()} />}
 
       {clustersLoaded && clusters.length === 0 ? (
         <NoActiveClusterCard />
+      ) : isGatewayTab ? (
+        <GatewayApiPanel
+          tab={routingTab as GatewayApiTab}
+          clusterId={selectedClusterId}
+          namespace={selectedNamespace}
+          canWrite={canWrite}
+          capabilities={gatewayCaps}
+          capabilitiesLoading={gatewayCapsLoading}
+          refreshNonce={gatewayRefreshNonce}
+          onLoadingChange={setGatewayLoading}
+        />
       ) : (
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
@@ -720,7 +815,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         clusterId={selectedClusterId}
         defaultNamespace={selectedNamespace}
         onOpenChange={setApplyOpen}
-        onApplied={() => void refetch()}
+        onApplied={handleRefresh}
       />
 
       <ResourceCreateWizardDialog

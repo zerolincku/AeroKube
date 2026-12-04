@@ -1042,8 +1042,8 @@ export const zhCN = {
                 },
                 ingresses: {
                     nav: '路由',
-                    title: '路由 (Ingress)',
-                    subtitle: '查看集群与命名空间下的七层路由规则、Host/Path 转发、TLS 证书与后端 Service 映射。',
+                    title: '路由 (Ingress / Gateway API)',
+                    subtitle: '统一管理 Ingress 与 Gateway API（HTTPRoute / Gateway / GatewayClass，原生适配 Envoy Gateway）的七层流量路由与网关配置。',
                     searchPlaceholder: '搜索 Ingress 名称、域名或后端 Service...',
                 },
                 pvcs: {
@@ -1063,6 +1063,32 @@ export const zhCN = {
                 services: 'Service',
                 configmaps: 'ConfigMap',
                 secrets: 'Secret',
+            },
+            gatewayApi: {
+                detectedBadge: '已探测到 Gateway API (gateway.networking.k8s.io)',
+                clusterScoped: '集群级资源',
+                notInstalledTitle: '当前集群未安装 Gateway API CRD',
+                notInstalledDesc: '未检测到 gateway.networking.k8s.io 相关 CRD，安装 Envoy Gateway / Gateway API 标准 CRD 后即可直接管理。',
+                searchPlaceholder: {
+                    httproutes: '搜索 HTTPRoute 名称、域名、父网关或后端服务...',
+                    gateways: '搜索 Gateway 名称、GatewayClass 或外部地址...',
+                    gatewayclasses: '搜索 GatewayClass 名称或 Controller...',
+                },
+                columns: {
+                    name: '名称',
+                    parentGateways: '父网关 (ParentRefs)',
+                    gatewayClass: 'GatewayClass',
+                    listeners: '监听器 (Listeners)',
+                    addresses: '外部地址',
+                    routes: '挂载路由',
+                    controller: 'Controller',
+                    description: '说明',
+                },
+                status: {
+                    accepted: '已接受',
+                    programmed: '已生效',
+                    pending: '待就绪',
+                },
             },
             serviceColumns: {
                 name: '服务名称',

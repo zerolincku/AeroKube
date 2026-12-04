@@ -273,6 +273,7 @@ func (h *ClusterHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, pe
 	})
 
 	h.registerNamespaceResourceRoutes(clusters, perm)
+	h.registerGatewayAPIRoutes(clusters, perm)
 	h.registerFileTransferRoutes(clusters, perm)
 
 	// 角色级集群与命名空间数据权限管理

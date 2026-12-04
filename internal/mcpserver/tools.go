@@ -521,17 +521,38 @@ func (s *Server) registerDefaultTools() {
 	s.registerTool(toolDefinition{
 		permission: "resources.read",
 		descriptor: ToolDescriptor{
-			Name:        "list_resources",
-			Description: "列出网络/配置/存储资源（kind 支持: services/ingresses/configmaps/secrets/pvcs/storageclasses）",
+			Name:        "get_gateway_api_status",
+			Description: "探测集群是否安装了 Kubernetes Gateway API（gateway.networking.k8s.io，如 Envoy Gateway）及各资源版本（GatewayClass/Gateway/HTTPRoute）",
 			InputSchema: objSchema(map[string]any{
 				"cluster_id": strProp("集群 UUID"),
-				"namespace":  strProp("命名空间（storageclasses 可省略）"),
-				"kind":       strProp("services/ingresses/configmaps/secrets/pvcs/storageclasses"),
+			}, "cluster_id"),
+			Annotations: readAnn("探测集群 Gateway API 能力"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID string `json:"cluster_id"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.clusters.GetGatewayAPIStatus(ctx, in.ClusterID)
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "resources.read",
+		descriptor: ToolDescriptor{
+			Name:        "list_resources",
+			Description: "列出网络/网关/配置/存储资源（kind 支持: services/ingresses/httproutes/gateways/gatewayclasses/configmaps/secrets/pvcs/storageclasses）",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id": strProp("集群 UUID"),
+				"namespace":  strProp("命名空间（storageclasses/gatewayclasses 可省略，_all 表示全部）"),
+				"kind":       strProp("services/ingresses/httproutes/gateways/gatewayclasses/configmaps/secrets/pvcs/storageclasses"),
 				"search":     strProp("名称关键字"),
 				"page":       intProp("页码"),
 				"page_size":  intProp("每页数量"),
 			}, "cluster_id", "kind"),
-			Annotations: readAnn("列出网络配置与存储资源"),
+			Annotations: readAnn("列出网络网关配置与存储资源"),
 		},
 		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
 			in, err := decodeArgs[struct {
@@ -551,6 +572,12 @@ func (s *Server) registerDefaultTools() {
 				return s.clusters.ListServices(ctx, in.ClusterID, in.Namespace, q)
 			case "ingresses", "ingress":
 				return s.clusters.ListIngresses(ctx, in.ClusterID, in.Namespace, q)
+			case "httproutes", "httproute":
+				return s.clusters.ListHTTPRoutes(ctx, in.ClusterID, in.Namespace, q)
+			case "gateways", "gateway":
+				return s.clusters.ListGateways(ctx, in.ClusterID, in.Namespace, q)
+			case "gatewayclasses", "gatewayclass":
+				return s.clusters.ListGatewayClasses(ctx, in.ClusterID, q)
 			case "configmaps", "configmap":
 				return s.clusters.ListConfigMaps(ctx, in.ClusterID, in.Namespace, q)
 			case "secrets", "secret":
@@ -569,11 +596,11 @@ func (s *Server) registerDefaultTools() {
 		permission: "resources.read",
 		descriptor: ToolDescriptor{
 			Name:        "get_resource",
-			Description: "获取单个网络/配置/存储资源详情（Secret 自动脱敏，不返回明文）",
+			Description: "获取单个网络/网关/配置/存储资源详情（Secret 自动脱敏，不返回明文）",
 			InputSchema: objSchema(map[string]any{
 				"cluster_id": strProp("集群 UUID"),
-				"namespace":  strProp("命名空间（storageclasses 可省略）"),
-				"kind":       strProp("services/ingresses/configmaps/secrets/pvcs/storageclasses"),
+				"namespace":  strProp("命名空间（storageclasses/gatewayclasses 可省略）"),
+				"kind":       strProp("services/ingresses/httproutes/gateways/gatewayclasses/configmaps/secrets/pvcs/storageclasses"),
 				"name":       strProp("资源名称"),
 			}, "cluster_id", "kind", "name"),
 			Annotations: readAnn("获取资源详情"),
@@ -593,6 +620,12 @@ func (s *Server) registerDefaultTools() {
 				return s.clusters.GetService(ctx, in.ClusterID, in.Namespace, in.Name)
 			case "ingresses", "ingress":
 				return s.clusters.GetIngress(ctx, in.ClusterID, in.Namespace, in.Name)
+			case "httproutes", "httproute":
+				return s.clusters.GetHTTPRoute(ctx, in.ClusterID, in.Namespace, in.Name)
+			case "gateways", "gateway":
+				return s.clusters.GetGateway(ctx, in.ClusterID, in.Namespace, in.Name)
+			case "gatewayclasses", "gatewayclass":
+				return s.clusters.GetGatewayClass(ctx, in.ClusterID, in.Name)
 			case "configmaps", "configmap":
 				return s.clusters.GetConfigMap(ctx, in.ClusterID, in.Namespace, in.Name)
 			case "secrets", "secret":
@@ -671,6 +704,96 @@ func (s *Server) registerDefaultTools() {
 				Page:      in.Page,
 				PageSize:  in.PageSize,
 			})
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "resources.read",
+		descriptor: ToolDescriptor{
+			Name:        "get_custom_object",
+			Description: "获取指定 CRD 单个自定义资源实例（CustomObject）的完整详情与 YAML（例如 Envoy BackendTrafficPolicy / SecurityPolicy / ArgoCD Application）",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id":  strProp("集群 UUID"),
+				"crd_name":    strProp("CRD 完整名称（例如 backendtrafficpolicies.gateway.envoyproxy.io）"),
+				"version":     strProp("API 版本（可选，留空自动使用 CRD 首选版本）"),
+				"namespace":   strProp("命名空间（集群级 CRD 可留空）"),
+				"object_name": strProp("CR 实例名称"),
+			}, "cluster_id", "crd_name", "object_name"),
+			Annotations: readAnn("获取自定义资源详情"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID  string `json:"cluster_id"`
+				CRDName    string `json:"crd_name"`
+				Version    string `json:"version"`
+				Namespace  string `json:"namespace"`
+				ObjectName string `json:"object_name"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.clusters.GetCustomObject(ctx, in.ClusterID, in.CRDName, in.Version, in.Namespace, in.ObjectName)
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "resources.read",
+		descriptor: ToolDescriptor{
+			Name:        "get_custom_object_topology",
+			Description: "获取指定自定义资源实例（CustomObject）的关联资源关系拓扑图",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id":  strProp("集群 UUID"),
+				"crd_name":    strProp("CRD 完整名称"),
+				"version":     strProp("API 版本（可选，留空自动使用 CRD 首选版本）"),
+				"namespace":   strProp("命名空间（集群级 CRD 可留空）"),
+				"object_name": strProp("CR 实例名称"),
+			}, "cluster_id", "crd_name", "object_name"),
+			Annotations: readAnn("获取自定义资源拓扑"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID  string `json:"cluster_id"`
+				CRDName    string `json:"crd_name"`
+				Version    string `json:"version"`
+				Namespace  string `json:"namespace"`
+				ObjectName string `json:"object_name"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.clusters.GetCustomObjectTopology(ctx, in.ClusterID, in.CRDName, in.Version, in.Namespace, in.ObjectName)
+		},
+	})
+
+	s.registerTool(toolDefinition{
+		permission: "resources.write",
+		descriptor: ToolDescriptor{
+			Name:        "delete_custom_object",
+			Description: "删除指定的自定义资源实例（CustomObject，高危操作）",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id":  strProp("集群 UUID"),
+				"crd_name":    strProp("CRD 完整名称"),
+				"version":     strProp("API 版本（可选，留空自动使用 CRD 首选版本）"),
+				"namespace":   strProp("命名空间（集群级 CRD 可留空）"),
+				"object_name": strProp("CR 实例名称"),
+			}, "cluster_id", "crd_name", "object_name"),
+			Annotations: destructiveAnn("删除自定义资源实例"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID  string `json:"cluster_id"`
+				CRDName    string `json:"crd_name"`
+				Version    string `json:"version"`
+				Namespace  string `json:"namespace"`
+				ObjectName string `json:"object_name"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			if err := s.clusters.DeleteCustomObject(ctx, in.ClusterID, in.CRDName, in.Version, in.Namespace, in.ObjectName); err != nil {
+				return nil, err
+			}
+			return map[string]any{"deleted": true, "crd_name": in.CRDName, "object_name": in.ObjectName}, nil
 		},
 	})
 
@@ -1040,11 +1163,11 @@ func (s *Server) registerDefaultTools() {
 		permission: "workloads.write",
 		descriptor: ToolDescriptor{
 			Name:        "delete_resource",
-			Description: "删除指定的网络/配置/存储资源（高危操作）",
+			Description: "删除指定的网络/网关/配置/存储资源（高危操作）",
 			InputSchema: objSchema(map[string]any{
 				"cluster_id": strProp("集群 UUID"),
-				"namespace":  strProp("命名空间（storageclasses 可省略）"),
-				"kind":       strProp("services/ingresses/configmaps/secrets/pvcs/storageclasses"),
+				"namespace":  strProp("命名空间（storageclasses/gatewayclasses 可省略）"),
+				"kind":       strProp("services/ingresses/httproutes/gateways/gatewayclasses/configmaps/secrets/pvcs/storageclasses"),
 				"name":       strProp("资源名称"),
 			}, "cluster_id", "kind", "name"),
 			Annotations: destructiveAnn("删除 K8s 资源"),
@@ -1065,6 +1188,12 @@ func (s *Server) registerDefaultTools() {
 				errDel = s.clusters.DeleteService(ctx, in.ClusterID, in.Namespace, in.Name)
 			case "ingresses", "ingress":
 				errDel = s.clusters.DeleteIngress(ctx, in.ClusterID, in.Namespace, in.Name)
+			case "httproutes", "httproute":
+				errDel = s.clusters.DeleteHTTPRoute(ctx, in.ClusterID, in.Namespace, in.Name)
+			case "gateways", "gateway":
+				errDel = s.clusters.DeleteGateway(ctx, in.ClusterID, in.Namespace, in.Name)
+			case "gatewayclasses", "gatewayclass":
+				errDel = s.clusters.DeleteGatewayClass(ctx, in.ClusterID, in.Name)
 			case "configmaps", "configmap":
 				errDel = s.clusters.DeleteConfigMap(ctx, in.ClusterID, in.Namespace, in.Name)
 			case "secrets", "secret":
@@ -1283,7 +1412,61 @@ func (s *Server) registerDefaultTools() {
 		},
 	})
 
+	s.registerTool(toolDefinition{
+		permission: "namespaces.write",
+		descriptor: ToolDescriptor{
+			Name:        "update_namespace_quota",
+			Description: "配置或关闭指定命名空间的 ResourceQuota 与默认 LimitRange 资源配额",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id":             strProp("集群 UUID"),
+				"namespace":              strProp("命名空间名称"),
+				"enabled":                boolProp("是否启用受管配额（false 将移除受管 ResourceQuota/LimitRange）"),
+				"cpu_request":            strProp("CPU Request 总上限（如 4 / 4000m）"),
+				"cpu_limit":              strProp("CPU Limit 总上限（如 8）"),
+				"memory_request":         strProp("内存 Request 总上限（如 8Gi）"),
+				"memory_limit":           strProp("内存 Limit 总上限（如 16Gi）"),
+				"pod_limit":              intProp("Pod 数量上限"),
+				"default_cpu_request":    strProp("容器默认 CPU Request（如 100m）"),
+				"default_cpu_limit":      strProp("容器默认 CPU Limit（如 500m）"),
+				"default_memory_request": strProp("容器默认内存 Request（如 128Mi）"),
+				"default_memory_limit":   strProp("容器默认内存 Limit（如 512Mi）"),
+			}, "cluster_id", "namespace", "enabled"),
+			Annotations: writeAnn("更新命名空间配额"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID string `json:"cluster_id"`
+				Namespace string `json:"namespace"`
+				model.NamespaceQuotaConfig
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.clusters.UpdateNamespaceQuota(ctx, in.ClusterID, in.Namespace, in.NamespaceQuotaConfig)
+		},
+	})
+
 	// ======================== E. 集群纳管与生命周期管理 ========================
+	s.registerTool(toolDefinition{
+		permission: "clusters.read",
+		descriptor: ToolDescriptor{
+			Name:        "sync_cluster",
+			Description: "立即同步指定集群的健康状态、Kubernetes 版本、节点数量与资源水位快照",
+			InputSchema: objSchema(map[string]any{
+				"cluster_id": strProp("集群 UUID"),
+			}, "cluster_id"),
+			Annotations: readAnn("同步集群状态快照"),
+		},
+		handler: func(ctx context.Context, raw json.RawMessage) (any, error) {
+			in, err := decodeArgs[struct {
+				ClusterID string `json:"cluster_id"`
+			}](raw)
+			if err != nil {
+				return nil, err
+			}
+			return s.clusters.Sync(ctx, in.ClusterID)
+		},
+	})
 	s.registerTool(toolDefinition{
 		permission: "clusters.write",
 		descriptor: ToolDescriptor{

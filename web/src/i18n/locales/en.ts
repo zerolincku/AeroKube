@@ -1041,9 +1041,9 @@ export const en = {
                     searchPlaceholder: 'Search Secret name, type, or key...',
                 },
                 ingresses: {
-                    nav: 'Ingress',
-                    title: 'Ingress',
-                    subtitle: 'Inspect L7 routing rules, Host/Path mappings, TLS certificates, and backend Services.',
+                    nav: 'Routing',
+                    title: 'Routing (Ingress / Gateway API)',
+                    subtitle: 'Manage Ingress and Gateway API (HTTPRoute / Gateway / GatewayClass, compatible with Envoy Gateway) L7 traffic routing.',
                     searchPlaceholder: 'Search Ingress name, host, or backend Service...',
                 },
                 pvcs: {
@@ -1063,6 +1063,32 @@ export const en = {
                 services: 'Services',
                 configmaps: 'ConfigMaps',
                 secrets: 'Secrets',
+            },
+            gatewayApi: {
+                detectedBadge: 'Gateway API (gateway.networking.k8s.io) detected',
+                clusterScoped: 'Cluster-scoped resource',
+                notInstalledTitle: 'Gateway API CRDs not installed',
+                notInstalledDesc: 'No gateway.networking.k8s.io CRDs were found on this cluster. Install Envoy Gateway or standard Gateway API CRDs to manage them here.',
+                searchPlaceholder: {
+                    httproutes: 'Search HTTPRoute name, hostname, parent gateway, or backend...',
+                    gateways: 'Search Gateway name, GatewayClass, or address...',
+                    gatewayclasses: 'Search GatewayClass name or controller...',
+                },
+                columns: {
+                    name: 'Name',
+                    parentGateways: 'Parent Gateways',
+                    gatewayClass: 'GatewayClass',
+                    listeners: 'Listeners',
+                    addresses: 'Addresses',
+                    routes: 'Routes',
+                    controller: 'Controller',
+                    description: 'Description',
+                },
+                status: {
+                    accepted: 'Accepted',
+                    programmed: 'Programmed',
+                    pending: 'Pending',
+                },
             },
             serviceColumns: {
                 name: 'Service',
