@@ -65,10 +65,23 @@ type ClusterHandle struct {
 	proxyURL              string
 	insecureSkipTLSVerify bool
 	apiServerURL          string
+	restCfg               *rest.Config
+	watchRestCfg          *rest.Config
 	client                kubernetes.Interface
+	watchClient           kubernetes.Interface
 	cache                 *ClusterCache
 	applyCache            discoveryApplyCache
 	lastAccessUnixNano    atomic.Int64
+}
+
+func (h *ClusterHandle) resolveRestConfig(restCfg *rest.Config) *rest.Config {
+	if restCfg != nil {
+		return restCfg
+	}
+	if h == nil {
+		return nil
+	}
+	return h.restCfg
 }
 
 // ApplyMultiDocYAML 复用该集群带 5 分钟 TTL 的 Discovery RESTMapper 与 Dynamic Client 执行多文档 YAML 预检/应用。
@@ -92,13 +105,13 @@ func (h *ClusterHandle) ApplyMultiDocYAMLWithValidator(
 	validator ApplyObjectValidator,
 ) (ApplyYAMLResult, error) {
 	h.touch()
-	return h.applyCache.ApplyWithValidator(ctx, restCfg, rawYAML, defaultNamespace, dryRun, validator)
+	return h.applyCache.ApplyWithValidator(ctx, h.resolveRestConfig(restCfg), rawYAML, defaultNamespace, dryRun, validator)
 }
 
 // DynamicClient 返回该集群缓存的 Kubernetes Dynamic Client，用于 CRD 与任意 CR 实例的通用访问。
 func (h *ClusterHandle) DynamicClient(restCfg *rest.Config) (dynamic.Interface, error) {
 	h.touch()
-	return h.applyCache.getDynamicClient(restCfg)
+	return h.applyCache.getDynamicClient(h.resolveRestConfig(restCfg))
 }
 
 func (h *ClusterHandle) touch() {
@@ -114,6 +127,36 @@ func (h *ClusterHandle) lastAccess() time.Time {
 // Client 返回底层的 Kubernetes Clientset（用于写操作、详情 Get、Secret、Events 与流式接口）。
 func (h *ClusterHandle) Client() kubernetes.Interface {
 	h.touch()
+	return h.client
+}
+
+// RestConfig 返回该集群句柄缓存的 REST 配置副本（用于 Discovery/Dynamic/Apply，避免重复解密与解析 KubeConfig）。
+func (h *ClusterHandle) RestConfig() *rest.Config {
+	h.touch()
+	if h == nil || h.restCfg == nil {
+		return nil
+	}
+	return rest.CopyConfig(h.restCfg)
+}
+
+// WatchRestConfig 返回禁用整请求超时的长连接 REST 配置副本（用于 Exec/Files SPDY 传输）。
+func (h *ClusterHandle) WatchRestConfig() *rest.Config {
+	h.touch()
+	if h == nil || h.watchRestCfg == nil {
+		return nil
+	}
+	return rest.CopyConfig(h.watchRestCfg)
+}
+
+// WatchClient 返回禁用整请求超时的长连接 Clientset（用于 Pod 实时日志流、文件与终端；自定义构建器下回落到 Client）。
+func (h *ClusterHandle) WatchClient() kubernetes.Interface {
+	h.touch()
+	if h == nil {
+		return nil
+	}
+	if h.watchClient != nil {
+		return h.watchClient
+	}
 	return h.client
 }
 
@@ -256,20 +299,46 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 		return entry, nil
 	}
 
-	client, serverURL, err := m.builder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, m.timeout)
-	if err != nil {
-		call.err = err
-		return nil, err
-	}
-	// Informer Watch 为长连接，生产默认客户端必须使用 timeout=0，避免每 10s 被强制断连重连。
-	watchClient := client
+	var (
+		client       kubernetes.Interface
+		watchClient  kubernetes.Interface
+		restCfg      *rest.Config
+		watchRestCfg *rest.Config
+		serverURL    string
+		err          error
+	)
 	if m.useDefaultBuilder {
-		wc, _, watchErr := DefaultClientBuilder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, 0)
-		if watchErr != nil {
-			call.err = watchErr
-			return nil, watchErr
+		baseCfg, parsedURL, parseErr := ParseAndValidateKubeconfig(rawKubeconfig, proxyURL, insecureSkipTLSVerify, m.timeout)
+		if parseErr != nil {
+			call.err = parseErr
+			return nil, parseErr
 		}
-		watchClient = wc
+		serverURL = parsedURL
+		client, err = kubernetes.NewForConfig(baseCfg)
+		if err != nil {
+			call.err = err
+			return nil, err
+		}
+		// Discovery/SSA 与 CRD 查询沿用不少于 30s 的超时窗口，通过浅拷贝复用已解析证书与 Dialer。
+		restCfg = rest.CopyConfig(baseCfg)
+		if restCfg.Timeout > 0 && restCfg.Timeout < 30*time.Second {
+			restCfg.Timeout = 30 * time.Second
+		}
+		// Informer Watch / 实时日志 / Pod Exec 为长连接，关闭整请求超时，避免重复解析 KubeConfig YAML。
+		watchRestCfg = rest.CopyConfig(baseCfg)
+		watchRestCfg.Timeout = 0
+		watchClient, err = kubernetes.NewForConfig(watchRestCfg)
+		if err != nil {
+			call.err = err
+			return nil, err
+		}
+	} else {
+		client, serverURL, err = m.builder(rawKubeconfig, proxyURL, insecureSkipTLSVerify, m.timeout)
+		if err != nil {
+			call.err = err
+			return nil, err
+		}
+		watchClient = client
 	}
 
 	next := &ClusterHandle{
@@ -278,7 +347,10 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 		proxyURL:              proxyURL,
 		insecureSkipTLSVerify: insecureSkipTLSVerify,
 		apiServerURL:          serverURL,
+		restCfg:               restCfg,
+		watchRestCfg:          watchRestCfg,
 		client:                client,
+		watchClient:           watchClient,
 		cache:                 NewClusterCache(watchClient, m.resync, m.syncTimeout),
 	}
 	next.touch()
@@ -331,6 +403,11 @@ func (m *Manager) GetHandle(clusterID string, version int64, rawKubeconfig []byt
 	}
 	call.handle = next
 	return next, nil
+}
+
+// LookupHandle 仅查询内存缓存中版本与连接参数一致的健康句柄；命中刷新活跃时间，未命中返回 (nil, nil)。
+func (m *Manager) LookupHandle(clusterID string, version int64, proxyURL string, insecureSkipTLSVerify bool) (*ClusterHandle, error) {
+	return m.lookupHandle(clusterID, version, proxyURL, insecureSkipTLSVerify)
 }
 
 func (m *Manager) lookupHandle(clusterID string, version int64, proxyURL string, insecureSkipTLSVerify bool) (*ClusterHandle, error) {

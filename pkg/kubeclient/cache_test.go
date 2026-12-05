@@ -10,10 +10,14 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestClusterCacheLazyStartWatchAndTransform(t *testing.T) {
@@ -239,5 +243,138 @@ func TestManagerLifecycleRotationEvictionAndClose(t *testing.T) {
 	mgr.Close()
 	if _, err := mgr.GetHandle("c3", 1, []byte("cfg"), "", false); !errors.Is(err, ErrManagerClosed) {
 		t.Fatalf("expected ErrManagerClosed after mgr.Close(), got %v", err)
+	}
+}
+
+func TestClusterCacheListPodsByNodeAndNonBlockingQuotas(t *testing.T) {
+	ctx := context.Background()
+	var listCalls []string
+	var listMu sync.Mutex
+
+	fakeClient := fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "pod-a",
+				Namespace: "team-a",
+				Labels:    map[string]string{"app": "web"},
+			},
+			Spec:   corev1.PodSpec{NodeName: "Worker-01"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      "pod-b",
+				Namespace: "team-a",
+				Labels:    map[string]string{"app": "api"},
+			},
+			Spec:   corev1.PodSpec{NodeName: "worker-02"},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+	)
+	fakeClient.PrependReactor("list", "resourcequotas", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+		listMu.Lock()
+		listCalls = append(listCalls, "resourcequotas")
+		listMu.Unlock()
+		time.Sleep(800 * time.Millisecond)
+		return false, nil, nil
+	})
+
+	cc := NewClusterCache(fakeClient, 0, 2*time.Second)
+	defer cc.Close()
+
+	// 验证首轮 ResourceQuota 超过 150ms 宽限期时不阻塞 ListNamespaces 主返回（远低于 800ms 延迟与 2s syncTimeout）
+	start := time.Now()
+	namespaces, err := cc.ListNamespaces(ctx)
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("ListNamespaces failed: %v", err)
+	}
+	if len(namespaces) != 1 || namespaces[0].Name != "team-a" {
+		t.Fatalf("unexpected namespaces: %#v", namespaces)
+	}
+	if elapsed > 450*time.Millisecond {
+		t.Fatalf("expected ListNamespaces to return swiftly without blocking on slow ResourceQuotas, elapsed=%v", elapsed)
+	}
+
+	// 验证 ReplicaSet 支持与 Pod byNodeName 二级索引查询（大小写不敏感 + labelSelector 组合过滤）
+	if err := cc.EnsureSynced(ctx, CacheResourceReplicaSets); err != nil {
+		t.Fatalf("EnsureSynced ReplicaSets failed: %v", err)
+	}
+	pods, err := cc.ListPodsByNode(ctx, "team-a", "worker-01", "app=web")
+	if err != nil {
+		t.Fatalf("ListPodsByNode failed: %v", err)
+	}
+	if len(pods) != 1 || pods[0].Name != "pod-a" {
+		t.Fatalf("expected only pod-a on worker-01 matching app=web, got %#v", pods)
+	}
+
+	none, err := cc.ListPodsByNode(ctx, "_all", "worker-01", "app=api")
+	if err != nil {
+		t.Fatalf("ListPodsByNode unmatched selector failed: %v", err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("expected 0 pods on worker-01 matching app=api, got %#v", none)
+	}
+}
+
+func TestClusterCacheWatchForbiddenFastFail(t *testing.T) {
+	ctx := context.Background()
+	fakeClient := fake.NewClientset()
+	fakeClient.PrependReactor("list", "pods", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("cluster-wide list forbidden"))
+	})
+
+	cc := NewClusterCache(fakeClient, 0, 2*time.Second)
+	defer cc.Close()
+
+	// 首次遇到 403 应在 Reflector 首次失败后快速返回，而不是死等 2s/5s SyncTimeout
+	start := time.Now()
+	_, err := cc.ListPods(ctx, "team-a", "")
+	firstElapsed := time.Since(start)
+	if !errors.Is(err, ErrCacheSyncUnavailable) {
+		t.Fatalf("expected ErrCacheSyncUnavailable on 403 list, got %v", err)
+	}
+	if firstElapsed > 600*time.Millisecond {
+		t.Fatalf("expected 403 fast-fail well below syncTimeout (2s), elapsed=%v", firstElapsed)
+	}
+
+	// 冷却期内后续请求应直接 0ms 快速回退
+	secondStart := time.Now()
+	_, err = cc.ListPods(ctx, "team-a", "")
+	secondElapsed := time.Since(secondStart)
+	if !errors.Is(err, ErrCacheSyncUnavailable) {
+		t.Fatalf("expected ErrCacheSyncUnavailable during cooldown, got %v", err)
+	}
+	if secondElapsed > 50*time.Millisecond {
+		t.Fatalf("expected cooldown hit <50ms, elapsed=%v", secondElapsed)
+	}
+}
+
+func TestClusterCacheMarkStaleWriteBypassAndIsolation(t *testing.T) {
+	ctx := context.Background()
+	fakeClient := fake.NewClientset(
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p1", Namespace: "team-a"}},
+		&corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "p2", Namespace: "team-b"}},
+	)
+	cc := NewClusterCache(fakeClient, 0, 2*time.Second)
+	defer cc.Close()
+
+	if err := cc.EnsureSynced(ctx, CacheResourcePods); err != nil {
+		t.Fatalf("EnsureSynced failed: %v", err)
+	}
+
+	cc.MarkStale("team-a", CacheResourcePods)
+
+	if _, err := cc.ListPods(ctx, "team-a", ""); !errors.Is(err, ErrCacheStale) {
+		t.Fatalf("expected ErrCacheStale on written namespace team-a, got %v", err)
+	}
+	if _, err := cc.ListPods(ctx, "_all", ""); !errors.Is(err, ErrCacheStale) {
+		t.Fatalf("expected ErrCacheStale on _all after team-a write, got %v", err)
+	}
+	// 其他命名空间 team-b 仍正常命中本地缓存
+	podsB, err := cc.ListPods(ctx, "team-b", "")
+	if err != nil || len(podsB) != 1 || podsB[0].Name != "p2" {
+		t.Fatalf("expected team-b to stay cached, got pods=%#v err=%v", podsB, err)
 	}
 }

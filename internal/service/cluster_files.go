@@ -171,26 +171,7 @@ func (s *ClusterService) resolvePodExecClient(ctx context.Context, clusterID, na
 	if err := s.requireNamespaceWrite(ctx, clusterID, namespace); err != nil {
 		return model.Cluster{}, nil, nil, err
 	}
-	cluster, err := s.store.GetByID(ctx, clusterID)
-	if err != nil {
-		return model.Cluster{}, nil, nil, mapStoreErr(err)
-	}
-	if !cluster.Enabled || cluster.Status == "disabled" {
-		return model.Cluster{}, nil, nil, response.BadRequest("目标集群已停用，无法操作容器文件", nil)
-	}
-	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
-	if err != nil {
-		return model.Cluster{}, nil, nil, response.Internal("解密集群凭证失败", err)
-	}
-	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 0)
-	if err != nil {
-		return model.Cluster{}, nil, nil, mapKubeconfigErr(err)
-	}
-	client, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return model.Cluster{}, nil, nil, response.Internal("初始化 Kubernetes 客户端失败", err)
-	}
-	return cluster, restCfg, client, nil
+	return s.activeClusterWatchClients(ctx, clusterID, "目标集群已停用，无法操作容器文件")
 }
 
 // ListPodFiles 列出指定 Pod 容器内的目录文件列表。

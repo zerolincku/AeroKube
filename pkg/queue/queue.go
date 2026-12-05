@@ -28,3 +28,13 @@ type TopicBus interface {
 	ReceiveTopic(ctx context.Context, topic string, subscriber string, visibilityTimeout time.Duration, limit int32) ([]Message, error)
 	AckTopic(ctx context.Context, topic string, subscriber string, messageID string) error
 }
+
+// VisibilityExtender 定义队列消息可见性超时续租能力（用于在长任务处理期间保活防重投）。
+type VisibilityExtender interface {
+	Extend(ctx context.Context, queueName string, messageID string, visibilityTimeout time.Duration) error
+}
+
+// TopicVisibilityExtender 定义 Topic 订阅消息可见性超时续租能力。
+type TopicVisibilityExtender interface {
+	ExtendTopic(ctx context.Context, topic string, subscriber string, messageID string, visibilityTimeout time.Duration) error
+}

@@ -156,12 +156,46 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     loading,
     error,
     refetch: loadWorkloads,
+    mutate: mutateWorkloads,
   } = useFetchData(fetchWorkloads, {
     requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${search}:${statusFilter}`,
   });
 
   const items = workloadPage?.items ?? [];
   const total = workloadPage?.total ?? 0;
+
+  const replaceWorkloadItem = useCallback(
+    (updated?: WorkloadItem) => {
+      if (!updated?.name) return;
+      mutateWorkloads((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          items: prev.items.map((row) =>
+            row.namespace === updated.namespace && row.name === updated.name ? updated : row,
+          ),
+        };
+      });
+    },
+    [mutateWorkloads],
+  );
+
+  const removeWorkloadItem = useCallback(
+    (namespace: string, name: string) => {
+      mutateWorkloads((prev) => {
+        if (!prev) return prev;
+        const nextItems = prev.items.filter(
+          (row) => !(row.namespace === namespace && row.name === name),
+        );
+        return {
+          ...prev,
+          items: nextItems,
+          total: Math.max(0, prev.total - (prev.items.length - nextItems.length)),
+        };
+      });
+    },
+    [mutateWorkloads],
+  );
 
   const handleScaleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -171,13 +205,14 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
 
     setScaleBusy(true);
     try {
-      await k8sResourcesApi.scaleWorkload(
+      const updated = await k8sResourcesApi.scaleWorkload(
         selectedClusterId,
         scaleTarget.namespace,
         kind,
         scaleTarget.name,
         num,
       );
+      replaceWorkloadItem(updated);
       toast.success(t('workloads.toast.scaled'));
       setScaleTarget(null);
       await loadWorkloads();
@@ -192,12 +227,13 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     if (!restartTarget || !selectedClusterId) return;
     setRestartBusy(true);
     try {
-      await k8sResourcesApi.restartWorkload(
+      const updated = await k8sResourcesApi.restartWorkload(
         selectedClusterId,
         restartTarget.namespace,
         kind,
         restartTarget.name,
       );
+      replaceWorkloadItem(updated);
       toast.success(t('workloads.toast.restarted'));
       setRestartTarget(null);
       await loadWorkloads();
@@ -227,13 +263,14 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     if (!selectedClusterId) return;
     const nextSuspended = !item.paused;
     try {
-      await k8sResourcesApi.setWorkloadSuspended(
+      const updated = await k8sResourcesApi.setWorkloadSuspended(
         selectedClusterId,
         item.namespace,
         kind,
         item.name,
         nextSuspended,
       );
+      replaceWorkloadItem(updated);
       toast.success(
         nextSuspended ? t('workloads.toast.suspended') : t('workloads.toast.resumed'),
       );
@@ -702,6 +739,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                     kind,
                     deleteTarget.name,
                   );
+                  removeWorkloadItem(deleteTarget.namespace, deleteTarget.name);
                   toast.success(t('k8sResources.toast.deleted', { name: deleteTarget.name }));
                   setDeleteTarget(null);
                   void loadWorkloads();

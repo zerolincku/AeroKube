@@ -1,8 +1,10 @@
 package service
 
 import (
+	"cmp"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"aero-kube/internal/model"
@@ -141,6 +143,36 @@ func (s UserDataScope) AllowedReadNamespaces(clusterID string) (bool, map[string
 		return true, nil
 	}
 	return false, s.nsRead[clusterID]
+}
+
+// AllowedReadClusterIDs 返回受限用户拥有读取权限的集群 UUID 列表（已排序）。
+func (s UserDataScope) AllowedReadClusterIDs() []string {
+	if s.Unrestricted || len(s.clusterRead) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(s.clusterRead))
+	for id, allowed := range s.clusterRead {
+		if allowed && strings.TrimSpace(id) != "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, cmp.Compare)
+	return ids
+}
+
+// AllowedAllNSClusterIDs 返回受限用户具备全命名空间（namespace="*"）读取权限的集群 UUID 列表。
+func (s UserDataScope) AllowedAllNSClusterIDs() []string {
+	if s.Unrestricted || len(s.clusterAllNS) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(s.clusterAllNS))
+	for id, allowed := range s.clusterAllNS {
+		if allowed && strings.TrimSpace(id) != "" {
+			ids = append(ids, id)
+		}
+	}
+	slices.SortFunc(ids, cmp.Compare)
+	return ids
 }
 
 // ResolveUserDataScope 解析当前上下文用户的集群与命名空间数据访问范围。

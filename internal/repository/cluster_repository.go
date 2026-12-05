@@ -22,6 +22,8 @@ var (
 	ErrRoleNotFound = errors.New("role not found")
 	// ErrClusterConflict 表示集群编码、UID 重复或乐观锁版本冲突。
 	ErrClusterConflict = errors.New("cluster conflict")
+	// ErrClusterInvalid 表示集群输入违反约束或字段格式不合法。
+	ErrClusterInvalid = errors.New("invalid cluster input")
 )
 
 const clusterSelectColumns = `
@@ -82,6 +84,8 @@ func mapClusterErr(err error) error {
 		switch pgErr.Code {
 		case "23505", "23503", "23001":
 			return ErrClusterConflict
+		case "23514", "22001", "22P02":
+			return fmt.Errorf("%w: %s", ErrClusterInvalid, pgErr.Message)
 		}
 	}
 	return err
@@ -102,7 +106,12 @@ func (r *ClusterRepository) GetByUID(ctx context.Context, clusterUID string) (mo
 		"SELECT "+clusterSelectColumns+" FROM clusters WHERE cluster_uid = $1 AND deleted_at IS NULL", clusterUID))
 }
 
-// List 分页查询集群列表并同时返回全局汇总统计。
+// SupportsScopedList 表明 ClusterRepository 支持在 SQL 层直接下推数据范围过滤与统计分页。
+func (*ClusterRepository) SupportsScopedList() bool {
+	return true
+}
+
+// List 分页查询集群列表并同时返回全局（或受限作用域内）汇总统计。
 func (r *ClusterRepository) List(ctx context.Context, q model.ClusterQuery) (model.ClusterListResult, error) {
 	page := max(q.Page, 1)
 	pageSize := q.PageSize
@@ -117,8 +126,18 @@ func (r *ClusterRepository) List(ctx context.Context, q model.ClusterQuery) (mod
 	result.PageSize = pageSize
 	result.Items = []model.Cluster{}
 
-	// 1. 查询全局活跃集群汇总指标
-	const summarySQL = `
+	if q.FilterAllowedIDs && len(q.AllowedClusterIDs) == 0 {
+		return result, nil
+	}
+
+	// 1. 查询当前数据权限范围内活跃集群汇总指标
+	summaryCond := "WHERE deleted_at IS NULL"
+	var summaryArgs []any
+	if q.FilterAllowedIDs {
+		summaryCond += " AND id = ANY($1::text[]::uuid[])"
+		summaryArgs = append(summaryArgs, q.AllowedClusterIDs)
+	}
+	summarySQL := `
 SELECT
   COUNT(*)::bigint,
   COUNT(*) FILTER (WHERE enabled = true AND status = 'ready')::bigint,
@@ -134,9 +153,8 @@ SELECT
   COALESCE(SUM(memory_allocatable_bytes) FILTER (WHERE enabled = true), 0)::bigint,
   COALESCE(SUM(memory_requested_bytes) FILTER (WHERE enabled = true), 0)::bigint
 FROM clusters
-WHERE deleted_at IS NULL
-`
-	if err := r.pool.QueryRow(ctx, summarySQL).Scan(
+` + summaryCond
+	if err := r.pool.QueryRow(ctx, summarySQL, summaryArgs...).Scan(
 		&result.Summary.TotalClusters,
 		&result.Summary.ReadyClusters,
 		&result.Summary.AbnormalClusters,
@@ -157,6 +175,10 @@ WHERE deleted_at IS NULL
 	// 2. 构建筛选条件
 	conditions := []string{"deleted_at IS NULL"}
 	var args []any
+	if q.FilterAllowedIDs {
+		args = append(args, q.AllowedClusterIDs)
+		conditions = append(conditions, fmt.Sprintf("id = ANY($%d::text[]::uuid[])", len(args)))
+	}
 
 	if env := strings.TrimSpace(q.Environment); env != "" {
 		args = append(args, env)

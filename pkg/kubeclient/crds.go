@@ -160,8 +160,21 @@ func ApplyCustomObjectYAML(
 	}
 
 	var raw map[string]any
-	if err := yaml.Unmarshal([]byte(rawYAML), &raw); err != nil || len(raw) == 0 {
+	if err := yaml.UnmarshalStrict([]byte(rawYAML), &raw); err != nil || len(raw) == 0 {
+		if err != nil {
+			return CustomObjectDetail{}, fmt.Errorf("%w: %w", ErrInvalidYAMLPayload, err)
+		}
 		return CustomObjectDetail{}, fmt.Errorf("%w: invalid custom resource YAML", ErrInvalidYAMLPayload)
+	}
+	if metaRaw, hasMeta := raw["metadata"]; hasMeta && metaRaw != nil {
+		metaBytes, marshalErr := yaml.Marshal(metaRaw)
+		if marshalErr != nil {
+			return CustomObjectDetail{}, fmt.Errorf("%w: invalid metadata: %w", ErrInvalidYAMLPayload, marshalErr)
+		}
+		var strictMeta metav1.ObjectMeta
+		if metaErr := yaml.UnmarshalStrict(metaBytes, &strictMeta); metaErr != nil {
+			return CustomObjectDetail{}, fmt.Errorf("%w: invalid metadata: %w", ErrInvalidYAMLPayload, metaErr)
+		}
 	}
 	obj := &unstructured.Unstructured{Object: raw}
 	obj.SetManagedFields(nil)
@@ -202,6 +215,14 @@ func ApplyCustomObjectYAML(
 			return CustomObjectDetail{}, fmt.Errorf("%w: metadata.namespace is not allowed for cluster-scoped CRD %s", ErrInvalidYAMLPayload, crd.Name)
 		}
 		unstructured.RemoveNestedField(obj.Object, "metadata", "namespace")
+	}
+
+	if strings.TrimSpace(obj.GetResourceVersion()) == "" {
+		cur, getErr := ri.Get(ctx, targetName, metav1.GetOptions{})
+		if getErr != nil {
+			return CustomObjectDetail{}, getErr
+		}
+		obj.SetResourceVersion(cur.GetResourceVersion())
 	}
 
 	updated, err := ri.Update(ctx, obj, metav1.UpdateOptions{})

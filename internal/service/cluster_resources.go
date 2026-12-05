@@ -98,7 +98,7 @@ func (s *ClusterService) GetWorkload(ctx context.Context, clusterID, namespace, 
 	}, nil
 }
 
-// GetWorkloadTopology 构建以指定工作负载为中心的多层资源关系拓扑图。
+// GetWorkloadTopology 构建以指定工作负载为中心的多层资源关系拓扑图（优先走集群 Informer 缓存）。
 func (s *ClusterService) GetWorkloadTopology(ctx context.Context, clusterID, namespace, kindRaw, name string) (model.WorkloadTopology, error) {
 	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
 	if err != nil {
@@ -108,30 +108,30 @@ func (s *ClusterService) GetWorkloadTopology(ctx context.Context, clusterID, nam
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return model.WorkloadTopology{}, err
 	}
 	_, dynClient, _ := s.activeClusterDynamicClient(ctx, clusterID)
-	topo, err := kubeclient.GetWorkloadTopology(ctx, client, namespace, kind, name, dynClient)
+	topo, err := kubeclient.GetWorkloadTopologyWithCache(ctx, handle.Client(), handle.Cache(), namespace, kind, name, dynClient)
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
 	return filterTopologyByScope(toModelTopology(topo), clusterID, scope), nil
 }
 
-// GetPodTopology 构建以指定 Pod 为中心的多层资源关系拓扑图。
+// GetPodTopology 构建以指定 Pod 为中心的多层资源关系拓扑图（优先走集群 Informer 缓存）。
 func (s *ClusterService) GetPodTopology(ctx context.Context, clusterID, namespace, podName string) (model.WorkloadTopology, error) {
 	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
 	if err != nil {
 		return model.WorkloadTopology{}, err
 	}
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return model.WorkloadTopology{}, err
 	}
 	_, dynClient, _ := s.activeClusterDynamicClient(ctx, clusterID)
-	topo, err := kubeclient.GetPodTopology(ctx, client, namespace, podName, dynClient)
+	topo, err := kubeclient.GetPodTopologyWithCache(ctx, handle.Client(), handle.Cache(), namespace, podName, dynClient)
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}
@@ -209,6 +209,7 @@ func (s *ClusterService) ScaleWorkload(ctx context.Context, clusterID, namespace
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, workloadCacheResources(kind)...)
 
 	targetCode := fmt.Sprintf("%s/%s/%s/%s", cluster.Code, namespace, kind, updated.Name)
 	_ = s.store.RecordAudit(ctx, "workloads.scale", targetCode, map[string]any{
@@ -240,6 +241,7 @@ func (s *ClusterService) RestartWorkload(ctx context.Context, clusterID, namespa
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, workloadCacheResources(kind)...)
 
 	targetCode := fmt.Sprintf("%s/%s/%s/%s", cluster.Code, namespace, kind, updated.Name)
 	_ = s.store.RecordAudit(ctx, "workloads.restart", targetCode, map[string]any{
@@ -274,6 +276,7 @@ func (s *ClusterService) TriggerCronJob(ctx context.Context, clusterID, namespac
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceCronJobs, kubeclient.CacheResourceJobs, kubeclient.CacheResourcePods)
 
 	targetCode := fmt.Sprintf("%s/%s/%s/%s", cluster.Code, namespace, kind, name)
 	_ = s.store.RecordAudit(ctx, "workloads.trigger", targetCode, map[string]any{
@@ -305,6 +308,7 @@ func (s *ClusterService) SetWorkloadSuspended(ctx context.Context, clusterID, na
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, workloadCacheResources(kind)...)
 
 	targetCode := fmt.Sprintf("%s/%s/%s/%s", cluster.Code, namespace, kind, updated.Name)
 	_ = s.store.RecordAudit(ctx, "workloads.suspend", targetCode, map[string]any{
@@ -330,7 +334,13 @@ func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace stri
 	if err != nil {
 		return page, err
 	}
-	raw, err := handle.Cache().ListPods(ctx, namespace, query.LabelSelector)
+	var raw []kubeclient.PodSummary
+	nodeFilter := strings.ToLower(strings.TrimSpace(query.NodeName))
+	if nodeFilter != "" {
+		raw, err = handle.Cache().ListPodsByNode(ctx, namespace, nodeFilter, query.LabelSelector)
+	} else {
+		raw, err = handle.Cache().ListPods(ctx, namespace, query.LabelSelector)
+	}
 	if err != nil && shouldFallbackFromCache(ctx, err) {
 		raw, err = kubeclient.ListPods(ctx, handle.Client(), namespace, query.LabelSelector)
 	}
@@ -340,7 +350,6 @@ func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace stri
 
 	search := strings.ToLower(strings.TrimSpace(query.Search))
 	statusFilter := strings.ToLower(strings.TrimSpace(query.Status))
-	nodeFilter := strings.ToLower(strings.TrimSpace(query.NodeName))
 	filtered := make([]model.PodItem, 0, len(raw))
 	for i := range raw {
 		item := toModelPodItem(raw[i])

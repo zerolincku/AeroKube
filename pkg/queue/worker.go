@@ -75,6 +75,10 @@ type Fetcher interface {
 	Ack(ctx context.Context, msg Message) error
 }
 
+type extendableFetcher interface {
+	Extend(ctx context.Context, msg Message, visibilityTimeout time.Duration) error
+}
+
 type queueFetcher struct {
 	q         TaskQueue
 	queueName string
@@ -86,6 +90,14 @@ func (f *queueFetcher) Fetch(ctx context.Context, visibilityTimeout time.Duratio
 
 func (f *queueFetcher) Ack(ctx context.Context, msg Message) error {
 	return f.q.Ack(ctx, f.queueName, msg.ID)
+}
+
+func (f *queueFetcher) Extend(ctx context.Context, msg Message, visibilityTimeout time.Duration) error {
+	extender, ok := f.q.(VisibilityExtender)
+	if !ok {
+		return nil
+	}
+	return extender.Extend(ctx, f.queueName, msg.ID, visibilityTimeout)
 }
 
 type topicFetcher struct {
@@ -100,6 +112,14 @@ func (f *topicFetcher) Fetch(ctx context.Context, visibilityTimeout time.Duratio
 
 func (f *topicFetcher) Ack(ctx context.Context, msg Message) error {
 	return f.t.AckTopic(ctx, f.topic, f.subscriber, msg.ID)
+}
+
+func (f *topicFetcher) Extend(ctx context.Context, msg Message, visibilityTimeout time.Duration) error {
+	extender, ok := f.t.(TopicVisibilityExtender)
+	if !ok {
+		return nil
+	}
+	return extender.ExtendTopic(ctx, f.topic, f.subscriber, msg.ID, visibilityTimeout)
 }
 
 // Worker 负责拉取和并发处理队列或 Topic 消息。
@@ -237,7 +257,10 @@ func (w *Worker) processMessage(ctx context.Context, msg Message) {
 		}
 	}()
 
-	if err := w.handler(ctx, msg); err != nil {
+	stopExtend := w.startVisibilityRenewal(ctx, msg)
+	err := w.handler(ctx, msg)
+	stopExtend()
+	if err != nil {
 		slog.Warn("worker handle message failed",
 			"message_id", msg.ID,
 			"topic", msg.Topic,
@@ -254,6 +277,43 @@ func (w *Worker) processMessage(ctx context.Context, msg Message) {
 			"queue", msg.Queue,
 			"err", err,
 		)
+	}
+}
+
+func (w *Worker) startVisibilityRenewal(ctx context.Context, msg Message) func() {
+	extender, ok := w.fetcher.(extendableFetcher)
+	if !ok || w.cfg.VisibilityTimeout <= 0 {
+		return func() {}
+	}
+	interval := max(w.cfg.VisibilityTimeout/3, 50*time.Millisecond)
+	renewCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-renewCtx.Done():
+				return
+			case <-ticker.C:
+				extendCtx, extendCancel := context.WithTimeout(renewCtx, min(interval, 5*time.Second))
+				err := extender.Extend(extendCtx, msg, w.cfg.VisibilityTimeout)
+				extendCancel()
+				if err != nil && renewCtx.Err() == nil {
+					slog.Warn("worker extend message visibility failed",
+						"message_id", msg.ID,
+						"topic", msg.Topic,
+						"queue", msg.Queue,
+						"err", err,
+					)
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
 	}
 }
 

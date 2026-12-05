@@ -45,6 +45,12 @@ type AsyncTaskQuery struct {
 	Type      string `form:"type"`
 	ClusterID string `form:"cluster_id"`
 	Search    string `form:"search"`
+
+	// 以下内部字段由 Service 数据范围校验注入，禁止从外部请求参数绑定。
+	FilterScope            bool     `form:"-" json:"-"`
+	ViewerUserID           string   `form:"-" json:"-"`
+	AllowedClusterIDs      []string `form:"-" json:"-"`
+	AllowedAllNSClusterIDs []string `form:"-" json:"-"`
 }
 
 // AsyncTaskQueueMessage 表示投递到 PGMQ/RabbitMQ 队列的任务载荷。

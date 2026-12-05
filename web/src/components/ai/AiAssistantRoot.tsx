@@ -69,6 +69,11 @@ const MAX_SSE_RETRIES = 3;
 const SSE_RETRY_BASE_MS = 1000;
 const SCROLL_BOTTOM_THRESHOLD_PX = 24;
 
+let nextOptimisticMsgSeq = -1;
+function allocateOptimisticMessageId(): number {
+  return nextOptimisticMsgSeq--;
+}
+
 function formatApprovalToastDesc(appr: AIApproval): string {
   const raw = (appr.summary || appr.tool_name || '').trim();
   // 去掉冗长的原始 shell 命令，保留操作标题与目标节点/资源
@@ -126,6 +131,8 @@ export function AiAssistantRoot() {
   // 防止新建会话并刚发送首条消息时，useEffect 重复拉取覆盖乐观消息造成重复气泡
   const skipNextFetchSessionRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const sendingRef = useRef(false);
+  const [sending, setSending] = useState(false);
   const subscribedSessionIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef<number>(0);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -579,12 +586,15 @@ export function AiAssistantRoot() {
 
   const handleSend = async (presetText?: string) => {
     const content = (presetText ?? input).trim();
-    if (!content || isStreaming) return;
+    if (!content || sendingRef.current || isStreaming || isActiveSessionRunning) return;
     if (runtime && !runtime.model_ready) {
       toast.error(t('ai.modelNotConfigured'));
       return;
     }
 
+    sendingRef.current = true;
+    setSending(true);
+    const optimisticMsgId = allocateOptimisticMessageId();
     if (!presetText) setInput('');
     try {
       let sid = activeSessionId;
@@ -605,7 +615,7 @@ export function AiAssistantRoot() {
       setMessages((prev) => [
         ...prev,
         {
-          id: Date.now(),
+          id: optimisticMsgId,
           session_id: sid!,
           role: 'user',
           content,
@@ -621,7 +631,12 @@ export function AiAssistantRoot() {
       });
       subscribeToRun(run.id, sid);
     } catch (err) {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticMsgId));
+      if (!presetText) setInput((prev) => prev || content);
       toast.error(normalizeApiError(err).message);
+    } finally {
+      sendingRef.current = false;
+      setSending(false);
     }
   };
 
@@ -1221,7 +1236,7 @@ export function AiAssistantRoot() {
                     <Button
                       size="icon"
                       className="h-7 w-7 shrink-0 rounded-lg"
-                      disabled={!input.trim()}
+                      disabled={!input.trim() || sending || isActiveSessionRunning}
                       title={t('ai.send')}
                       onClick={() => void handleSend()}
                     >

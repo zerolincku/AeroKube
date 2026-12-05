@@ -280,7 +280,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
     return { ingresses: [] as IngressItem[], pvcs: [] as PVCItem[], storageClasses: res.items, total: res.total };
   }, [isGatewayTab, selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, pageSize, search, statusFilter]);
 
-  const { data, loading, error, refetch } = useFetchData(fetcher, {
+  const { data, loading, error, refetch, mutate } = useFetchData(fetcher, {
     requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${isGatewayTab ? 'gw' : 'std'}:${page}:${pageSize}:${search}:${statusFilter}`,
   });
 
@@ -867,6 +867,23 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                   } else {
                     await k8sResourcesApi.deleteStorageClass(selectedClusterId, deleteTarget.name);
                   }
+                  mutate((prev) => {
+                    if (!prev) return prev;
+                    if (deleteTarget.kind === 'ingresses') {
+                      const next = prev.ingresses.filter(
+                        (item) => !(item.namespace === (deleteTarget.namespace ?? '') && item.name === deleteTarget.name),
+                      );
+                      return { ...prev, ingresses: next, total: Math.max(0, prev.total - (prev.ingresses.length - next.length)) };
+                    }
+                    if (deleteTarget.kind === 'pvcs') {
+                      const next = prev.pvcs.filter(
+                        (item) => !(item.namespace === (deleteTarget.namespace ?? '') && item.name === deleteTarget.name),
+                      );
+                      return { ...prev, pvcs: next, total: Math.max(0, prev.total - (prev.pvcs.length - next.length)) };
+                    }
+                    const next = prev.storageClasses.filter((item) => item.name !== deleteTarget.name);
+                    return { ...prev, storageClasses: next, total: Math.max(0, prev.total - (prev.storageClasses.length - next.length)) };
+                  });
                   toast.success(t('k8sResources.toast.deleted', { name: deleteTarget.name }));
                   setDeleteTarget(null);
                   void refetch();

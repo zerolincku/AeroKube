@@ -17,6 +17,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -70,7 +71,9 @@ func ValidateBaseURL(rawURL string) error {
 	return nil
 }
 
-func newSafeHTTPClient(timeout time.Duration) *http.Client {
+var sharedSafeTransport = newSafeTransport()
+
+func newSafeTransport() *http.Transport {
 	dialer := &net.Dialer{
 		Timeout:   30 * time.Second,
 		KeepAlive: 30 * time.Second,
@@ -91,9 +94,16 @@ func newSafeHTTPClient(timeout time.Duration) *http.Client {
 	}
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DialContext = dialer.DialContext
+	transport.MaxIdleConns = 100
+	transport.MaxIdleConnsPerHost = 20
+	transport.IdleConnTimeout = 90 * time.Second
+	return transport
+}
+
+func newSafeHTTPClient(timeout time.Duration) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
-		Transport: transport,
+		Transport: sharedSafeTransport,
 	}
 }
 
@@ -110,8 +120,10 @@ type OpenAIConfig struct {
 
 // OpenAIModel 实现 ADK-Go 的 model.LLM 接口。
 type OpenAIModel struct {
-	cfg        OpenAIConfig
-	httpClient *http.Client
+	cfg               OpenAIConfig
+	httpClient        *http.Client
+	streamClient      *http.Client
+	streamIdleTimeout time.Duration
 }
 
 func NewOpenAIModel(cfg OpenAIConfig) *OpenAIModel {
@@ -121,9 +133,29 @@ func NewOpenAIModel(cfg OpenAIConfig) *OpenAIModel {
 	}
 	cfg.BaseURL = strings.TrimRight(strings.TrimSpace(cfg.BaseURL), "/")
 	return &OpenAIModel{
-		cfg:        cfg,
-		httpClient: newSafeHTTPClient(timeout),
+		cfg:               cfg,
+		httpClient:        newSafeHTTPClient(timeout),
+		streamClient:      newSafeHTTPClient(0), // 流式响应取消整请求硬超时，改由上下文和空闲读看门狗控制
+		streamIdleTimeout: timeout,
 	}
+}
+
+type idleResetReader struct {
+	r        io.Reader
+	timer    *time.Timer
+	timeout  time.Duration
+	timedOut *atomic.Bool
+}
+
+func (ir *idleResetReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 && ir.timer != nil {
+		ir.timer.Reset(ir.timeout)
+	}
+	if err != nil && ir.timedOut != nil && ir.timedOut.Load() {
+		return n, fmt.Errorf("openai stream idle timeout (%s): %w", ir.timeout, err)
+	}
+	return n, err
 }
 
 func (m *OpenAIModel) Name() string {
@@ -205,6 +237,55 @@ func (m *OpenAIModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequ
 			return
 		}
 
+		if stream {
+			streamCtx, cancelStream := context.WithCancel(ctx)
+			defer cancelStream()
+
+			var timedOut atomic.Bool
+			idleTimer := time.AfterFunc(m.streamIdleTimeout, func() {
+				timedOut.Store(true)
+				cancelStream()
+			})
+			defer idleTimer.Stop()
+
+			httpReq, err := http.NewRequestWithContext(streamCtx, http.MethodPost, m.completionsURL(), bytes.NewReader(raw))
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+			m.applyHeaders(httpReq)
+
+			resp, err := m.streamClient.Do(httpReq)
+			if err != nil {
+				if timedOut.Load() && ctx.Err() == nil {
+					yield(nil, fmt.Errorf("request openai stream idle timeout (%s): %w", m.streamIdleTimeout, err))
+					return
+				}
+				yield(nil, fmt.Errorf("request openai model: %w", err))
+				return
+			}
+			defer resp.Body.Close()
+
+			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+				errBody, _ := io.ReadAll(io.LimitReader(&idleResetReader{
+					r:        resp.Body,
+					timer:    idleTimer,
+					timeout:  m.streamIdleTimeout,
+					timedOut: &timedOut,
+				}, 64<<10))
+				yield(nil, fmt.Errorf("openai API error (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody))))
+				return
+			}
+
+			m.consumeStream(&idleResetReader{
+				r:        resp.Body,
+				timer:    idleTimer,
+				timeout:  m.streamIdleTimeout,
+				timedOut: &timedOut,
+			}, yield)
+			return
+		}
+
 		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, m.completionsURL(), bytes.NewReader(raw))
 		if err != nil {
 			yield(nil, err)
@@ -222,11 +303,6 @@ func (m *OpenAIModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequ
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 			yield(nil, fmt.Errorf("openai API error (%d): %s", resp.StatusCode, strings.TrimSpace(string(errBody))))
-			return
-		}
-
-		if stream {
-			m.consumeStream(resp.Body, yield)
 			return
 		}
 		m.consumeSingle(resp.Body, yield)

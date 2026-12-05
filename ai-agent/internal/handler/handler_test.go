@@ -106,3 +106,28 @@ func TestStreamSSEExitsOnWaitingApprovalAndWriteError(t *testing.T) {
 		}
 	})
 }
+
+func TestWriteStartRunError(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	wConflict := httptest.NewRecorder()
+	c1, _ := gin.CreateTestContext(wConflict)
+	writeStartRunError(c1, store.ErrConflict)
+	if wConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 Conflict for ErrConflict, got %d", wConflict.Code)
+	}
+
+	wNotFound := httptest.NewRecorder()
+	c2, _ := gin.CreateTestContext(wNotFound)
+	writeStartRunError(c2, store.ErrNotFound)
+	if wNotFound.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 NotFound for ErrNotFound, got %d", wNotFound.Code)
+	}
+
+	wBadReq := httptest.NewRecorder()
+	c3, _ := gin.CreateTestContext(wBadReq)
+	writeStartRunError(c3, errors.New("invalid mode"))
+	if wBadReq.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 BadRequest, got %d", wBadReq.Code)
+	}
+}

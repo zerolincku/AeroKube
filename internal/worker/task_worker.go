@@ -71,7 +71,7 @@ func NewTaskWorker(taskQueue queue.TaskQueue, queueName string, processor TaskPr
 		},
 		queue.WithConcurrency(2),
 		queue.WithBatchSize(5),
-		queue.WithWorkerVisibilityTimeout(2*time.Minute),
+		queue.WithWorkerVisibilityTimeout(6*time.Minute),
 		queue.WithPollInterval(time.Second),
 	)
 	if err != nil {

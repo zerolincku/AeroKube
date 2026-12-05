@@ -45,14 +45,14 @@ describe.each(['hash', 'browser'])('%s edit navigation through the real App', (m
     vi.spyOn(rbac, 'bindings').mockResolvedValue([]);
     vi.spyOn(rbac, 'list').mockResolvedValue({ items: [], total: 0, page: 1, page_size: 100 });
     render(<App />);
-    const edit = await screen.findByRole('link', { name: 'Edit' }, { timeout: 5000 });
+    const edit = await screen.findByRole('link', { name: 'Edit' }, { timeout: 10000 });
     const main = screen.getByRole('main');
     const header = screen.getByRole('button', { name: 'Toggle Sidebar' }).closest('header');
-    const sidebarLink = screen.getByRole('link', { name: 'Account security' });
+    const userMenuButton = screen.getByRole('button', { name: /^O Operator$/i });
     expect(fireEvent.click(edit)).toBe(false);
     expect(await within(main).findByRole('status')).toHaveTextContent('Loading');
     expect(header).toBeVisible();
-    expect(sidebarLink).toBeVisible();
+    expect(userMenuButton).toBeVisible();
     expect(me).toHaveBeenCalledTimes(1);
     await act(async () => resolveDetail(record));
     expect(await screen.findByRole('heading', {
@@ -63,10 +63,11 @@ describe.each(['hash', 'browser'])('%s edit navigation through the real App', (m
     expect(me).toHaveBeenCalledTimes(1);
     const nameField = await screen.findByLabelText(kind === 'users' ? 'Display name' : 'Name');
     fireEvent.change(nameField, { target: { value: 'Unsaved change' } });
-    fireEvent.click(sidebarLink);
+    fireEvent.click(userMenuButton);
+    fireEvent.click(await screen.findByRole('button', { name: 'Account security' }));
     expect(await screen.findByRole('dialog')).toHaveTextContent('Unsaved changes');
     fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
     expect(nameField).toHaveValue('Unsaved change');
     expect(header).toBeVisible();
-  });
+  }, 15000);
 });

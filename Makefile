@@ -39,8 +39,8 @@ web-up:
 
 DATABASE_DSN ?= postgres://postgres:postgres@localhost:55432/aero_kube?sslmode=disable
 RABBITMQ_URL ?= amqp://guest:guest@localhost:55672/
-GO_TOOLCHAIN ?= go1.27.0
-GOLANGCI_LINT_VERSION ?= v2.12.2
+GO_TOOLCHAIN ?= go1.27.4
+GOLANGCI_LINT_VERSION ?= v2.15.0
 GOVULNCHECK_VERSION ?= v1.7.0
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo "dev")

@@ -65,6 +65,10 @@ type ClusterQuery struct {
 	Search      string `form:"search"`
 	Environment string `form:"environment"`
 	Status      string `form:"status"`
+
+	// 以下内部字段由 Service 数据范围校验注入，禁止从外部请求参数绑定。
+	FilterAllowedIDs  bool     `form:"-" json:"-"`
+	AllowedClusterIDs []string `form:"-" json:"-"`
 }
 
 // ClusterListResult 返回分页集群列表及全局统计概览。

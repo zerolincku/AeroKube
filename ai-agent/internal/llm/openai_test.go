@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	adkmodel "google.golang.org/adk/v2/model"
 	"google.golang.org/genai"
@@ -149,5 +150,104 @@ func TestConnectionSanitizesUpstreamErrors(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "Incorrect API key provided") {
 		t.Fatalf("expected sanitized JSON error message, got: %s", err.Error())
+	}
+}
+
+func TestOpenAIModelReusesSharedTransport(t *testing.T) {
+	m1 := NewOpenAIModel(OpenAIConfig{BaseURL: "https://api.openai.com/v1", ModelName: "gpt-4o"})
+	m2 := NewOpenAIModel(OpenAIConfig{BaseURL: "https://api.openai.com/v1", ModelName: "gpt-4o-mini"})
+	if m1.httpClient.Transport != m2.httpClient.Transport {
+		t.Fatalf("expected OpenAIModel instances to share pooled Transport")
+	}
+	if m1.streamClient.Transport != m1.httpClient.Transport || m1.streamClient.Timeout != 0 {
+		t.Fatalf("expected streamClient to reuse shared Transport with Timeout=0, got timeout=%v", m1.streamClient.Timeout)
+	}
+}
+
+func TestOpenAIModelLongStreamExceedsIdleWindow(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		chunks := []string{"步骤1", "步骤2", "步骤3", "完成"}
+		for _, c := range chunks {
+			time.Sleep(70 * time.Millisecond)
+			_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"" + c + "\"}}]}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+		}
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+	}))
+	defer srv.Close()
+
+	// 总流耗时 ~280ms 远超 140ms 的单次空闲窗口，但只要保持持续输出就不得被截断
+	m := NewOpenAIModel(OpenAIConfig{
+		BaseURL:   srv.URL + "/v1",
+		ModelName: "deepseek-reasoner",
+		Timeout:   140 * time.Millisecond,
+	})
+	req := &adkmodel.LLMRequest{
+		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "分析集群"}}}},
+	}
+	var got strings.Builder
+	var completed bool
+	for resp, err := range m.GenerateContent(context.Background(), req, true) {
+		if err != nil {
+			t.Fatalf("expected continuous long stream to succeed, got err: %v", err)
+		}
+		if resp.Partial && resp.Content != nil {
+			for _, p := range resp.Content.Parts {
+				got.WriteString(p.Text)
+			}
+		}
+		if resp.TurnComplete {
+			completed = true
+		}
+	}
+	if !completed || got.String() != "步骤1步骤2步骤3完成" {
+		t.Fatalf("unexpected streamed text: completed=%v got=%q", completed, got.String())
+	}
+}
+
+func TestOpenAIModelStreamAbortsOnIdleTimeout(t *testing.T) {
+	hangCh := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		flusher, _ := w.(http.Flusher)
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"开始\"}}]}\n\n"))
+		if flusher != nil {
+			flusher.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-hangCh:
+		}
+	}))
+	defer func() {
+		close(hangCh)
+		srv.Close()
+	}()
+
+	m := NewOpenAIModel(OpenAIConfig{
+		BaseURL:   srv.URL + "/v1",
+		ModelName: "deepseek-reasoner",
+		Timeout:   120 * time.Millisecond,
+	})
+	req := &adkmodel.LLMRequest{
+		Contents: []*genai.Content{{Role: "user", Parts: []*genai.Part{{Text: "分析"}}}},
+	}
+
+	var gotErr error
+	for _, err := range m.GenerateContent(context.Background(), req, true) {
+		if err != nil {
+			gotErr = err
+			break
+		}
+	}
+	if gotErr == nil || !strings.Contains(gotErr.Error(), "idle timeout") {
+		t.Fatalf("expected stream idle timeout error, got %v", gotErr)
 	}
 }

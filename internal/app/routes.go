@@ -1,7 +1,9 @@
 package app
 
 import (
+	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"aero-kube/internal/metrics"
@@ -37,9 +39,26 @@ func (a *App) registerRoutes(r *gin.Engine) {
 
 	api := r.Group("/api/v1")
 	{
+		var rateLimitStore cache.Cache
 		if a.cacheRuntime != nil && a.cacheRuntime.Store != nil {
-			readLimiter := middleware.RateLimit(a.cacheRuntime.Store, "global-read", 600, time.Minute)
-			writeLimiter := middleware.RateLimit(a.cacheRuntime.Store, "global-write", 120, time.Minute)
+			if a.cfg != nil && strings.EqualFold(strings.TrimSpace(a.cfg.Cache.Provider), "redis") {
+				rateLimitStore = a.cacheRuntime.Store
+			} else {
+				// PG 模式下全局高频限流改为进程内内存计数器，避免每次请求写入 PostgreSQL 造成写放大；
+				// ws-ticket 与登录失败计数等强一致安全状态仍使用共享 PG 存储。
+				memLimiter := cache.NewMemoryCache()
+				cleanupCtx, cancel := context.WithCancel(context.Background())
+				done := memLimiter.StartCleanup(cleanupCtx, time.Minute)
+				a.registerCloser(func() {
+					cancel()
+					<-done
+				})
+				rateLimitStore = memLimiter
+			}
+		}
+		if rateLimitStore != nil {
+			readLimiter := middleware.RateLimit(rateLimitStore, "global-read", 600, time.Minute)
+			writeLimiter := middleware.RateLimit(rateLimitStore, "global-write", 120, time.Minute)
 			api.Use(func(c *gin.Context) {
 				switch c.Request.Method {
 				case http.MethodGet, http.MethodHead, http.MethodOptions:

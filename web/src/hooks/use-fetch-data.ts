@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { type SetStateAction, useCallback, useEffect, useRef, useState } from 'react';
 
 type FetchDataRequestKey = string | number | boolean | null | undefined;
 
@@ -45,6 +45,12 @@ export function useFetchData<T>(
     }
   }, []);
 
+  // 写操作后立即局部更新列表状态，并递增请求序号防止先发未决的旧列表响应覆盖新状态
+  const mutate = useCallback((updater: SetStateAction<T | undefined>) => {
+    requestSequence.current += 1;
+    setData(updater);
+  }, []);
+
   useEffect(() => {
     let active = true;
     queueMicrotask(() => {
@@ -63,5 +69,6 @@ export function useFetchData<T>(
     isRefreshing: loading && data !== undefined,
     error,
     refetch: execute,
+    mutate,
   };
 }

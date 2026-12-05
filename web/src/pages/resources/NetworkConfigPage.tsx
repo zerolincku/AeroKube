@@ -106,6 +106,7 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
     loading,
     error,
     refetch: loadData,
+    mutate: mutateResourceData,
   } = useFetchData(fetchResources, {
     requestKey: `${selectedClusterId}:${selectedNamespace}:${resourceType}:${page}:${pageSize}:${search}`,
   });
@@ -633,6 +634,21 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
                       deleteTarget.name,
                     );
                   }
+                  mutateResourceData((prev) => {
+                    if (!prev) return prev;
+                    const matchTarget = (item: { namespace: string; name: string }) =>
+                      !(item.namespace === deleteTarget.namespace && item.name === deleteTarget.name);
+                    if (deleteTarget.kind === 'service') {
+                      const next = prev.services.filter(matchTarget);
+                      return { ...prev, services: next, total: Math.max(0, prev.total - (prev.services.length - next.length)) };
+                    }
+                    if (deleteTarget.kind === 'configmap') {
+                      const next = prev.configMaps.filter(matchTarget);
+                      return { ...prev, configMaps: next, total: Math.max(0, prev.total - (prev.configMaps.length - next.length)) };
+                    }
+                    const next = prev.secrets.filter(matchTarget);
+                    return { ...prev, secrets: next, total: Math.max(0, prev.total - (prev.secrets.length - next.length)) };
+                  });
                   toast.success(t('k8sResources.toast.deleted', { name: deleteTarget.name }));
                   setDeleteTarget(null);
                   void loadData();

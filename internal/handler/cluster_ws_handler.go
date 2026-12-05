@@ -23,24 +23,36 @@ const (
 	wsPongWait     = 90 * time.Second
 )
 
+func checkWebSocketOrigin(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return false
+	}
+	if strings.EqualFold(u.Host, r.Host) {
+		return true
+	}
+	// Release 模式下严格禁止跨站 localhost/127.0.0.1 来源，仅开发/测试模式放行本地调试前端。
+	if gin.Mode() == gin.ReleaseMode {
+		return false
+	}
+	host := u.Hostname()
+	return host == "localhost" || host == "127.0.0.1"
+}
+
 var podExecUpgrader = websocket.Upgrader{
 	ReadBufferSize:  4096,
 	WriteBufferSize: 4096,
-	CheckOrigin: func(r *http.Request) bool {
-		origin := strings.TrimSpace(r.Header.Get("Origin"))
-		if origin == "" {
-			return true
-		}
-		u, err := url.Parse(origin)
-		if err != nil {
-			return false
-		}
-		if strings.EqualFold(u.Host, r.Host) {
-			return true
-		}
-		host := u.Hostname()
-		return host == "localhost" || host == "127.0.0.1"
-	},
+	CheckOrigin:     checkWebSocketOrigin,
 }
 
 type wsExecInbound struct {

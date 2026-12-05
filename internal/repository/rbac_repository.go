@@ -393,9 +393,37 @@ func (repo *RBACRepository) Audits(ctx context.Context, query model.RBACQuery) (
 	return page, rows.Err()
 }
 
+// SessionUserWithRole 根据未过期会话的令牌哈希查询有效用户及其有效角色编码（优先 superadmin）。
+func (repo *RBACRepository) SessionUserWithRole(ctx context.Context, hash string) (model.RBACUser, string, error) {
+	row := repo.db.QueryRow(ctx, `
+		SELECT `+rbacUserColumns+`, COALESCE((
+			SELECT r.code
+			FROM rbac_user_roles ur
+			JOIN rbac_roles r ON r.id = ur.role_id
+			WHERE ur.user_id = rbac_users.id AND r.enabled
+			ORDER BY CASE WHEN r.code = 'superadmin' THEN 0 ELSE 1 END, r.created_at ASC, r.id ASC
+			LIMIT 1
+		), '')
+		FROM rbac_users
+		WHERE enabled AND deleted_at IS NULL
+		  AND id=(SELECT user_id FROM rbac_sessions WHERE token_hash=$1 AND expires_at>statement_timestamp())
+	`, hash)
+	var (
+		user model.RBACUser
+		role string
+	)
+	err := row.Scan(
+		&user.ID, &user.Username, &user.DisplayName, &user.PasswordHash,
+		&user.Enabled, &user.Version, &user.CreatedAt, &user.UpdatedAt, &user.MustChangePassword,
+		&role,
+	)
+	return user, role, rbacError(err)
+}
+
 // SessionUser 根据未过期会话的令牌哈希查询有效用户。
 func (repo *RBACRepository) SessionUser(ctx context.Context, hash string) (model.RBACUser, error) {
-	return scanRBACUser(repo.db.QueryRow(ctx, "SELECT "+rbacUserColumns+" FROM rbac_users WHERE enabled AND deleted_at IS NULL AND id=(SELECT user_id FROM rbac_sessions WHERE token_hash=$1 AND expires_at>statement_timestamp())", hash))
+	user, _, err := repo.SessionUserWithRole(ctx, hash)
+	return user, err
 }
 
 // Logout 删除指定令牌哈希对应的会话。

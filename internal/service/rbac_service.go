@@ -226,11 +226,17 @@ func (service *RBACService) Authenticate(ctx context.Context, token string) (mod
 	if _, err := hex.DecodeString(token); err != nil {
 		return model.UserContext{}, rbacServiceError(repository.ErrRBACUnauthorized)
 	}
-	user, err := service.repo.SessionUser(ctx, rbacTokenHash(token))
+	user, role, err := service.repo.SessionUserWithRole(ctx, rbacTokenHash(token))
 	if errors.Is(err, repository.ErrRBACNotFound) {
 		err = repository.ErrRBACUnauthorized
 	}
-	return model.UserContext{UserID: user.ID, Username: user.Username, SessionHash: rbacTokenHash(token), MustChangePassword: user.MustChangePassword}, rbacServiceError(err)
+	return model.UserContext{
+		UserID:             user.ID,
+		Username:           user.Username,
+		Role:               role,
+		SessionHash:        rbacTokenHash(token),
+		MustChangePassword: user.MustChangePassword,
+	}, rbacServiceError(err)
 }
 
 // Authorize 按数据库当前状态检查用户权限。

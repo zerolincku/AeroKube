@@ -165,6 +165,7 @@ export default function PodListPage() {
     loading,
     error,
     refetch: loadData,
+    mutate: mutatePageData,
   } = useFetchData(fetchPodOrEvents, {
     requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${eventTypeFilter}:${nodeFilter}:${labelSelector}`,
   });
@@ -808,6 +809,17 @@ export default function PodListPage() {
                     deleteTarget.namespace,
                     deleteTarget.name,
                   );
+                  mutatePageData((prev) => {
+                    if (!prev) return prev;
+                    const nextPods = prev.pods.filter(
+                      (p) => !(p.namespace === deleteTarget.namespace && p.name === deleteTarget.name),
+                    );
+                    return {
+                      ...prev,
+                      pods: nextPods,
+                      total: Math.max(0, prev.total - (prev.pods.length - nextPods.length)),
+                    };
+                  });
                   toast.success(t('pods.toast.deleted', { name: deleteTarget.name }));
                   setDeleteTarget(null);
                   void loadData();

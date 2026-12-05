@@ -234,6 +234,34 @@ func (q *RabbitMQQueue) AckTopic(ctx context.Context, topic string, subscriber s
 	return q.ackQueue(ctx, topicSubscriberQueueName(topic, subscriber), messageID)
 }
 
+// Extend 延长在途 RabbitMQ 消息的可见性超时时间（防止处理超时被提前 Nack 重投）。
+func (q *RabbitMQQueue) Extend(ctx context.Context, queueName string, messageID string, visibilityTimeout time.Duration) error {
+	if strings.TrimSpace(queueName) == "" {
+		return fmt.Errorf("queue name is required")
+	}
+	if visibilityTimeout <= 0 {
+		return fmt.Errorf("visibility timeout must be greater than 0")
+	}
+	if q == nil || q.conn == nil {
+		return fmt.Errorf("rabbitmq queue connection is required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return q.extendPending(queueName, messageID, visibilityTimeout)
+}
+
+// ExtendTopic 延长 Topic 订阅消息的可见性超时时间。
+func (q *RabbitMQQueue) ExtendTopic(ctx context.Context, topic string, subscriber string, messageID string, visibilityTimeout time.Duration) error {
+	if strings.TrimSpace(topic) == "" {
+		return fmt.Errorf("topic is required")
+	}
+	if strings.TrimSpace(subscriber) == "" {
+		return fmt.Errorf("subscriber is required")
+	}
+	return q.Extend(ctx, topicSubscriberQueueName(topic, subscriber), messageID, visibilityTimeout)
+}
+
 func (q *RabbitMQQueue) receiveQueue(ctx context.Context, queueName string, visibilityTimeout time.Duration, limit int32) ([]Message, error) {
 	if visibilityTimeout <= 0 {
 		return nil, fmt.Errorf("visibility timeout must be greater than 0")
@@ -414,14 +442,45 @@ func (q *RabbitMQQueue) expirePending(key string) {
 	if !ok {
 		return
 	}
+	pending.mu.Lock()
+	pending.closed = true
+	pending.mu.Unlock()
 	pending.once.Do(func() {
 		_ = pending.delivery.Nack(false, true)
 		_ = pending.ch.Close()
 	})
 }
 
+func (q *RabbitMQQueue) extendPending(queueName string, messageID string, visibilityTimeout time.Duration) error {
+	if err := q.beginOperation(); err != nil {
+		return err
+	}
+	defer q.endOperation()
+
+	key := q.pendingKey(queueName, messageID)
+	value, ok := q.pending.Load(key)
+	if !ok {
+		return fmt.Errorf("rabbitmq message is not pending: %s", messageID)
+	}
+	pending, ok := value.(*pendingRabbitMessage)
+	if !ok {
+		return fmt.Errorf("rabbitmq pending message has unexpected type")
+	}
+	pending.mu.Lock()
+	defer pending.mu.Unlock()
+	if pending.closed || pending.timer == nil || !pending.timer.Stop() {
+		return fmt.Errorf("rabbitmq message is not pending: %s", messageID)
+	}
+	pending.timer.Reset(visibilityTimeout)
+	return nil
+}
+
 func (q *RabbitMQQueue) stopPendingTimer(pending *pendingRabbitMessage) {
-	if pending.timer != nil && pending.timer.Stop() {
+	pending.mu.Lock()
+	pending.closed = true
+	stopped := pending.timer != nil && pending.timer.Stop()
+	pending.mu.Unlock()
+	if stopped {
 		q.pendingTimers.Done()
 	}
 }
@@ -435,6 +494,8 @@ func (q *RabbitMQQueue) newMessageID() string {
 }
 
 type pendingRabbitMessage struct {
+	mu       sync.Mutex
+	closed   bool
 	ch       *amqp.Channel
 	delivery amqp.Delivery
 	timer    *time.Timer

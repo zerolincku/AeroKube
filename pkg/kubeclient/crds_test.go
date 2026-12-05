@@ -5,10 +5,12 @@ import (
 	"strings"
 	"testing"
 
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestCRDsAndCustomObjectsCRUD(t *testing.T) {
@@ -138,4 +140,47 @@ func TestCRDsAndCustomObjectsCRUD(t *testing.T) {
 	if len(afterDelete) != 0 {
 		t.Fatalf("expected 0 objects after delete, got %d", len(afterDelete))
 	}
+
+	// Verify ResourceVersion backfill & strict YAML checks
+	seeded := isvcObj.DeepCopy()
+	seeded.SetResourceVersion("42")
+	dynClient2 := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(
+		scheme,
+		map[schema.GroupVersionResource]string{
+			crdGVR: "CustomResourceDefinitionList",
+			{Group: "serving.kserve.io", Version: "v1beta1", Resource: "inferenceservices"}: "InferenceServiceList",
+		},
+		crdObj,
+		seeded,
+	)
+	var seenRV string
+	dynClient2.PrependReactor("update", "inferenceservices", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		upd := action.(k8stesting.UpdateAction)
+		seenRV = upd.GetObject().(*unstructured.Unstructured).GetResourceVersion()
+		return false, nil, nil
+	})
+	noRVYAML := `apiVersion: serving.kserve.io/v1beta1
+kind: InferenceService
+metadata:
+  name: qwen-7b
+  namespace: ml
+spec:
+  predictor:
+    minReplicas: 3
+`
+	if _, err := ApplyCustomObjectYAML(ctx, dynClient2, crds[0], "", "ml", "qwen-7b", noRVYAML); err != nil {
+		t.Fatalf("ApplyCustomObjectYAML without resourceVersion failed: %v", err)
+	}
+	if seenRV != "42" {
+		t.Fatalf("expected backfilled resourceVersion '42', got %q", seenRV)
+	}
+	dupKeyYAML := noRVYAML + "spec:\n  predictor:\n    minReplicas: 4\n"
+	if _, err := ApplyCustomObjectYAML(ctx, dynClient2, crds[0], "", "ml", "qwen-7b", dupKeyYAML); err == nil {
+		t.Fatalf("expected duplicate top-level YAML key to be rejected")
+	}
+	badMetaYAML := strings.Replace(noRVYAML, "namespace: ml", "namespace: ml\n  namespce: typo", 1)
+	if _, err := ApplyCustomObjectYAML(ctx, dynClient2, crds[0], "", "ml", "qwen-7b", badMetaYAML); err == nil {
+		t.Fatalf("expected unknown metadata field to be rejected")
+	}
+	_ = metav1.ObjectMeta{}
 }

@@ -207,6 +207,42 @@ func (q *PostgresQueue) AckTopic(ctx context.Context, topic string, subscriber s
 	return q.Ack(ctx, topicSubscriberQueueName(topic, subscriber), messageID)
 }
 
+// Extend 延长队列消息的可见性超时时间，防止长任务执行期间超时重投。
+func (q *PostgresQueue) Extend(ctx context.Context, queueName string, messageID string, visibilityTimeout time.Duration) error {
+	if strings.TrimSpace(queueName) == "" {
+		return fmt.Errorf("queue name is required")
+	}
+	if visibilityTimeout <= 0 {
+		return fmt.Errorf("visibility timeout must be greater than 0")
+	}
+	id, err := strconv.ParseInt(messageID, 10, 64)
+	if err != nil {
+		return fmt.Errorf("message id is invalid: %w", err)
+	}
+	if q == nil || q.pool == nil {
+		return fmt.Errorf("postgres queue pool is required")
+	}
+	tag, err := q.pool.Exec(ctx, "SELECT 1 FROM pgmq.set_vt($1::text, $2::bigint, $3::integer)", queueName, id, durationSecondsCeil(visibilityTimeout))
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("pgmq message is not pending: %s", messageID)
+	}
+	return nil
+}
+
+// ExtendTopic 延长 Topic 订阅消息的可见性超时时间。
+func (q *PostgresQueue) ExtendTopic(ctx context.Context, topic string, subscriber string, messageID string, visibilityTimeout time.Duration) error {
+	if strings.TrimSpace(topic) == "" {
+		return fmt.Errorf("topic is required")
+	}
+	if strings.TrimSpace(subscriber) == "" {
+		return fmt.Errorf("subscriber is required")
+	}
+	return q.Extend(ctx, topicSubscriberQueueName(topic, subscriber), messageID, visibilityTimeout)
+}
+
 func (q *PostgresQueue) ensureTopicSubscription(ctx context.Context, topic string, queueName string) error {
 	if err := q.ensureQueue(ctx, queueName); err != nil {
 		return err

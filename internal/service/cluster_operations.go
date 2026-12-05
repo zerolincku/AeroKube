@@ -15,7 +15,6 @@ import (
 	"aero-kube/pkg/sshclient"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/client-go/kubernetes"
 )
 
 // NodeSSHProfileStore 定义节点加密 SSH 配置的可选持久化接口。
@@ -37,6 +36,7 @@ func (s *ClusterService) DeletePod(ctx context.Context, clusterID, namespace, po
 	if err := kubeclient.DeletePod(ctx, client, namespace, podName); err != nil {
 		return mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourcePods)
 	_ = s.store.RecordAudit(ctx, "pods.delete", fmt.Sprintf("%s/%s/%s", cluster.Code, namespace, podName), map[string]any{
 		"target_snapshot": map[string]any{
 			"cluster":   cluster.Code,
@@ -89,6 +89,7 @@ func (s *ClusterService) RollbackDeployment(ctx context.Context, clusterID, name
 	if err != nil {
 		return model.WorkloadItem{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, workloadCacheResources(kubeclient.WorkloadKindDeployments)...)
 	_ = s.store.RecordAudit(ctx, "workloads.rollback", fmt.Sprintf("%s/%s/deployments/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{
 			"cluster":   cluster.Code,
@@ -117,6 +118,7 @@ func (s *ClusterService) ApplyWorkloadYAML(ctx context.Context, clusterID, names
 	if err != nil {
 		return model.WorkloadDetail{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, workloadCacheResources(kind)...)
 	_ = s.store.RecordAudit(ctx, "workloads.yaml.apply", fmt.Sprintf("%s/%s/%s/%s", cluster.Code, namespace, kind, name), map[string]any{
 		"target_snapshot": map[string]any{
 			"cluster":   cluster.Code,
@@ -159,25 +161,9 @@ func (s *ClusterService) StreamPodLogs(
 	if _, err := s.requireNamespaceRead(ctx, clusterID, namespace); err != nil {
 		return err
 	}
-	cluster, err := s.store.GetByID(ctx, clusterID)
+	_, _, client, err := s.activeClusterWatchClients(ctx, clusterID, "目标集群已停用，无法打开实时日志流")
 	if err != nil {
-		return mapStoreErr(err)
-	}
-	if !cluster.Enabled || cluster.Status == "disabled" {
-		return response.BadRequest("目标集群已停用，无法打开实时日志流", nil)
-	}
-	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
-	if err != nil {
-		return response.Internal("解密集群凭证失败", err)
-	}
-	// 日志长流不能设置短 HTTP Client Timeout，否则 15s 后会被主动切断
-	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 0)
-	if err != nil {
-		return mapKubeconfigErr(err)
-	}
-	client, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return response.Internal("初始化 Kubernetes 客户端失败", err)
+		return err
 	}
 	if err := kubeclient.StreamPodLogs(ctx, client, namespace, podName, kubeclient.PodLogsParams{
 		Container:    query.Container,
@@ -229,24 +215,9 @@ func (s *ClusterService) ExecPod(
 	if err != nil {
 		return err
 	}
-	cluster, err := s.store.GetByID(ctx, clusterID)
+	cluster, restCfg, client, err := s.activeClusterWatchClients(ctx, clusterID, "目标集群已停用，无法打开 Pod 终端")
 	if err != nil {
-		return mapStoreErr(err)
-	}
-	if !cluster.Enabled || cluster.Status == "disabled" {
-		return response.BadRequest("目标集群已停用，无法打开 Pod 终端", nil)
-	}
-	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
-	if err != nil {
-		return response.Internal("解密集群凭证失败", err)
-	}
-	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 0)
-	if err != nil {
-		return mapKubeconfigErr(err)
-	}
-	client, err := kubernetes.NewForConfig(restCfg)
-	if err != nil {
-		return response.Internal("初始化 Kubernetes 客户端失败", err)
+		return err
 	}
 
 	_ = s.store.RecordAudit(ctx, "pods.exec", fmt.Sprintf("%s/%s/%s", cluster.Code, namespace, podName), map[string]any{

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"strings"
-	"time"
 
 	"aero-kube/internal/model"
 	"aero-kube/internal/response"
@@ -34,6 +33,7 @@ func (s *ClusterService) DrainNode(ctx context.Context, clusterID, nodeName stri
 	if err != nil {
 		return model.NodeDrainResult{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNodes, kubeclient.CacheResourcePods)
 	failed := make([]model.NodeDrainPodFailure, 0, len(res.FailedPods))
 	for _, f := range res.FailedPods {
 		failed = append(failed, model.NodeDrainPodFailure{
@@ -81,6 +81,7 @@ func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, node
 	if err != nil {
 		return model.ClusterNode{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNodes)
 	_ = s.store.RecordAudit(ctx, "clusters.node.update", fmt.Sprintf("%s/%s", cluster.Code, nodeName), map[string]any{
 		"target_snapshot": map[string]any{
 			"cluster":      cluster.Code,
@@ -175,17 +176,9 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 	if err != nil {
 		return model.ApplyYAMLResult{}, err
 	}
-	cluster, handle, err := s.activeClusterHandle(ctx, clusterID)
+	cluster, handle, restCfg, err := s.activeClusterRestConfig(ctx, clusterID)
 	if err != nil {
 		return model.ApplyYAMLResult{}, err
-	}
-	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
-	if err != nil {
-		return model.ApplyYAMLResult{}, response.Internal("解密集群凭证失败", err)
-	}
-	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 30*time.Second)
-	if err != nil {
-		return model.ApplyYAMLResult{}, mapKubeconfigErr(err)
 	}
 
 	actor, hasActor := model.UserFromContext(ctx)
@@ -252,6 +245,11 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 	}
 
 	if !input.DryRun {
+		for _, it := range res.Items {
+			if cacheRes := appliedCacheResources(it.Kind); len(cacheRes) > 0 {
+				s.invalidateHandleCache(cluster, it.Namespace, cacheRes...)
+			}
+		}
 		_ = s.store.RecordAudit(ctx, "resources.yaml.apply", cluster.Code, map[string]any{
 			"target_snapshot": map[string]any{
 				"cluster":   cluster.Code,
@@ -282,6 +280,7 @@ func (s *ClusterService) DeleteWorkload(ctx context.Context, clusterID, namespac
 	if err := kubeclient.DeleteWorkload(ctx, client, kind, namespace, name); err != nil {
 		return mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, workloadCacheResources(kind)...)
 	_ = s.store.RecordAudit(ctx, "workloads.delete", fmt.Sprintf("%s/%s/%s/%s", cluster.Code, namespace, kind, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": string(kind), "name": name},
 	})
@@ -300,6 +299,7 @@ func (s *ClusterService) DeleteService(ctx context.Context, clusterID, namespace
 	if err := kubeclient.DeleteService(ctx, client, namespace, name); err != nil {
 		return mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceServices)
 	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/services/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Service", "name": name},
 	})
@@ -318,6 +318,7 @@ func (s *ClusterService) DeleteIngress(ctx context.Context, clusterID, namespace
 	if err := kubeclient.DeleteIngress(ctx, client, namespace, name); err != nil {
 		return mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceIngresses)
 	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/ingresses/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Ingress", "name": name},
 	})
@@ -336,6 +337,7 @@ func (s *ClusterService) DeleteConfigMap(ctx context.Context, clusterID, namespa
 	if err := kubeclient.DeleteConfigMap(ctx, client, namespace, name); err != nil {
 		return mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceConfigMaps)
 	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/configmaps/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "ConfigMap", "name": name},
 	})
@@ -372,6 +374,7 @@ func (s *ClusterService) DeletePVC(ctx context.Context, clusterID, namespace, na
 	if err := kubeclient.DeletePVC(ctx, client, namespace, name); err != nil {
 		return mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourcePVCs)
 	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/%s/pvcs/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "PVC", "name": name},
 	})
@@ -390,6 +393,7 @@ func (s *ClusterService) DeleteStorageClass(ctx context.Context, clusterID, name
 	if err := kubeclient.DeleteStorageClass(ctx, client, name); err != nil {
 		return mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceStorageClasses)
 	_ = s.store.RecordAudit(ctx, "resources.delete", fmt.Sprintf("%s/storageclasses/%s", cluster.Code, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "kind": "StorageClass", "name": name},
 	})
@@ -409,6 +413,7 @@ func (s *ClusterService) ApplyServiceYAML(ctx context.Context, clusterID, namesp
 	if err != nil {
 		return model.ServiceDetail{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceServices)
 	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/services/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Service", "name": name},
 	})
@@ -438,6 +443,7 @@ func (s *ClusterService) ApplyIngressYAML(ctx context.Context, clusterID, namesp
 	if err != nil {
 		return model.IngressDetail{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceIngresses)
 	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/ingresses/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "Ingress", "name": name},
 	})
@@ -462,6 +468,7 @@ func (s *ClusterService) ApplyConfigMapYAML(ctx context.Context, clusterID, name
 	if err != nil {
 		return model.ConfigMapDetail{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceConfigMaps)
 	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/configmaps/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "ConfigMap", "name": name},
 	})
@@ -486,6 +493,7 @@ func (s *ClusterService) UpdateConfigMapData(ctx context.Context, clusterID, nam
 	if err != nil {
 		return model.ConfigMapDetail{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourceConfigMaps)
 	_ = s.store.RecordAudit(ctx, "resources.config.update", fmt.Sprintf("%s/%s/configmaps/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "ConfigMap", "name": name, "keys_count": len(detail.Data)},
 	})
@@ -556,6 +564,7 @@ func (s *ClusterService) ApplyPVCYAML(ctx context.Context, clusterID, namespace,
 	if err != nil {
 		return model.PVCDetail{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, namespace, kubeclient.CacheResourcePVCs)
 	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/%s/pvcs/%s", cluster.Code, namespace, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "namespace": namespace, "kind": "PVC", "name": name},
 	})
@@ -579,6 +588,7 @@ func (s *ClusterService) ApplyStorageClassYAML(ctx context.Context, clusterID, n
 	if err != nil {
 		return model.StorageClassDetail{}, mapResourceErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceStorageClasses)
 	_ = s.store.RecordAudit(ctx, "resources.yaml.apply", fmt.Sprintf("%s/storageclasses/%s", cluster.Code, name), map[string]any{
 		"target_snapshot": map[string]any{"cluster": cluster.Code, "kind": "StorageClass", "name": name},
 	})

@@ -38,6 +38,11 @@ func New(ctx context.Context, cfg *config.Config) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	if recovered, recErr := st.FailOrphanedRunningRuns(ctx); recErr != nil {
+		slog.Warn("recover orphaned ai runs failed", "err", recErr)
+	} else if recovered > 0 {
+		slog.Info("recovered orphaned ai runs on startup", "count", recovered)
+	}
 	cipher, err := crypto.NewCipher(cfg.Security.EncryptionKey, strings.EqualFold(cfg.Server.Mode, "release"))
 	if err != nil {
 		st.Close()

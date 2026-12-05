@@ -154,3 +154,64 @@ func TestWorkerConcurrentStartClose(t *testing.T) {
 		w.Close()
 	}
 }
+
+type mockExtendableFetcher struct {
+	mockFetcher
+	extended atomic.Int32
+}
+
+func (m *mockExtendableFetcher) Extend(_ context.Context, _ Message, _ time.Duration) error {
+	m.extended.Add(1)
+	return nil
+}
+
+func TestWorkerRenewsVisibilityDuringLongHandler(t *testing.T) {
+	t.Parallel()
+
+	fetcher := &mockExtendableFetcher{
+		mockFetcher: mockFetcher{
+			messages: []Message{{ID: "long-1", Payload: []byte("long")}},
+		},
+	}
+
+	var done atomic.Bool
+	w := newWorker(
+		fetcher,
+		func(_ context.Context, _ Message) error {
+			time.Sleep(180 * time.Millisecond)
+			done.Store(true)
+			return nil
+		},
+		WithConcurrency(1),
+		WithWorkerVisibilityTimeout(120*time.Millisecond),
+		WithPollInterval(10*time.Millisecond),
+	)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := w.Start(ctx); err != nil {
+		t.Fatalf("start worker: %v", err)
+	}
+	for i := 0; i < 60; i++ {
+		fetcher.mu.Lock()
+		ackedLen := len(fetcher.acked)
+		fetcher.mu.Unlock()
+		if ackedLen > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	w.Close()
+
+	if !done.Load() {
+		t.Fatal("expected handler to complete")
+	}
+	if fetcher.extended.Load() < 2 {
+		t.Fatalf("expected visibility extension to be called >=2 times, got %d", fetcher.extended.Load())
+	}
+	fetcher.mu.Lock()
+	defer fetcher.mu.Unlock()
+	if len(fetcher.acked) != 1 {
+		t.Fatalf("expected 1 acked message, got %d", len(fetcher.acked))
+	}
+}

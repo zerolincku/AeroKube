@@ -77,7 +77,20 @@ func (r *ClusterRepository) ReplaceRoleClusterScopes(
 	}
 	actorID, hasActor := model.UserFromContext(ctx)
 	if isBuiltin && hasActor && strings.TrimSpace(actorID.UserID) != "" && actorID.Role != "superadmin" {
-		return nil, errors.New("内置角色的数据权限仅允许超级管理员修改")
+		// 若调用方上下文未携带 Role，直接在当前事务内依据最新数据库角色关系二次核验是否具备启用的 superadmin 角色
+		var isActorAdmin bool
+		if adminErr := tx.QueryRow(ctx, `
+			SELECT EXISTS(
+				SELECT 1
+				FROM rbac_users u
+				JOIN rbac_user_roles ur ON ur.user_id = u.id
+				JOIN rbac_roles r ON r.id = ur.role_id
+				WHERE u.id = $1::uuid AND u.enabled AND u.deleted_at IS NULL
+				  AND r.enabled AND r.code = 'superadmin'
+			)
+		`, strings.TrimSpace(actorID.UserID)).Scan(&isActorAdmin); adminErr != nil || !isActorAdmin {
+			return nil, errors.New("内置角色的数据权限仅允许超级管理员修改")
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `DELETE FROM rbac_role_cluster_scopes WHERE role_id = $1::uuid`, roleID); err != nil {

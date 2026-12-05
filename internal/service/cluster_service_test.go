@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -9,12 +11,18 @@ import (
 	"aero-kube/internal/repository"
 	"aero-kube/pkg/kubeclient"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 type memoryClusterStore struct {
@@ -250,5 +258,119 @@ users:
 	}
 	if _, err := svc.ListNodes(ctx, created.ID); err == nil {
 		t.Fatalf("expected disabled cluster to block ListNodes")
+	}
+}
+
+func TestClusterServiceWriteBypassAndRestrictedWatchFallback(t *testing.T) {
+	replicas := int32(1)
+	fakeK8s := fake.NewClientset(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "kube-system", UID: types.UID("uid-stale-test")}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "team-a"}},
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "web", Namespace: "team-a"},
+			Spec:       appsv1.DeploymentSpec{Replicas: &replicas},
+			Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
+		},
+		&corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "pod-1", Namespace: "team-a"},
+			Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		},
+	)
+
+	// 导入完成后开启模拟受限凭证：全集群 list pods 报 403，命名空间 team-a list pods 正常
+	var forbidClusterPods atomic.Bool
+	fakeK8s.PrependReactor("list", "pods", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if forbidClusterPods.Load() && action.GetNamespace() == "" {
+			return true, nil, apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("cluster pods list forbidden"))
+		}
+		return false, nil, nil
+	})
+	// 使用静默 Watch 模拟 Watch 异步延迟（不主动推送 Update 事件，验证写入后立刻读不回闪旧副本数）
+	silentWatch := watch.NewFake()
+	t.Cleanup(silentWatch.Stop)
+	fakeK8s.PrependWatchReactor("deployments", func(_ k8stesting.Action) (bool, watch.Interface, error) {
+		return true, silentWatch, nil
+	})
+
+	mgr := kubeclient.NewManagerWithOptions(5*time.Second, func(raw []byte, proxy string, insecure bool, timeout time.Duration) (kubernetes.Interface, string, error) {
+		_, serverURL, err := kubeclient.ParseAndValidateKubeconfig(raw, proxy, insecure, timeout)
+		if err != nil {
+			return nil, "", err
+		}
+		return fakeK8s, serverURL, nil
+	}, kubeclient.ManagerOptions{
+		IdleTTL:     time.Hour,
+		MaxClusters: 4,
+		SyncTimeout: 2 * time.Second,
+	})
+	defer mgr.Close()
+
+	store := newMemoryClusterStore()
+	svc, err := NewClusterService(store, ClusterOptions{
+		EncryptionKey: "unit-test-secret-key",
+		ClientManager: mgr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	validKubeconfig := `apiVersion: v1
+kind: Config
+current-context: local
+clusters:
+  - name: local
+    cluster:
+      server: https://10.20.30.40:6443
+      insecure-skip-tls-verify: true
+contexts:
+  - name: local
+    context:
+      cluster: local
+      user: admin
+users:
+  - name: admin
+    user:
+      token: valid-token
+`
+	ctx := model.WithUser(context.Background(), model.UserContext{
+		UserID:   "22222222-2222-2222-2222-222222222222",
+		Username: "admin",
+		Role:     "superadmin",
+	})
+	created, err := svc.Create(ctx, model.ClusterCreateInput{
+		Code:        "restricted-01",
+		Name:        "受限凭证集群",
+		Environment: "prod",
+		Kubeconfig:  validKubeconfig,
+	})
+	if err != nil {
+		t.Fatalf("Create failed: %v", err)
+	}
+
+	// 1. 预热 deployments Informer 缓存（DesiredReplicas = 1, Paused = false）
+	page1, err := svc.ListWorkloads(ctx, created.ID, "team-a", "deployments", model.ResourceListQuery{})
+	if err != nil || len(page1.Items) != 1 || page1.Items[0].DesiredReplicas != 1 || page1.Items[0].Paused {
+		t.Fatalf("initial ListWorkloads failed: err=%v page=%+v", err, page1)
+	}
+
+	// 2. 暂停 Deployment；即使 Watch 尚未推送更新，立即 ListWorkloads 必须绕过写后陈旧缓存看到 Paused = true
+	if _, err := svc.SetWorkloadSuspended(ctx, created.ID, "team-a", "deployments", "web", model.WorkloadSuspendInput{Suspended: true}); err != nil {
+		t.Fatalf("SetWorkloadSuspended failed: %v", err)
+	}
+	page2, err := svc.ListWorkloads(ctx, created.ID, "team-a", "deployments", model.ResourceListQuery{})
+	if err != nil || len(page2.Items) != 1 || !page2.Items[0].Paused {
+		t.Fatalf("expected ListWorkloads after SetWorkloadSuspended to reflect Paused=true immediately, got err=%v page=%+v", err, page2)
+	}
+
+	// 3. 受限凭证下 ListPods("team-a") 应在 Watch 403 后快速回落命名空间直连，不得死等 2s SyncTimeout
+	forbidClusterPods.Store(true)
+	start := time.Now()
+	podsPage, err := svc.ListPods(ctx, created.ID, "team-a", model.PodQuery{})
+	elapsed := time.Since(start)
+	if err != nil || len(podsPage.Items) != 1 || podsPage.Items[0].Name != "pod-1" {
+		t.Fatalf("expected restricted ListPods to succeed via fallback, got err=%v page=%+v", err, podsPage)
+	}
+	if elapsed > 600*time.Millisecond {
+		t.Fatalf("expected 403 fallback <600ms instead of SyncTimeout wait, elapsed=%v", elapsed)
 	}
 }

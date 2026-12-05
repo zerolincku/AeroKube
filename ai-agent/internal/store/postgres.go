@@ -495,19 +495,61 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, 
 
 func (s *Store) CreateRun(ctx context.Context, sessionID, userID, mode string) (Run, error) {
 	var r Run
-	err := s.pool.QueryRow(ctx, `
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return r, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	// 行级锁串行化同一会话的 Run 创建，避免多副本或并发点击导致同会话同时运行多个 Run
+	var lockedID string
+	if err := tx.QueryRow(ctx, `
+		SELECT id::text
+		FROM ai_sessions
+		WHERE id = $1::uuid AND user_id = $2::uuid
+		FOR UPDATE
+	`, sessionID, userID).Scan(&lockedID); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return r, ErrNotFound
+		}
+		return r, err
+	}
+
+	var hasRunning bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM ai_runs
+			WHERE session_id = $1::uuid AND status = $2
+		)
+	`, sessionID, RunStatusRunning).Scan(&hasRunning); err != nil {
+		return r, err
+	}
+	if hasRunning {
+		return r, ErrConflict
+	}
+
+	if err := tx.QueryRow(ctx, `
 		INSERT INTO ai_runs (session_id, user_id, execution_mode, status)
-		VALUES ($1::uuid, $2::uuid, $3, 'running')
+		VALUES ($1::uuid, $2::uuid, $3, $4)
 		RETURNING id::text, session_id::text, user_id::text, execution_mode, status,
 		          error_message, step_count, write_count, started_at, finished_at
-	`, sessionID, userID, mode).Scan(
+	`, sessionID, userID, mode, RunStatusRunning).Scan(
 		&r.ID, &r.SessionID, &r.UserID, &r.ExecutionMode, &r.Status,
 		&r.ErrorMessage, &r.StepCount, &r.WriteCount, &r.StartedAt, &r.FinishedAt,
-	)
-	if err == nil {
-		_ = s.SetSessionRunStatus(ctx, sessionID, RunStatusRunning)
+	); err != nil {
+		return r, err
 	}
-	return r, err
+	if _, err := tx.Exec(ctx, `
+		UPDATE ai_sessions
+		SET last_run_status = $2, updated_at = now()
+		WHERE id = $1::uuid
+	`, sessionID, RunStatusRunning); err != nil {
+		return r, err
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return r, err
+	}
+	return r, nil
 }
 
 func (s *Store) GetRun(ctx context.Context, runID, userID string) (Run, error) {
@@ -549,6 +591,40 @@ func (s *Store) UpdateRunStatus(ctx context.Context, runID, sessionID, status, e
 		}
 	}
 	return s.SetSessionRunStatus(ctx, sessionID, status)
+}
+
+// FailOrphanedRunningRuns 在 ai-agent 服务启动时将崩溃前残留的孤立 running 任务统一标记为 failed。
+func (s *Store) FailOrphanedRunningRuns(ctx context.Context) (int64, error) {
+	rows, err := s.pool.Query(ctx, `
+		UPDATE ai_runs
+		SET status = $1,
+		    error_message = 'AI 服务实例已重启，上次运行被中断',
+		    finished_at = now()
+		WHERE status = $2
+		RETURNING session_id::text
+	`, RunStatusFailed, RunStatusRunning)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	seenSessions := make(map[string]struct{})
+	var count int64
+	for rows.Next() {
+		var sid string
+		if scanErr := rows.Scan(&sid); scanErr != nil {
+			return count, scanErr
+		}
+		count++
+		seenSessions[sid] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return count, err
+	}
+	for sid := range seenSessions {
+		_ = s.SetSessionRunStatus(ctx, sid, RunStatusFailed)
+	}
+	return count, nil
 }
 
 func (s *Store) ListActiveRuns(ctx context.Context, userID string) ([]Run, error) {

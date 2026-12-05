@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"aero-kube/internal/model"
 
@@ -86,6 +87,11 @@ func (r *TaskRepository) GetByID(ctx context.Context, id string) (model.AsyncTas
 	return t, nil
 }
 
+// SupportsScopedList 表明 TaskRepository 支持在 SQL 层直接下推数据范围过滤与分页。
+func (*TaskRepository) SupportsScopedList() bool {
+	return true
+}
+
 // List 按条件分页查询异步任务列表。
 func (r *TaskRepository) List(ctx context.Context, query model.AsyncTaskQuery) (model.RBACPage[model.AsyncTask], error) {
 	if r == nil || r.pool == nil {
@@ -104,8 +110,39 @@ func (r *TaskRepository) List(ctx context.Context, query model.AsyncTaskQuery) (
 	}
 
 	conds := []string{"1=1"}
-	args := make([]any, 0, 6)
+	args := make([]any, 0, 10)
 	argIdx := 1
+
+	if query.FilterScope {
+		var scopeParts []string
+		if uid := strings.TrimSpace(query.ViewerUserID); uid != "" {
+			args = append(args, uid)
+			uidArg := fmt.Sprintf("$%d::uuid", argIdx)
+			argIdx++
+			scopeParts = append(scopeParts, fmt.Sprintf("(cluster_id IS NULL AND created_by = %s)", uidArg))
+			if len(query.AllowedClusterIDs) > 0 {
+				args = append(args, query.AllowedClusterIDs)
+				allowedArg := fmt.Sprintf("$%d::text[]::uuid[]", argIdx)
+				argIdx++
+				scopeParts = append(scopeParts, fmt.Sprintf("(cluster_id = ANY(%s) AND created_by = %s)", allowedArg, uidArg))
+			}
+		}
+		if len(query.AllowedAllNSClusterIDs) > 0 {
+			args = append(args, query.AllowedAllNSClusterIDs)
+			allNSArg := fmt.Sprintf("$%d::text[]::uuid[]", argIdx)
+			argIdx++
+			scopeParts = append(scopeParts, fmt.Sprintf("cluster_id = ANY(%s)", allNSArg))
+		}
+		if len(scopeParts) == 0 {
+			return model.RBACPage[model.AsyncTask]{
+				Items:    []model.AsyncTask{},
+				Page:     page,
+				PageSize: pageSize,
+				Total:    0,
+			}, nil
+		}
+		conds = append(conds, "("+strings.Join(scopeParts, " OR ")+")")
+	}
 
 	if v := strings.TrimSpace(query.Status); v != "" {
 		conds = append(conds, fmt.Sprintf("status = $%d", argIdx))
@@ -187,6 +224,56 @@ func (r *TaskRepository) MarkRunning(ctx context.Context, id string, progress in
 		    updated_at = NOW()
 		WHERE id = $1::uuid AND status = $4
 	`, id, model.TaskStatusRunning, progress, model.TaskStatusPending)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// TouchHeartbeat 刷新运行中异步任务的心跳时间戳，标识执行节点仍存活。
+func (r *TaskRepository) TouchHeartbeat(ctx context.Context, id string) error {
+	if r == nil || r.pool == nil {
+		return errors.New("database pool is nil")
+	}
+	_, err := r.pool.Exec(ctx, `
+		UPDATE async_tasks
+		SET updated_at = NOW()
+		WHERE id = $1::uuid AND status = $2
+	`, id, model.TaskStatusRunning)
+	return err
+}
+
+// ReclaimStaleRunning 原子接管心跳已过期的运行中任务（用于幂等任务崩溃恢复）。
+func (r *TaskRepository) ReclaimStaleRunning(ctx context.Context, id string, staleBefore time.Time, progress int) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, errors.New("database pool is nil")
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE async_tasks
+		SET progress = $3,
+		    started_at = NOW(),
+		    updated_at = NOW()
+		WHERE id = $1::uuid AND status = $2 AND updated_at < $4
+	`, id, model.TaskStatusRunning, progress, staleBefore)
+	if err != nil {
+		return false, err
+	}
+	return tag.RowsAffected() > 0, nil
+}
+
+// FailStaleRunning 原子终结心跳已过期的运行中非幂等任务，避免旧 Worker 崩溃后永久卡死在 running 态。
+func (r *TaskRepository) FailStaleRunning(ctx context.Context, id string, staleBefore time.Time, errMsg string) (bool, error) {
+	if r == nil || r.pool == nil {
+		return false, errors.New("database pool is nil")
+	}
+	tag, err := r.pool.Exec(ctx, `
+		UPDATE async_tasks
+		SET status = $2,
+		    error_message = $3,
+		    finished_at = NOW(),
+		    updated_at = NOW()
+		WHERE id = $1::uuid AND status = $4 AND updated_at < $5
+	`, id, model.TaskStatusFailed, errMsg, model.TaskStatusRunning, staleBefore)
 	if err != nil {
 		return false, err
 	}

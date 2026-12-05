@@ -20,6 +20,14 @@ const DefaultAsyncTaskQueue = "async_tasks"
 
 const taskTerminalPersistTimeout = 5 * time.Second
 
+var (
+	// ErrTaskStillRunning 表示目标异步任务仍在另一执行节点活跃运行，暂不应确认并删除队列消息。
+	ErrTaskStillRunning = errors.New("async task is still running on another worker")
+
+	taskHeartbeatInterval   = 30 * time.Second
+	taskStaleRunningTimeout = 2 * time.Minute
+)
+
 // TaskStore 定义异步任务持久化接口。
 type TaskStore interface {
 	Create(ctx context.Context, task model.AsyncTask) (model.AsyncTask, error)
@@ -28,6 +36,13 @@ type TaskStore interface {
 	MarkRunning(ctx context.Context, id string, progress int) (bool, error)
 	MarkSucceeded(ctx context.Context, id string, result json.RawMessage) error
 	MarkFailed(ctx context.Context, id string, errMsg string) error
+}
+
+// TaskLifecycleStore 定义可选的运行中心跳保活与失联任务恢复持久化接口。
+type TaskLifecycleStore interface {
+	TouchHeartbeat(ctx context.Context, id string) error
+	ReclaimStaleRunning(ctx context.Context, id string, staleBefore time.Time, progress int) (bool, error)
+	FailStaleRunning(ctx context.Context, id string, staleBefore time.Time, errMsg string) (bool, error)
 }
 
 // TaskScopeResolver 定义可选的用户数据范围解析能力（由 ClusterService 实现）。
@@ -123,10 +138,30 @@ func (s *TaskService) ListTasks(ctx context.Context, query model.AsyncTaskQuery)
 	}
 
 	actor, _ := model.UserFromContext(ctx)
-	const maxScanPages = 5
+	type scopedListCapable interface {
+		SupportsScopedList() bool
+	}
+	if capStore, ok := s.store.(scopedListCapable); ok && capStore.SupportsScopedList() {
+		scopedQuery := query
+		scopedQuery.FilterScope = true
+		scopedQuery.ViewerUserID = actor.UserID
+		scopedQuery.AllowedClusterIDs = scope.AllowedReadClusterIDs()
+		scopedQuery.AllowedAllNSClusterIDs = scope.AllowedAllNSClusterIDs()
+		page, err := s.store.List(ctx, scopedQuery)
+		if err != nil {
+			return model.RBACPage[model.AsyncTask]{}, err
+		}
+		for i := range page.Items {
+			page.Items[i] = sanitizeTaskForViewer(page.Items[i], actor, scope)
+		}
+		return page, nil
+	}
+
+	// 内存存储兜底路径：按页步长完整扫描全部记录，去除 500 条硬上限截断并防重防死循环
 	const scanPageSize = 100
 	filtered := make([]model.AsyncTask, 0)
-	for p := 1; p <= maxScanPages; p++ {
+	seen := make(map[string]struct{})
+	for p := 1; ; p++ {
 		batchQuery := query
 		batchQuery.Page = p
 		batchQuery.PageSize = scanPageSize
@@ -134,13 +169,19 @@ func (s *TaskService) ListTasks(ctx context.Context, query model.AsyncTaskQuery)
 		if err != nil {
 			return model.RBACPage[model.AsyncTask]{}, err
 		}
+		added := 0
 		for _, item := range batch.Items {
+			if _, dup := seen[item.ID]; dup {
+				continue
+			}
+			seen[item.ID] = struct{}{}
+			added++
 			if !canViewTask(actor, scope, item) {
 				continue
 			}
 			filtered = append(filtered, sanitizeTaskForViewer(item, actor, scope))
 		}
-		if len(batch.Items) < scanPageSize || int64(p*scanPageSize) >= batch.Total {
+		if added == 0 || len(batch.Items) < scanPageSize || int64(p*scanPageSize) >= batch.Total {
 			break
 		}
 	}
@@ -315,7 +356,13 @@ func (s *TaskService) ExecuteTask(ctx context.Context, msg model.AsyncTaskQueueM
 		return err
 	}
 	if !claimed {
-		return nil
+		reclaimed, handleErr := s.handleUnclaimedTask(ctx, task.ID)
+		if handleErr != nil {
+			return handleErr
+		}
+		if !reclaimed {
+			return nil
+		}
 	}
 	if s.executor == nil {
 		_ = s.markFailedDetached(task.ID, "任务执行器未配置")
@@ -326,6 +373,7 @@ func (s *TaskService) ExecuteTask(ctx context.Context, msg model.AsyncTaskQueueM
 		return nil
 	}
 
+	stopHeartbeat := s.startTaskHeartbeat(ctx, task.ID)
 	execCtx := model.WithUser(ctx, msg.Operator)
 
 	var (
@@ -387,6 +435,8 @@ func (s *TaskService) ExecuteTask(ctx context.Context, msg model.AsyncTaskQueueM
 		execErr = fmt.Errorf("不支持的任务类型: %s", task.Type)
 	}
 
+	stopHeartbeat()
+
 	if execErr != nil {
 		_ = s.markFailedDetached(task.ID, execErr.Error())
 		return nil
@@ -398,4 +448,79 @@ func (s *TaskService) ExecuteTask(ctx context.Context, msg model.AsyncTaskQueueM
 		return nil
 	}
 	return s.markSucceededDetached(task.ID, rawResult)
+}
+
+func (s *TaskService) handleUnclaimedTask(ctx context.Context, taskID string) (bool, error) {
+	latest, err := s.store.GetByID(ctx, taskID)
+	if err != nil {
+		if errors.Is(err, repository.ErrAsyncTaskNotFound) {
+			return false, nil
+		}
+		return false, err
+	}
+	switch latest.Status {
+	case model.TaskStatusSucceeded, model.TaskStatusFailed:
+		return false, nil
+	case model.TaskStatusPending:
+		return s.store.MarkRunning(ctx, taskID, 20)
+	case model.TaskStatusRunning:
+		staleBefore := time.Now().Add(-taskStaleRunningTimeout)
+		if latest.UpdatedAt.IsZero() || latest.UpdatedAt.After(staleBefore) {
+			return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
+		}
+		lifecycle, ok := s.store.(TaskLifecycleStore)
+		if !ok {
+			if latest.Type == model.TaskTypeClusterSync {
+				return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
+			}
+			_ = s.markFailedDetached(latest.ID, "工作节点在任务处理期间异常中断，请核实目标资源状态后按需重试")
+			return false, nil
+		}
+		// 幂等型任务（集群同步）支持崩溃后自动接管重跑；有副作用写操作安全置为失败避免重复变更。
+		if latest.Type == model.TaskTypeClusterSync {
+			reclaimed, reclaimErr := lifecycle.ReclaimStaleRunning(ctx, latest.ID, staleBefore, 20)
+			if reclaimErr != nil {
+				return false, reclaimErr
+			}
+			if !reclaimed {
+				return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
+			}
+			return true, nil
+		}
+		_, failErr := lifecycle.FailStaleRunning(ctx, latest.ID, staleBefore, "工作节点在任务处理期间异常中断，为防止重复变更已中止，请核实目标资源状态后按需重试")
+		if failErr != nil {
+			return false, failErr
+		}
+		return false, nil
+	default:
+		return false, nil
+	}
+}
+
+func (s *TaskService) startTaskHeartbeat(ctx context.Context, taskID string) func() {
+	lifecycle, ok := s.store.(TaskLifecycleStore)
+	if !ok || taskHeartbeatInterval <= 0 {
+		return func() {}
+	}
+	hbCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(taskHeartbeatInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-hbCtx.Done():
+				return
+			case <-ticker.C:
+				beatCtx, beatCancel := context.WithTimeout(hbCtx, min(taskHeartbeatInterval, 5*time.Second))
+				_ = lifecycle.TouchHeartbeat(beatCtx, taskID)
+				beatCancel()
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
 }

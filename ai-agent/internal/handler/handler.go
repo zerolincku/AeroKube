@@ -207,15 +207,23 @@ func (h *Handler) startRun(c *gin.Context) {
 		return
 	}
 	run, err := h.manager.StartRun(c.Request.Context(), id, c.Param("sessionId"), in.Message, in.ExecutionMode, in.ContextClusterID, in.ContextNamespace)
+	if err != nil {
+		writeStartRunError(c, err)
+		return
+	}
+	c.JSON(http.StatusAccepted, run)
+}
+
+func writeStartRunError(c *gin.Context, err error) {
 	if errors.Is(err, store.ErrNotFound) {
 		c.JSON(http.StatusNotFound, gin.H{"code": "NOT_FOUND", "message": "会话不存在"})
 		return
 	}
-	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": err.Error()})
+	if errors.Is(err, store.ErrConflict) {
+		c.JSON(http.StatusConflict, gin.H{"code": "CONFLICT", "message": "当前会话仍有正在执行的任务，请等待完成或先停止后再发送"})
 		return
 	}
-	c.JSON(http.StatusAccepted, run)
+	c.JSON(http.StatusBadRequest, gin.H{"code": "BAD_REQUEST", "message": err.Error()})
 }
 
 func (h *Handler) streamRunEvents(c *gin.Context) {

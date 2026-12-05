@@ -64,4 +64,34 @@ describe('useFetchData', () => {
 
     expect(spy).toHaveBeenCalledTimes(1);
   });
+
+  it('supports optimistic mutate while discarding older in-flight responses', async () => {
+    const initial = createDeferred<string>();
+    const refreshed = createDeferred<string>();
+    const fetcher = vi.fn<() => Promise<string>>()
+      .mockReturnValueOnce(initial.promise)
+      .mockReturnValueOnce(refreshed.promise);
+
+    const { result } = renderHook(() => useFetchData(fetcher));
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1));
+
+    act(() => {
+      result.current.mutate('optimistic');
+    });
+    expect(result.current.data).toBe('optimistic');
+
+    // 先前未完成的旧响应晚到时不应回写覆盖乐观更新结果
+    act(() => {
+      initial.resolve('stale-initial');
+    });
+    await waitFor(() => expect(result.current.data).toBe('optimistic'));
+
+    act(() => {
+      void result.current.refetch();
+    });
+    act(() => {
+      refreshed.resolve('confirmed');
+    });
+    await waitFor(() => expect(result.current.data).toBe('confirmed'));
+  });
 });

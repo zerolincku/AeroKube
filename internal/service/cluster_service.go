@@ -20,6 +20,7 @@ import (
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 )
 
 const devFallbackEncryptionKey = "aero-kube-default-dev-cluster-key-do-not-use-in-prod"
@@ -237,40 +238,63 @@ func (s *ClusterService) List(ctx context.Context, query model.ClusterQuery) (mo
 		return s.store.List(ctx, query)
 	}
 
-	// 受限用户：拉取匹配查询条件的全量列表后按数据权限白名单过滤、分页并重算统计
-	allQuery := query
-	allQuery.Page = 1
-	allQuery.PageSize = 500
-	full, err := s.store.List(ctx, allQuery)
-	if err != nil {
-		return model.ClusterListResult{}, err
+	type scopedListCapable interface {
+		SupportsScopedList() bool
 	}
-	allowed := make([]model.Cluster, 0, len(full.Items))
+	if capStore, ok := s.store.(scopedListCapable); ok && capStore.SupportsScopedList() {
+		scopedQuery := query
+		scopedQuery.FilterAllowedIDs = true
+		scopedQuery.AllowedClusterIDs = scope.AllowedReadClusterIDs()
+		return s.store.List(ctx, scopedQuery)
+	}
+
+	// 受限用户（内存存储兜底路径）：按分页步长循环拉取匹配条件的集群，避免被 PageSize 上限截断
+	const scanPageSize = 100
+	allowed := make([]model.Cluster, 0)
+	seen := make(map[string]struct{})
 	var summary model.ClusterOverviewSummary
-	for _, c := range full.Items {
-		if !scope.CanReadCluster(c.ID) {
-			continue
+	for p := 1; ; p++ {
+		batchQuery := query
+		batchQuery.Page = p
+		batchQuery.PageSize = scanPageSize
+		batch, err := s.store.List(ctx, batchQuery)
+		if err != nil {
+			return model.ClusterListResult{}, err
 		}
-		allowed = append(allowed, c)
-		summary.TotalClusters++
-		if c.Enabled {
-			switch c.Status {
-			case "ready":
-				summary.ReadyClusters++
-			case "degraded", "unreachable":
-				summary.AbnormalClusters++
+		added := 0
+		for _, c := range batch.Items {
+			if _, dup := seen[c.ID]; dup {
+				continue
 			}
-			summary.TotalNodes += int64(c.NodeCount)
-			summary.ReadyNodes += int64(c.NodeReadyCount)
-			summary.TotalPods += int64(c.PodCount)
-			summary.CPUCapacityMilli += c.CPUCapacityMilli
-			summary.CPUAllocatableMilli += c.CPUAllocatableMilli
-			summary.CPURequestedMilli += c.CPURequestedMilli
-			summary.MemoryCapacityBytes += c.MemoryCapacityBytes
-			summary.MemoryAllocBytes += c.MemoryAllocatableBytes
-			summary.MemoryRequestedBytes += c.MemoryRequestedBytes
-		} else {
-			summary.DisabledClusters++
+			seen[c.ID] = struct{}{}
+			added++
+			if !scope.CanReadCluster(c.ID) {
+				continue
+			}
+			allowed = append(allowed, c)
+			summary.TotalClusters++
+			if c.Enabled {
+				switch c.Status {
+				case "ready":
+					summary.ReadyClusters++
+				case "degraded", "unreachable":
+					summary.AbnormalClusters++
+				}
+				summary.TotalNodes += int64(c.NodeCount)
+				summary.ReadyNodes += int64(c.NodeReadyCount)
+				summary.TotalPods += int64(c.PodCount)
+				summary.CPUCapacityMilli += c.CPUCapacityMilli
+				summary.CPUAllocatableMilli += c.CPUAllocatableMilli
+				summary.CPURequestedMilli += c.CPURequestedMilli
+				summary.MemoryCapacityBytes += c.MemoryCapacityBytes
+				summary.MemoryAllocBytes += c.MemoryAllocatableBytes
+				summary.MemoryRequestedBytes += c.MemoryRequestedBytes
+			} else {
+				summary.DisabledClusters++
+			}
+		}
+		if added == 0 || len(batch.Items) < scanPageSize || int64(p*scanPageSize) >= batch.Total {
+			break
 		}
 	}
 	paged := paginateItems(allowed, query.Page, query.PageSize, 20)
@@ -687,6 +711,7 @@ func (s *ClusterService) SetNodeUnschedulable(ctx context.Context, clusterID, no
 	if err != nil {
 		return model.ClusterNode{}, mapK8sAPIErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNodes)
 	taints := make([]model.NodeTaint, 0, len(updated.Taints))
 	for _, t := range updated.Taints {
 		taints = append(taints, model.NodeTaint{Key: t.Key, Value: t.Value, Effect: t.Effect})
@@ -848,6 +873,10 @@ func (s *ClusterService) CreateNamespace(ctx context.Context, clusterID string, 
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, mapK8sAPIErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNamespaces)
+	if quotaCfg != nil {
+		s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNamespaces, kubeclient.CacheResourceResourceQuotas)
+	}
 
 	targetCode := fmt.Sprintf("%s/%s", cluster.Code, nsName)
 	_ = s.store.RecordAudit(ctx, "namespaces.create", targetCode, map[string]any{
@@ -891,6 +920,7 @@ func (s *ClusterService) PatchNamespace(ctx context.Context, clusterID string, n
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, mapK8sAPIErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNamespaces)
 
 	targetCode := fmt.Sprintf("%s/%s", cluster.Code, nsName)
 	_ = s.store.RecordAudit(ctx, "namespaces.update", targetCode, map[string]any{
@@ -925,6 +955,7 @@ func (s *ClusterService) UpdateNamespaceQuota(ctx context.Context, clusterID str
 	if err := kubeclient.UpsertOrDeleteManagedQuota(ctx, client, nsName, toKubeQuotaConfig(input)); err != nil {
 		return model.ClusterNamespaceDetail{}, mapK8sAPIErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNamespaces, kubeclient.CacheResourceResourceQuotas)
 	detail, err := kubeclient.GetNamespace(ctx, client, nsName)
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, mapK8sAPIErr(err)
@@ -953,6 +984,7 @@ func (s *ClusterService) DeleteNamespace(ctx context.Context, clusterID string, 
 	if err := kubeclient.DeleteNamespace(ctx, client, nsName); err != nil {
 		return mapK8sAPIErr(err)
 	}
+	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNamespaces)
 
 	targetCode := fmt.Sprintf("%s/%s", cluster.Code, nsName)
 	_ = s.store.RecordAudit(ctx, "namespaces.delete", targetCode, map[string]any{
@@ -971,6 +1003,23 @@ func (s *ClusterService) Close() {
 	}
 }
 
+func (s *ClusterService) clusterHandleForRecord(cluster model.Cluster) (*kubeclient.ClusterHandle, error) {
+	if cached, err := s.clients.LookupHandle(cluster.ID, cluster.Version, cluster.ProxyURL, cluster.InsecureSkipTLSVerify); err != nil {
+		return nil, mapKubeconfigErr(err)
+	} else if cached != nil {
+		return cached, nil
+	}
+	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
+	if err != nil {
+		return nil, response.Internal("解密集群凭证失败，请检查服务端主密钥或重新配置集群凭证", err)
+	}
+	handle, err := s.clients.GetHandle(cluster.ID, cluster.Version, rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify)
+	if err != nil {
+		return nil, mapKubeconfigErr(err)
+	}
+	return handle, nil
+}
+
 func (s *ClusterService) activeClusterHandle(ctx context.Context, clusterID string) (model.Cluster, *kubeclient.ClusterHandle, error) {
 	if _, err := s.requireClusterRead(ctx, clusterID); err != nil {
 		return model.Cluster{}, nil, err
@@ -982,15 +1031,61 @@ func (s *ClusterService) activeClusterHandle(ctx context.Context, clusterID stri
 	if !cluster.Enabled {
 		return model.Cluster{}, nil, response.BadRequest("该集群已停用，请先启用后再访问集群资源", nil)
 	}
-	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
+	handle, err := s.clusterHandleForRecord(cluster)
 	if err != nil {
-		return model.Cluster{}, nil, response.Internal("解密集群凭证失败，请检查服务端主密钥或重新配置集群凭证", err)
-	}
-	handle, err := s.clients.GetHandle(cluster.ID, cluster.Version, rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify)
-	if err != nil {
-		return model.Cluster{}, nil, mapKubeconfigErr(err)
+		return model.Cluster{}, nil, err
 	}
 	return cluster, handle, nil
+}
+
+func (s *ClusterService) activeClusterRestConfig(ctx context.Context, clusterID string) (model.Cluster, *kubeclient.ClusterHandle, *rest.Config, error) {
+	cluster, handle, err := s.activeClusterHandle(ctx, clusterID)
+	if err != nil {
+		return model.Cluster{}, nil, nil, err
+	}
+	if restCfg := handle.RestConfig(); restCfg != nil {
+		return cluster, handle, restCfg, nil
+	}
+	// 自定义 ClientBuilder 测试替身可能未构造 restCfg，回落按需解密解析。
+	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
+	if err != nil {
+		return model.Cluster{}, nil, nil, response.Internal("解密集群凭证失败", err)
+	}
+	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 30*time.Second)
+	if err != nil {
+		return model.Cluster{}, nil, nil, mapKubeconfigErr(err)
+	}
+	return cluster, handle, restCfg, nil
+}
+
+func (s *ClusterService) activeClusterWatchClients(ctx context.Context, clusterID, disabledMsg string) (model.Cluster, *rest.Config, kubernetes.Interface, error) {
+	cluster, err := s.store.GetByID(ctx, clusterID)
+	if err != nil {
+		return model.Cluster{}, nil, nil, mapStoreErr(err)
+	}
+	if !cluster.Enabled || cluster.Status == "disabled" {
+		return model.Cluster{}, nil, nil, response.BadRequest(disabledMsg, nil)
+	}
+	handle, err := s.clusterHandleForRecord(cluster)
+	if err != nil {
+		return model.Cluster{}, nil, nil, err
+	}
+	if watchCfg, watchClient := handle.WatchRestConfig(), handle.WatchClient(); watchCfg != nil && watchClient != nil {
+		return cluster, watchCfg, watchClient, nil
+	}
+	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
+	if err != nil {
+		return model.Cluster{}, nil, nil, response.Internal("解密集群凭证失败", err)
+	}
+	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 0)
+	if err != nil {
+		return model.Cluster{}, nil, nil, mapKubeconfigErr(err)
+	}
+	client, err := kubernetes.NewForConfig(restCfg)
+	if err != nil {
+		return model.Cluster{}, nil, nil, response.Internal("初始化 Kubernetes 客户端失败", err)
+	}
+	return cluster, restCfg, client, nil
 }
 
 func (s *ClusterService) activeClusterClient(ctx context.Context, clusterID string) (model.Cluster, kubernetes.Interface, error) {
@@ -1005,7 +1100,71 @@ func shouldFallbackFromCache(ctx context.Context, err error) bool {
 	if ctx.Err() != nil {
 		return false
 	}
-	return errors.Is(err, kubeclient.ErrCacheClosed) || errors.Is(err, context.DeadlineExceeded)
+	return errors.Is(err, kubeclient.ErrCacheClosed) ||
+		errors.Is(err, kubeclient.ErrCacheSyncUnavailable) ||
+		errors.Is(err, kubeclient.ErrCacheStale) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+func (s *ClusterService) invalidateHandleCache(cluster model.Cluster, namespace string, resources ...kubeclient.CacheResource) {
+	if s == nil || s.clients == nil || len(resources) == 0 {
+		return
+	}
+	if handle, err := s.clients.LookupHandle(cluster.ID, cluster.Version, cluster.ProxyURL, cluster.InsecureSkipTLSVerify); err == nil && handle != nil {
+		handle.Cache().MarkStale(namespace, resources...)
+	}
+}
+
+func workloadCacheResources(kind kubeclient.WorkloadKind) []kubeclient.CacheResource {
+	switch kind {
+	case kubeclient.WorkloadKindDeployments:
+		return []kubeclient.CacheResource{kubeclient.CacheResourceDeployments, kubeclient.CacheResourceReplicaSets, kubeclient.CacheResourcePods}
+	case kubeclient.WorkloadKindStatefulSets:
+		return []kubeclient.CacheResource{kubeclient.CacheResourceStatefulSets, kubeclient.CacheResourcePods}
+	case kubeclient.WorkloadKindDaemonSets:
+		return []kubeclient.CacheResource{kubeclient.CacheResourceDaemonSets, kubeclient.CacheResourcePods}
+	case kubeclient.WorkloadKindJobs:
+		return []kubeclient.CacheResource{kubeclient.CacheResourceJobs, kubeclient.CacheResourcePods}
+	case kubeclient.WorkloadKindCronJobs:
+		return []kubeclient.CacheResource{kubeclient.CacheResourceCronJobs, kubeclient.CacheResourceJobs}
+	default:
+		return nil
+	}
+}
+
+func appliedCacheResources(kind string) []kubeclient.CacheResource {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case "deployment":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceDeployments, kubeclient.CacheResourceReplicaSets, kubeclient.CacheResourcePods}
+	case "statefulset":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceStatefulSets, kubeclient.CacheResourcePods}
+	case "daemonset":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceDaemonSets, kubeclient.CacheResourcePods}
+	case "job":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceJobs, kubeclient.CacheResourcePods}
+	case "cronjob":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceCronJobs, kubeclient.CacheResourceJobs}
+	case "pod":
+		return []kubeclient.CacheResource{kubeclient.CacheResourcePods}
+	case "service":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceServices}
+	case "ingress":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceIngresses}
+	case "configmap":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceConfigMaps}
+	case "persistentvolumeclaim":
+		return []kubeclient.CacheResource{kubeclient.CacheResourcePVCs}
+	case "storageclass":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceStorageClasses}
+	case "namespace":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceNamespaces}
+	case "resourcequota":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceResourceQuotas}
+	case "node":
+		return []kubeclient.CacheResource{kubeclient.CacheResourceNodes}
+	default:
+		return nil
+	}
 }
 
 func (s *ClusterService) syncClusterRecord(ctx context.Context, cluster model.Cluster) (model.Cluster, error) {
@@ -1144,6 +1303,9 @@ func mapStoreErr(err error) error {
 	}
 	if errors.Is(err, repository.ErrClusterConflict) {
 		return response.New(http.StatusConflict, "CONFLICT", "集群编码已存在或数据版本已变更，请刷新后重试", err)
+	}
+	if errors.Is(err, repository.ErrClusterInvalid) {
+		return response.BadRequest("集群数据不符合校验规范", err)
 	}
 	return response.Internal("集群数据存储操作失败", err)
 }

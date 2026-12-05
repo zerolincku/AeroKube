@@ -2,6 +2,8 @@ package service
 
 import (
 	"context"
+	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -228,5 +230,97 @@ func TestGetCachedCRDsEnforcesClusterScopeBeforeCacheHit(t *testing.T) {
 	ctx := model.WithUser(context.Background(), model.UserContext{UserID: "u-restricted"})
 	if _, err := svc.getCachedCRDs(ctx, "c2"); err == nil {
 		t.Fatalf("expected getCachedCRDs to reject unauthorized cluster even when cache is warm")
+	}
+}
+
+type pagedScopeClusterStore struct {
+	stubScopeStore
+	all       []model.Cluster
+	scoped    bool
+	lastQuery model.ClusterQuery
+}
+
+func (s *pagedScopeClusterStore) SupportsScopedList() bool {
+	return s.scoped
+}
+
+func (s *pagedScopeClusterStore) List(_ context.Context, q model.ClusterQuery) (model.ClusterListResult, error) {
+	s.lastQuery = q
+	filtered := make([]model.Cluster, 0, len(s.all))
+	allowedSet := make(map[string]bool, len(q.AllowedClusterIDs))
+	for _, id := range q.AllowedClusterIDs {
+		allowedSet[id] = true
+	}
+	for _, c := range s.all {
+		if q.FilterAllowedIDs && !allowedSet[c.ID] {
+			continue
+		}
+		filtered = append(filtered, c)
+	}
+	page := max(q.Page, 1)
+	pageSize := q.PageSize
+	if pageSize <= 0 {
+		pageSize = 20
+	} else if pageSize > 100 {
+		pageSize = 100
+	}
+	start := (page - 1) * pageSize
+	var items []model.Cluster
+	if start < len(filtered) {
+		end := min(start+pageSize, len(filtered))
+		items = append(items, filtered[start:end]...)
+	}
+	return model.ClusterListResult{
+		Items:    items,
+		Total:    int64(len(filtered)),
+		Page:     page,
+		PageSize: pageSize,
+		Summary:  model.ClusterOverviewSummary{TotalClusters: int64(len(filtered))},
+	}, nil
+}
+
+func TestClusterServiceList_RestrictedOver100ClustersNoTruncation(t *testing.T) {
+	var all []model.Cluster
+	var rules []model.RoleClusterScope
+	for i := range 125 {
+		id := fmt.Sprintf("c-%03d", i)
+		all = append(all, model.Cluster{ID: id, Code: id, Enabled: true, Status: "ready", NodeCount: 1})
+		if i%2 == 0 {
+			rules = append(rules, model.RoleClusterScope{ClusterID: id, Namespace: "dev", AccessLevel: "read"})
+		}
+	}
+
+	// 1. Non-scoped fallback store loops past 100-item repo cap without truncating.
+	fallbackStore := &pagedScopeClusterStore{
+		stubScopeStore: stubScopeStore{unrestricted: false, userRules: rules},
+		all:            all,
+		scoped:         false,
+	}
+	fallbackSvc := &ClusterService{store: fallbackStore}
+	ctx := model.WithUser(context.Background(), model.UserContext{UserID: "u-restricted"})
+	res, err := fallbackSvc.List(ctx, model.ClusterQuery{Page: 4, PageSize: 20})
+	if err != nil {
+		t.Fatalf("fallbackSvc.List failed: %v", err)
+	}
+	if res.Total != 63 || res.Summary.TotalClusters != 63 || len(res.Items) != 3 {
+		t.Fatalf("expected all 63 allowed clusters with 3 items on page 4, got total=%d summary=%d len=%d", res.Total, res.Summary.TotalClusters, len(res.Items))
+	}
+
+	// 2. Scoped DB store receives AllowedClusterIDs pushdown directly.
+	scopedStore := &pagedScopeClusterStore{
+		stubScopeStore: stubScopeStore{unrestricted: false, userRules: rules},
+		all:            all,
+		scoped:         true,
+	}
+	scopedSvc := &ClusterService{store: scopedStore}
+	res2, err := scopedSvc.List(ctx, model.ClusterQuery{Page: 4, PageSize: 20})
+	if err != nil {
+		t.Fatalf("scopedSvc.List failed: %v", err)
+	}
+	if !scopedStore.lastQuery.FilterAllowedIDs || len(scopedStore.lastQuery.AllowedClusterIDs) != 63 || !slices.Contains(scopedStore.lastQuery.AllowedClusterIDs, "c-124") {
+		t.Fatalf("expected FilterAllowedIDs pushdown with 63 cluster IDs, got %+v", scopedStore.lastQuery)
+	}
+	if res2.Total != 63 || len(res2.Items) != 3 {
+		t.Fatalf("expected 63 total and 3 items on page 4 from scoped pushdown, got total=%d len=%d", res2.Total, len(res2.Items))
 	}
 }

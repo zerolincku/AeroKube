@@ -346,7 +346,8 @@ func runSessionWithContext(ctx context.Context, session interface {
 		timer := time.NewTimer(sessionCancelGraceTimeout)
 		defer timer.Stop()
 		select {
-		case <-done:
+		case waitErr := <-done:
+			_ = waitErr
 		case <-timer.C:
 		}
 		return ctx.Err()

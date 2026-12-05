@@ -2,14 +2,21 @@ package kubeclient
 
 import (
 	"context"
+	"fmt"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 )
 
 func TestGetWorkloadTopologyFullChain(t *testing.T) {
@@ -168,5 +175,188 @@ func TestGetWorkloadTopologyFullChain(t *testing.T) {
 	}
 	if len(podTopo.Edges) < 7 {
 		t.Errorf("expected at least 7 edges in pod topology, got %d", len(podTopo.Edges))
+	}
+}
+
+func TestTopologyWithCacheZeroAPIServerCalls(t *testing.T) {
+	replicas := int32(1)
+	depUID := types.UID("dep-uid-cache")
+	rsUID := types.UID("rs-uid-cache")
+
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "cache-app",
+			Namespace: "prod",
+			UID:       depUID,
+		},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "cache-app"}},
+			},
+		},
+		Status: appsv1.DeploymentStatus{ReadyReplicas: 1},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "cache-app-rs",
+			Namespace:       "prod",
+			UID:             rsUID,
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "cache-app", UID: depUID}},
+		},
+		Spec:   appsv1.ReplicaSetSpec{Replicas: &replicas},
+		Status: appsv1.ReplicaSetStatus{ReadyReplicas: 1},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "cache-app-pod",
+			Namespace:       "prod",
+			Labels:          map[string]string{"app": "cache-app"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "cache-app-rs", UID: rsUID}},
+		},
+		Spec:   corev1.PodSpec{NodeName: "node-1"},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "cache-svc", Namespace: "prod"},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "cache-app"}},
+	}
+
+	client := fake.NewClientset(dep, rs, pod, svc)
+	cc := NewClusterCache(client, 0, 2*time.Second)
+	defer cc.Close()
+
+	// 先完成一次预热（允许 Informer 发起初始 List-Watch）
+	if err := cc.EnsureSynced(context.Background(),
+		CacheResourceDeployments,
+		CacheResourceReplicaSets,
+		CacheResourcePods,
+		CacheResourceServices,
+		CacheResourceIngresses,
+	); err != nil {
+		t.Fatalf("EnsureSynced failed: %v", err)
+	}
+
+	var apiHits atomic.Int32
+	client.PrependReactor("*", "*", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		if action.GetVerb() == "get" || action.GetVerb() == "list" {
+			apiHits.Add(1)
+		}
+		return false, nil, nil
+	})
+
+	topo, err := GetWorkloadTopologyWithCache(context.Background(), client, cc, "prod", WorkloadKindDeployments, "cache-app")
+	if err != nil {
+		t.Fatalf("GetWorkloadTopologyWithCache failed: %v", err)
+	}
+	podTopo, err := GetPodTopologyWithCache(context.Background(), client, cc, "prod", "cache-app-pod")
+	if err != nil {
+		t.Fatalf("GetPodTopologyWithCache failed: %v", err)
+	}
+	if apiHits.Load() != 0 {
+		t.Fatalf("expected 0 APIServer get/list calls with warm ClusterCache, got %d", apiHits.Load())
+	}
+	if len(topo.Nodes) < 4 || len(podTopo.Nodes) < 4 {
+		t.Fatalf("expected full cached topology nodes, got workload=%d pod=%d", len(topo.Nodes), len(podTopo.Nodes))
+	}
+}
+
+func TestCustomObjectTopologyClusterScopedPagination(t *testing.T) {
+	crUID := types.UID("cr-cluster-uid")
+	depUID := types.UID("cr-dep-uid")
+	crObj := &unstructured.Unstructured{
+		Object: map[string]any{
+			"apiVersion": "example.io/v1",
+			"kind":       "TenantApp",
+			"metadata": map[string]any{
+				"name": "global-app",
+				"uid":  string(crUID),
+			},
+		},
+	}
+	dynClient := dynamicfake.NewSimpleDynamicClient(runtime.NewScheme(), crObj)
+	crd := CRDSummary{
+		Name:             "tenantapps.example.io",
+		Group:            "example.io",
+		Scope:            "Cluster",
+		Kind:             "TenantApp",
+		Plural:           "tenantapps",
+		PreferredVersion: "v1",
+		Versions:         []string{"v1"},
+	}
+
+	replicas := int32(1)
+	rsUID := types.UID("cr-rs-uid")
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "cr-worker",
+			Namespace:       "team-x",
+			UID:             depUID,
+			OwnerReferences: []metav1.OwnerReference{{Kind: "TenantApp", Name: "global-app", UID: crUID}},
+		},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "cr-worker-rs",
+			Namespace:       "team-x",
+			UID:             rsUID,
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "cr-worker", UID: depUID}},
+		},
+		Spec:   appsv1.ReplicaSetSpec{Replicas: &replicas},
+		Status: appsv1.ReplicaSetStatus{ReadyReplicas: 1},
+	}
+
+	// 构造 505 个 Pod（其中第 505 个位于第 2 页且归属于 CR -> Deployment -> ReplicaSet），验证分页 Continue 循环不截断于 500 条
+	pods := make([]corev1.Pod, 0, 505)
+	for i := 0; i < 504; i++ {
+		pods = append(pods, corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      fmt.Sprintf("unrelated-%03d", i),
+				Namespace: "default",
+			},
+		})
+	}
+	pods = append(pods, corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "cr-pod-505",
+			Namespace:       "team-x",
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "cr-worker-rs", UID: rsUID}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	})
+
+	client := fake.NewClientset(dep, rs)
+	// 通过显式模拟分页 Reactor 返回 page-1 (500条 + Continue="p2") 与 page-2 (5条)
+	var podPageCalls atomic.Int32
+	client.PrependReactor("list", "pods", func(_ k8stesting.Action) (bool, runtime.Object, error) {
+		callIdx := podPageCalls.Add(1)
+		if callIdx == 1 {
+			return true, &corev1.PodList{
+				ListMeta: metav1.ListMeta{Continue: "p2"},
+				Items:    pods[:500],
+			}, nil
+		}
+		return true, &corev1.PodList{
+			ListMeta: metav1.ListMeta{},
+			Items:    pods[500:],
+		}, nil
+	})
+
+	topo, err := GetCustomObjectTopologyWithCache(context.Background(), client, nil, dynClient, crd, "v1", "", "global-app")
+	if err != nil {
+		t.Fatalf("GetCustomObjectTopologyWithCache failed: %v", err)
+	}
+	if podPageCalls.Load() != 2 {
+		t.Fatalf("expected 2 paginated pod list calls via Continue token, got %d", podPageCalls.Load())
+	}
+	found505 := false
+	for _, n := range topo.Nodes {
+		if n.Kind == "Pod" && n.Name == "cr-pod-505" {
+			found505 = true
+			break
+		}
+	}
+	if !found505 {
+		t.Fatalf("expected pod cr-pod-505 from page 2 to be included in topology, got nodes=%#v", topo.Nodes)
 	}
 }

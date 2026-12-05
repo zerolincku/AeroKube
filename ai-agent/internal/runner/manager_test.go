@@ -3,9 +3,11 @@ package runner
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 
+	"aero-kube/ai-agent/internal/auth"
 	"aero-kube/ai-agent/internal/mcpclient"
 	"aero-kube/ai-agent/internal/policy"
 	"aero-kube/ai-agent/internal/store"
@@ -96,4 +98,44 @@ func TestNextEventSeqMonotonic(t *testing.T) {
 	if got := mgr.nextEventSeq(context.Background(), "run-2", nil); got != 1 {
 		t.Fatalf("expected fallback seq 1, got %d", got)
 	}
+}
+
+func TestFormatPromptWithHistory(t *testing.T) {
+	msgs := []store.Message{
+		{Role: "user", Content: "查一下 Pod"},
+		{Role: "assistant", Content: "发现 1 个异常 Pod"},
+		{Role: "tool", Content: "已批准并执行 restart_pod：ok"},
+	}
+
+	// 审批恢复场景下不应盲目截掉最后的 tool 记录
+	resumed := formatPromptWithHistory(msgs, "请基于该结果向用户汇报", false)
+	if !strings.Contains(resumed, "已批准并执行 restart_pod：ok") || !strings.Contains(resumed, "请基于该结果向用户汇报") {
+		t.Fatalf("expected approval resume history to preserve trailing tool message, got:\n%s", resumed)
+	}
+
+	// 普通新指令场景仅剥离末尾重复的当前 user 消息
+	withNewPrompt := append(msgs, store.Message{Role: "user", Content: "再看看日志"})
+	normal := formatPromptWithHistory(withNewPrompt, "再看看日志", true)
+	if strings.Contains(normal, "- user: 再看看日志") || !strings.Contains(normal, "已批准并执行 restart_pod：ok") {
+		t.Fatalf("expected normal prompt history to exclude only trailing current prompt, got:\n%s", normal)
+	}
+}
+
+func TestManagerStartRunRejectsConcurrentSessionRun(t *testing.T) {
+	mgr := NewManager(nil, nil, nil)
+	if !mgr.reserveSession("sess-1") {
+		t.Fatal("expected initial reserveSession to succeed")
+	}
+	defer mgr.releaseSession("sess-1")
+
+	_, err := mgr.StartRun(context.Background(), auth.Identity{}, "sess-1", "hi", "", "", "")
+	if !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("expected ErrConflict for active session run, got %v", err)
+	}
+
+	// 不同会话之间互相独立，不阻塞并发执行
+	if !mgr.reserveSession("sess-2") {
+		t.Fatal("expected independent session sess-2 reserveSession to succeed")
+	}
+	mgr.releaseSession("sess-2")
 }

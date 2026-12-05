@@ -216,6 +216,104 @@ describe('Workloads, Pods/Logs/Events, and Services/Config/Secret pages', () => 
     );
   });
 
+  it('optimistically updates workload row after scale before refetch settles', async () => {
+    const user = userEvent.setup();
+    let resolveDelayedRefetch!: (
+      value: Awaited<ReturnType<typeof k8sResourcesApi.listWorkloads>>,
+    ) => void;
+    const listSpy = vi
+      .spyOn(k8sResourcesApi, 'listWorkloads')
+      .mockResolvedValueOnce({
+        items: [
+          {
+            kind: 'deployments',
+            name: 'api-gateway',
+            namespace: 'default',
+            status: 'Healthy',
+            desired_replicas: 2,
+            ready_replicas: 2,
+            updated_replicas: 2,
+            available_replicas: 2,
+            images: ['nginx:1.27'],
+            labels: {},
+            selector: 'app=api-gateway',
+            strategy: 'RollingUpdate',
+            created_at: '2026-11-30T08:00:00Z',
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 20,
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<Awaited<ReturnType<typeof k8sResourcesApi.listWorkloads>>>((resolve) => {
+            resolveDelayedRefetch = resolve;
+          }),
+      );
+    vi.spyOn(k8sResourcesApi, 'scaleWorkload').mockResolvedValue({
+      kind: 'deployments',
+      name: 'api-gateway',
+      namespace: 'default',
+      status: 'Updating',
+      desired_replicas: 5,
+      ready_replicas: 2,
+      updated_replicas: 2,
+      available_replicas: 2,
+      images: ['nginx:1.27'],
+      labels: {},
+      selector: 'app=api-gateway',
+      strategy: 'RollingUpdate',
+      created_at: '2026-11-30T08:00:00Z',
+    });
+
+    render(
+      <MemoryRouter initialEntries={[`/deployments?cluster=${sampleCluster.id}&namespace=default`]}>
+        <Routes>
+          <Route path="/deployments" element={<DeploymentListPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const hasReplicaCell = (expected: string) => (_content: string, node: Element | null) =>
+      node?.tagName === 'TD' && node.textContent?.replace(/\s+/g, ' ').trim() === expected;
+
+    expect(await screen.findByText(hasReplicaCell('2 / 2'))).toBeInTheDocument();
+    await user.click(screen.getByRole('button', { name: /More actions for api-gateway/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /Scale Replicas/i }));
+    const replicaInput = screen.getByLabelText(/Desired Replicas/i);
+    await user.clear(replicaInput);
+    await user.type(replicaInput, '5');
+    await user.click(screen.getByRole('button', { name: /Apply Replicas/i }));
+
+    // 即使后台 refetch 尚未返回，界面应已通过乐观更新立即显示 2 / 5
+    expect(await screen.findByText(hasReplicaCell('2 / 5'))).toBeInTheDocument();
+    expect(listSpy).toHaveBeenCalledTimes(2);
+    resolveDelayedRefetch({
+      items: [
+        {
+          kind: 'deployments',
+          name: 'api-gateway',
+          namespace: 'default',
+          status: 'Updating',
+          desired_replicas: 5,
+          ready_replicas: 2,
+          updated_replicas: 2,
+          available_replicas: 2,
+          images: ['nginx:1.27'],
+          labels: {},
+          selector: 'app=api-gateway',
+          strategy: 'RollingUpdate',
+          created_at: '2026-11-30T08:00:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 20,
+    });
+    expect(await screen.findByText(hasReplicaCell('2 / 5'))).toBeInTheDocument();
+  });
+
   it('displays pods, container logs, and namespace events', async () => {
     const user = userEvent.setup();
     vi.spyOn(k8sResourcesApi, 'listPods').mockResolvedValue({

@@ -14,17 +14,9 @@ import (
 )
 
 func (s *ClusterService) activeClusterDynamicClient(ctx context.Context, clusterID string) (string, dynamic.Interface, error) {
-	cluster, handle, err := s.activeClusterHandle(ctx, clusterID)
+	cluster, handle, restCfg, err := s.activeClusterRestConfig(ctx, clusterID)
 	if err != nil {
 		return "", nil, err
-	}
-	rawCfg, err := s.cipher.Decrypt(cluster.KubeconfigEncrypted)
-	if err != nil {
-		return "", nil, response.Internal("解密集群凭证失败", err)
-	}
-	restCfg, _, err := kubeclient.ParseAndValidateKubeconfig(rawCfg, cluster.ProxyURL, cluster.InsecureSkipTLSVerify, 30*time.Second)
-	if err != nil {
-		return "", nil, mapKubeconfigErr(err)
 	}
 	dynClient, err := handle.DynamicClient(restCfg)
 	if err != nil {
@@ -194,11 +186,11 @@ func (s *ClusterService) GetCustomObjectTopology(ctx context.Context, clusterID,
 			return model.WorkloadTopology{}, response.Forbidden("无权读取集群级自定义资源")
 		}
 	}
-	_, client, err := s.activeClusterClient(ctx, clusterID)
+	_, handle, err := s.activeClusterHandle(ctx, clusterID)
 	if err != nil {
 		return model.WorkloadTopology{}, err
 	}
-	topo, err := kubeclient.GetCustomObjectTopology(ctx, client, dynClient, crd, version, namespace, objectName)
+	topo, err := kubeclient.GetCustomObjectTopologyWithCache(ctx, handle.Client(), handle.Cache(), dynClient, crd, version, namespace, objectName)
 	if err != nil {
 		return model.WorkloadTopology{}, mapResourceErr(err)
 	}

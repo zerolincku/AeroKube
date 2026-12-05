@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -169,6 +170,70 @@ func TestRouterRealRoutes_Metrics(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("metrics status = %d, want 200", w.Code)
 	}
+}
+
+type countingRateCache struct {
+	incrCalls atomic.Int32
+}
+
+func (c *countingRateCache) Set(context.Context, string, any, time.Duration) error { return nil }
+func (c *countingRateCache) Get(context.Context, string, any) (bool, error) {
+	return false, nil
+}
+func (c *countingRateCache) Take(context.Context, string, any) (bool, error) {
+	return false, nil
+}
+func (c *countingRateCache) Delete(context.Context, string) error { return nil }
+func (c *countingRateCache) Incr(_ context.Context, _ string, ttl time.Duration) (int64, time.Duration, error) {
+	n := int64(c.incrCalls.Add(1))
+	return n, ttl, nil
+}
+
+func TestRouterGlobalRateLimit_StoreSelection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	t.Run("pg provider uses in-memory limiter instead of shared store", func(t *testing.T) {
+		sharedStore := &countingRateCache{}
+		cfg := newTestConfig()
+		cfg.Cache.Provider = "pg"
+		app := &App{
+			cfg:          cfg,
+			cacheRuntime: cache.NewRuntimeWithPinger(sharedStore, nil),
+		}
+		defer app.Close()
+
+		r := app.Router()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/clusters", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if sharedStore.incrCalls.Load() != 0 {
+			t.Fatalf("expected pg global rate limit not to write shared store, got %d Incr calls", sharedStore.incrCalls.Load())
+		}
+		if w.Header().Get("X-RateLimit-Limit") == "" {
+			t.Fatalf("expected global read rate limit header to be present via MemoryCache")
+		}
+	})
+
+	t.Run("redis provider uses shared distributed store", func(t *testing.T) {
+		sharedStore := &countingRateCache{}
+		cfg := newTestConfig()
+		cfg.Cache.Provider = "redis"
+		app := &App{
+			cfg:          cfg,
+			cacheRuntime: cache.NewRuntimeWithPinger(sharedStore, nil),
+		}
+		defer app.Close()
+
+		r := app.Router()
+		req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/clusters", nil)
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, req)
+
+		if sharedStore.incrCalls.Load() != 1 {
+			t.Fatalf("expected redis global rate limit to increment shared store once, got %d", sharedStore.incrCalls.Load())
+		}
+	})
 }
 
 func TestCheckReadiness(t *testing.T) {

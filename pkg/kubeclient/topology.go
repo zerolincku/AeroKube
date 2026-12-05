@@ -126,6 +126,19 @@ func GetWorkloadTopology(
 	name string,
 	dynClients ...dynamic.Interface,
 ) (WorkloadTopology, error) {
+	return GetWorkloadTopologyWithCache(ctx, client, nil, namespace, kind, name, dynClients...)
+}
+
+// GetWorkloadTopologyWithCache 优先通过 Per-Cluster Informer 缓存构建工作负载关系拓扑，未就绪资源自动回落 APIServer。
+func GetWorkloadTopologyWithCache(
+	ctx context.Context,
+	client kubernetes.Interface,
+	clusterCache *ClusterCache,
+	namespace string,
+	kind WorkloadKind,
+	name string,
+	dynClients ...dynamic.Interface,
+) (WorkloadTopology, error) {
 	if err := ValidateNamespaceName(namespace); err != nil {
 		return WorkloadTopology{}, err
 	}
@@ -139,6 +152,24 @@ func GetWorkloadTopology(
 		dynClient = dynClients[0]
 	}
 
+	reader := newTopoReader(client, clusterCache)
+	if clusterCache != nil {
+		prewarmResources := []CacheResource{CacheResourcePods, CacheResourceServices, CacheResourceIngresses}
+		switch kind {
+		case WorkloadKindDeployments:
+			prewarmResources = append(prewarmResources, CacheResourceDeployments, CacheResourceReplicaSets)
+		case WorkloadKindStatefulSets:
+			prewarmResources = append(prewarmResources, CacheResourceStatefulSets)
+		case WorkloadKindDaemonSets:
+			prewarmResources = append(prewarmResources, CacheResourceDaemonSets)
+		case WorkloadKindJobs:
+			prewarmResources = append(prewarmResources, CacheResourceJobs)
+		case WorkloadKindCronJobs:
+			prewarmResources = append(prewarmResources, CacheResourceCronJobs, CacheResourceJobs)
+		}
+		reader.prewarm(ctx, prewarmResources...)
+	}
+
 	g := newTopologyGraphBuilder()
 	var (
 		rootID         string
@@ -150,7 +181,7 @@ func GetWorkloadTopology(
 
 	switch kind {
 	case WorkloadKindDeployments:
-		dep, err := client.AppsV1().Deployments(namespace).Get(ctx, name, metav1.GetOptions{})
+		dep, err := reader.getDeployment(ctx, namespace, name)
 		if err != nil {
 			return WorkloadTopology{}, err
 		}
@@ -178,9 +209,8 @@ func GetWorkloadTopology(
 			Layer:     2,
 		})
 
-		if rsList, rsErr := client.AppsV1().ReplicaSets(namespace).List(ctx, metav1.ListOptions{}); rsErr == nil {
-			for i := range rsList.Items {
-				rs := &rsList.Items[i]
+		if rsList, rsErr := reader.listReplicaSets(ctx, namespace, false); rsErr == nil {
+			for _, rs := range rsList {
 				if !isOwnedBy(rs.OwnerReferences, rootUID) {
 					continue
 				}
@@ -212,7 +242,7 @@ func GetWorkloadTopology(
 		}
 
 	case WorkloadKindStatefulSets:
-		sts, err := client.AppsV1().StatefulSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		sts, err := reader.getStatefulSet(ctx, namespace, name)
 		if err != nil {
 			return WorkloadTopology{}, err
 		}
@@ -242,7 +272,7 @@ func GetWorkloadTopology(
 		controllerUIDs[rootUID] = rootID
 
 	case WorkloadKindDaemonSets:
-		ds, err := client.AppsV1().DaemonSets(namespace).Get(ctx, name, metav1.GetOptions{})
+		ds, err := reader.getDaemonSet(ctx, namespace, name)
 		if err != nil {
 			return WorkloadTopology{}, err
 		}
@@ -266,7 +296,7 @@ func GetWorkloadTopology(
 		controllerUIDs[rootUID] = rootID
 
 	case WorkloadKindJobs:
-		job, err := client.BatchV1().Jobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		job, err := reader.getJob(ctx, namespace, name)
 		if err != nil {
 			return WorkloadTopology{}, err
 		}
@@ -292,7 +322,7 @@ func GetWorkloadTopology(
 		controllerUIDs[rootUID] = rootID
 
 	case WorkloadKindCronJobs:
-		cj, err := client.BatchV1().CronJobs(namespace).Get(ctx, name, metav1.GetOptions{})
+		cj, err := reader.getCronJob(ctx, namespace, name)
 		if err != nil {
 			return WorkloadTopology{}, err
 		}
@@ -313,21 +343,21 @@ func GetWorkloadTopology(
 			Subtitle:  cj.Spec.Schedule,
 			Layer:     2,
 		})
-		if jobList, jErr := client.BatchV1().Jobs(namespace).List(ctx, metav1.ListOptions{}); jErr == nil {
+		if jobList, jErr := reader.listJobs(ctx, namespace, false); jErr == nil {
 			ownedJobs := make([]int, 0)
-			for i := range jobList.Items {
-				if isOwnedBy(jobList.Items[i].OwnerReferences, rootUID) {
+			for i, job := range jobList {
+				if isOwnedBy(job.OwnerReferences, rootUID) {
 					ownedJobs = append(ownedJobs, i)
 				}
 			}
 			slices.SortFunc(ownedJobs, func(i, j int) int {
-				return jobList.Items[j].CreationTimestamp.Compare(jobList.Items[i].CreationTimestamp.Time)
+				return jobList[j].CreationTimestamp.Compare(jobList[i].CreationTimestamp.Time)
 			})
 			if len(ownedJobs) > 5 {
 				ownedJobs = ownedJobs[:5]
 			}
 			for _, idx := range ownedJobs {
-				job := &jobList.Items[idx]
+				job := jobList[idx]
 				jID := topoNodeID("Job", namespace, job.Name)
 				jStatus := "healthy"
 				if job.Status.Failed > 0 && job.Status.Succeeded == 0 {
@@ -354,9 +384,8 @@ func GetWorkloadTopology(
 
 	// 收集下属 Pods（Layer 4）以及 Pod 调度到的 Node（Layer 5）
 	matchedPods := make([]*corev1.Pod, 0)
-	if podList, pErr := client.CoreV1().Pods(namespace).List(ctx, metav1.ListOptions{}); pErr == nil {
-		for i := range podList.Items {
-			pod := &podList.Items[i]
+	if podList, pErr := reader.listPods(ctx, namespace, false); pErr == nil {
+		for _, pod := range podList {
 			ownerNodeID := ""
 			for _, ref := range pod.OwnerReferences {
 				if id, ok := controllerUIDs[ref.UID]; ok {
@@ -414,9 +443,8 @@ func GetWorkloadTopology(
 
 	// 收集上游 Service（Layer 1）与 Ingress（Layer 0）
 	matchedServices := make(map[string]string) // serviceName -> nodeID
-	if svcList, sErr := client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}); sErr == nil {
-		for i := range svcList.Items {
-			svc := &svcList.Items[i]
+	if svcList, sErr := reader.listServices(ctx, namespace, false); sErr == nil {
+		for _, svc := range svcList {
 			if len(svc.Spec.Selector) == 0 {
 				continue
 			}
@@ -456,9 +484,8 @@ func GetWorkloadTopology(
 	}
 
 	if len(matchedServices) > 0 {
-		if ingList, iErr := client.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{}); iErr == nil {
-			for i := range ingList.Items {
-				ing := &ingList.Items[i]
+		if ingList, iErr := reader.listIngresses(ctx, namespace, false); iErr == nil {
+			for _, ing := range ingList {
 				linkedSvcs := make(map[string]struct{})
 				if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
 					if _, ok := matchedServices[ing.Spec.DefaultBackend.Service.Name]; ok {
@@ -522,6 +549,18 @@ func GetPodTopology(
 	name string,
 	dynClients ...dynamic.Interface,
 ) (WorkloadTopology, error) {
+	return GetPodTopologyWithCache(ctx, client, nil, namespace, name, dynClients...)
+}
+
+// GetPodTopologyWithCache 优先通过 Per-Cluster Informer 缓存构建 Pod 关系拓扑，未就绪资源自动回落 APIServer。
+func GetPodTopologyWithCache(
+	ctx context.Context,
+	client kubernetes.Interface,
+	clusterCache *ClusterCache,
+	namespace string,
+	name string,
+	dynClients ...dynamic.Interface,
+) (WorkloadTopology, error) {
 	if err := ValidateNamespaceName(namespace); err != nil {
 		return WorkloadTopology{}, err
 	}
@@ -535,7 +574,12 @@ func GetPodTopology(
 		dynClient = dynClients[0]
 	}
 
-	pod, err := client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+	reader := newTopoReader(client, clusterCache)
+	if clusterCache != nil {
+		reader.prewarm(ctx, CacheResourcePods, CacheResourceServices, CacheResourceIngresses)
+	}
+
+	pod, err := reader.getPod(ctx, namespace, name)
 	if err != nil {
 		return WorkloadTopology{}, err
 	}
@@ -575,7 +619,7 @@ func GetPodTopology(
 			rsStatus := "neutral"
 			rsSubtitle := ""
 			var rsOwners []metav1.OwnerReference
-			if rs, rsErr := client.AppsV1().ReplicaSets(namespace).Get(ctx, ref.Name, metav1.GetOptions{}); rsErr == nil {
+			if rs, rsErr := reader.getReplicaSet(ctx, namespace, ref.Name); rsErr == nil {
 				rsDesired := int32(0)
 				if rs.Spec.Replicas != nil {
 					rsDesired = *rs.Spec.Replicas
@@ -604,7 +648,7 @@ func GetPodTopology(
 					depStatus := "neutral"
 					depSubtitle := ""
 					var depOwners []metav1.OwnerReference
-					if dep, depErr := client.AppsV1().Deployments(namespace).Get(ctx, up.Name, metav1.GetOptions{}); depErr == nil {
+					if dep, depErr := reader.getDeployment(ctx, namespace, up.Name); depErr == nil {
 						desired := int32(1)
 						if dep.Spec.Replicas != nil {
 							desired = *dep.Spec.Replicas
@@ -642,7 +686,7 @@ func GetPodTopology(
 			jStatus := "neutral"
 			jSubtitle := ""
 			var jobOwners []metav1.OwnerReference
-			if job, jErr := client.BatchV1().Jobs(namespace).Get(ctx, ref.Name, metav1.GetOptions{}); jErr == nil {
+			if job, jErr := reader.getJob(ctx, namespace, ref.Name); jErr == nil {
 				jStatus = "healthy"
 				if job.Status.Failed > 0 && job.Status.Succeeded == 0 {
 					jStatus = "error"
@@ -673,7 +717,7 @@ func GetPodTopology(
 					cjStatus := "neutral"
 					cjSubtitle := ""
 					var cjOwners []metav1.OwnerReference
-					if cj, cjErr := client.BatchV1().CronJobs(namespace).Get(ctx, up.Name, metav1.GetOptions{}); cjErr == nil {
+					if cj, cjErr := reader.getCronJob(ctx, namespace, up.Name); cjErr == nil {
 						cjStatus = "healthy"
 						if cj.Spec.Suspend != nil && *cj.Spec.Suspend {
 							cjStatus = "neutral"
@@ -705,7 +749,7 @@ func GetPodTopology(
 			stsStatus := "neutral"
 			stsSubtitle := ""
 			var stsOwners []metav1.OwnerReference
-			if sts, stsErr := client.AppsV1().StatefulSets(namespace).Get(ctx, ref.Name, metav1.GetOptions{}); stsErr == nil {
+			if sts, stsErr := reader.getStatefulSet(ctx, namespace, ref.Name); stsErr == nil {
 				desired := int32(1)
 				if sts.Spec.Replicas != nil {
 					desired = *sts.Spec.Replicas
@@ -739,7 +783,7 @@ func GetPodTopology(
 			dsStatus := "neutral"
 			dsSubtitle := ""
 			var dsOwners []metav1.OwnerReference
-			if ds, dsErr := client.AppsV1().DaemonSets(namespace).Get(ctx, ref.Name, metav1.GetOptions{}); dsErr == nil {
+			if ds, dsErr := reader.getDaemonSet(ctx, namespace, ref.Name); dsErr == nil {
 				dsStatus = "healthy"
 				if ds.Status.NumberReady < ds.Status.DesiredNumberScheduled {
 					dsStatus = "warning"
@@ -784,9 +828,8 @@ func GetPodTopology(
 	// 收集上游 Service（Layer 1）与 Ingress（Layer 0）
 	matchedServices := make(map[string]string)
 	if len(pod.Labels) > 0 {
-		if svcList, sErr := client.CoreV1().Services(namespace).List(ctx, metav1.ListOptions{}); sErr == nil {
-			for i := range svcList.Items {
-				svc := &svcList.Items[i]
+		if svcList, sErr := reader.listServices(ctx, namespace, false); sErr == nil {
+			for _, svc := range svcList {
 				if len(svc.Spec.Selector) == 0 {
 					continue
 				}
@@ -814,9 +857,8 @@ func GetPodTopology(
 	}
 
 	if len(matchedServices) > 0 {
-		if ingList, iErr := client.NetworkingV1().Ingresses(namespace).List(ctx, metav1.ListOptions{}); iErr == nil {
-			for i := range ingList.Items {
-				ing := &ingList.Items[i]
+		if ingList, iErr := reader.listIngresses(ctx, namespace, false); iErr == nil {
+			for _, ing := range ingList {
 				linkedSvcs := make(map[string]struct{})
 				if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
 					if _, ok := matchedServices[ing.Spec.DefaultBackend.Service.Name]; ok {

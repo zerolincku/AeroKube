@@ -50,21 +50,48 @@ type Manager struct {
 	cipher    *crypto.Cipher
 	mcpClient *mcpclient.Client
 
-	mu      sync.RWMutex
-	cancels map[string]context.CancelFunc
-	seqs    map[string]*atomic.Int64
-	subs    map[string]map[chan store.RunEvent]struct{}
+	mu             sync.RWMutex
+	cancels        map[string]context.CancelFunc
+	seqs           map[string]*atomic.Int64
+	subs           map[string]map[chan store.RunEvent]struct{}
+	activeSessions map[string]struct{}
 }
 
 func NewManager(st *store.Store, cipher *crypto.Cipher, mcp *mcpclient.Client) *Manager {
 	return &Manager{
-		store:     st,
-		cipher:    cipher,
-		mcpClient: mcp,
-		cancels:   make(map[string]context.CancelFunc),
-		seqs:      make(map[string]*atomic.Int64),
-		subs:      make(map[string]map[chan store.RunEvent]struct{}),
+		store:          st,
+		cipher:         cipher,
+		mcpClient:      mcp,
+		cancels:        make(map[string]context.CancelFunc),
+		seqs:           make(map[string]*atomic.Int64),
+		subs:           make(map[string]map[chan store.RunEvent]struct{}),
+		activeSessions: make(map[string]struct{}),
 	}
+}
+
+func (m *Manager) reserveSession(sessionID string) bool {
+	if sessionID == "" {
+		return true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activeSessions == nil {
+		m.activeSessions = make(map[string]struct{})
+	}
+	if _, exists := m.activeSessions[sessionID]; exists {
+		return false
+	}
+	m.activeSessions[sessionID] = struct{}{}
+	return true
+}
+
+func (m *Manager) releaseSession(sessionID string) {
+	if sessionID == "" {
+		return
+	}
+	m.mu.Lock()
+	delete(m.activeSessions, sessionID)
+	m.mu.Unlock()
 }
 
 // Subscribe 订阅指定 Run 的实时事件通道。
@@ -140,6 +167,16 @@ func (m *Manager) nextEventSeq(ctx context.Context, runID string, seq *atomic.In
 
 // StartRun 写入用户消息并以独立后台 Context 启动 ADK-Go 异步执行。
 func (m *Manager) StartRun(ctx context.Context, id auth.Identity, sessionID, userMessage, overrideMode, contextClusterID, contextNamespace string) (store.Run, error) {
+	if !m.reserveSession(sessionID) {
+		return store.Run{}, store.ErrConflict
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			m.releaseSession(sessionID)
+		}
+	}()
+
 	sess, err := m.store.GetSession(ctx, sessionID, id.User.ID)
 	if err != nil {
 		return store.Run{}, err
@@ -187,7 +224,8 @@ func (m *Manager) StartRun(ctx context.Context, id auth.Identity, sessionID, use
 		})
 	}
 
-	m.launchBackgroundRun(id, sess, run, modelCfg, policyCfg, userMessage, contextClusterID, contextNamespace, nil)
+	m.launchBackgroundRun(id, sess, run, modelCfg, policyCfg, userMessage, contextClusterID, contextNamespace, nil, 0, 0)
+	launched = true
 	return run, nil
 }
 
@@ -250,11 +288,24 @@ func (m *Manager) DecideApproval(ctx context.Context, id auth.Identity, approval
 		return store.Approval{}, nil, err
 	}
 
+	prevRun, _ := m.store.GetRun(ctx, approval.RunID, id.User.ID)
+
+	if !m.reserveSession(sess.ID) {
+		return updated, nil, store.ErrConflict
+	}
+	launched := false
+	defer func() {
+		if !launched {
+			m.releaseSession(sess.ID)
+		}
+	}()
+
 	resumeRun, err := m.store.CreateRun(ctx, sess.ID, id.User.ID, effectiveMode)
 	if err != nil {
 		return updated, nil, err
 	}
-	m.launchBackgroundRun(id, sess, resumeRun, modelCfg, policyCfg, "", sess.ContextClusterID, sess.ContextNamespace, &updated)
+	m.launchBackgroundRun(id, sess, resumeRun, modelCfg, policyCfg, "", sess.ContextClusterID, sess.ContextNamespace, &updated, prevRun.StepCount, prevRun.WriteCount)
+	launched = true
 	return updated, &resumeRun, nil
 }
 
@@ -267,6 +318,7 @@ func (m *Manager) launchBackgroundRun(
 	prompt string,
 	ctxClusterID, ctxNamespace string,
 	approvedAction *store.Approval,
+	initialSteps, initialWrites int,
 ) {
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	seq := &atomic.Int64{}
@@ -281,9 +333,10 @@ func (m *Manager) launchBackgroundRun(
 			m.mu.Lock()
 			delete(m.cancels, run.ID)
 			delete(m.seqs, run.ID)
+			delete(m.activeSessions, sess.ID)
 			m.mu.Unlock()
 		}()
-		m.executeRun(bgCtx, seq, id, sess, run, modelCfg, policyCfg, prompt, ctxClusterID, ctxNamespace, approvedAction)
+		m.executeRun(bgCtx, seq, id, sess, run, modelCfg, policyCfg, prompt, ctxClusterID, ctxNamespace, approvedAction, initialSteps, initialWrites)
 	}()
 }
 
@@ -298,6 +351,7 @@ func (m *Manager) executeRun(
 	prompt string,
 	ctxClusterID, ctxNamespace string,
 	approvedAction *store.Approval,
+	initialSteps, initialWrites int,
 ) {
 	if seq == nil {
 		seq = &atomic.Int64{}
@@ -414,7 +468,12 @@ func (m *Manager) executeRun(
 	adkTools := mcpclient.NewADKTools(m.mcpClient, mcpMeta, descriptors)
 
 	var stateMu sync.Mutex
-	var stepCount, writeCount int
+	stepCount := initialSteps
+	writeCount := initialWrites
+	if approvedAction != nil {
+		// 审批触发执行的那一次写操作同样计入本次/继承任务的写操作熔断配额
+		writeCount++
+	}
 	var pendingApproval *store.Approval
 	snapshotState := func() (int, int, *store.Approval) {
 		stateMu.Lock()
@@ -600,7 +659,7 @@ func (m *Manager) executeRun(
 	}
 
 	// 将最近历史消息拼装进当前对话上下文（保留最近 16 条）
-	historyPrompt := m.buildPromptWithHistory(ctx, sess.ID, prompt)
+	historyPrompt := m.buildPromptWithHistory(ctx, sess.ID, prompt, approvedAction == nil)
 	userContent := &genai.Content{
 		Role:  "user",
 		Parts: []*genai.Part{{Text: historyPrompt}},
@@ -713,15 +772,29 @@ func (m *Manager) failRun(run store.Run, emit func(string, any), errMsg string, 
 	emit("run_failed", map[string]any{"run_id": run.ID, "error": errMsg})
 }
 
-func (m *Manager) buildPromptWithHistory(ctx context.Context, sessionID, latestPrompt string) string {
+func (m *Manager) buildPromptWithHistory(ctx context.Context, sessionID, latestPrompt string, excludeTrailingUserPrompt bool) string {
 	msgs, err := m.store.ListMessages(ctx, sessionID)
-	if err != nil || len(msgs) <= 1 {
+	if err != nil || len(msgs) == 0 {
 		return latestPrompt
 	}
-	// 排除刚刚写入的最后一条用户消息，最多取前 12 条历史作为简明对话记忆
-	history := msgs[:len(msgs)-1]
-	if len(history) > 12 {
-		history = history[len(history)-12:]
+	return formatPromptWithHistory(msgs, latestPrompt, excludeTrailingUserPrompt)
+}
+
+func formatPromptWithHistory(msgs []store.Message, latestPrompt string, excludeTrailingUserPrompt bool) string {
+	history := msgs
+	// 仅在普通新消息流程下剥离末尾刚刚写入的同一条用户消息；审批恢复场景末尾是刚写入的 tool 结果，应保留全部上下文。
+	if excludeTrailingUserPrompt && len(history) > 0 {
+		last := history[len(history)-1]
+		if last.Role == "user" && last.Content == latestPrompt {
+			history = history[:len(history)-1]
+		}
+	}
+	if len(history) == 0 {
+		return latestPrompt
+	}
+	const maxHistoryMessages = 16
+	if len(history) > maxHistoryMessages {
+		history = history[len(history)-maxHistoryMessages:]
 	}
 	var sb strings.Builder
 	sb.WriteString("【历史对话上下文】\n")
@@ -729,7 +802,7 @@ func (m *Manager) buildPromptWithHistory(ctx context.Context, sessionID, latestP
 		if strings.TrimSpace(msg.Content) == "" {
 			continue
 		}
-		sb.WriteString(fmt.Sprintf("- %s: %s\n", msg.Role, truncateTitle(msg.Content, 600)))
+		fmt.Fprintf(&sb, "- %s: %s\n", msg.Role, truncateTitle(msg.Content, 1200))
 	}
 	sb.WriteString("\n【当前用户指令】\n")
 	sb.WriteString(latestPrompt)
