@@ -10,6 +10,105 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type AiApproval struct {
+	ID             pgtype.UUID        `json:"id"`
+	SessionID      pgtype.UUID        `json:"session_id"`
+	RunID          pgtype.UUID        `json:"run_id"`
+	UserID         pgtype.UUID        `json:"user_id"`
+	ToolCallID     string             `json:"tool_call_id"`
+	ToolName       string             `json:"tool_name"`
+	RiskLevel      string             `json:"risk_level"`
+	ClusterID      string             `json:"cluster_id"`
+	Namespace      string             `json:"namespace"`
+	Summary        string             `json:"summary"`
+	Args           []byte             `json:"args"`
+	ArgsHash       string             `json:"args_hash"`
+	DryRunPreview  string             `json:"dry_run_preview"`
+	Status         string             `json:"status"`
+	DecisionReason string             `json:"decision_reason"`
+	DecidedAt      *time.Time         `json:"decided_at"`
+	ExpiresAt      *time.Time         `json:"expires_at"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+}
+
+type AiMessage struct {
+	ID         int64              `json:"id"`
+	SessionID  pgtype.UUID        `json:"session_id"`
+	RunID      pgtype.UUID        `json:"run_id"`
+	Role       string             `json:"role"`
+	Content    string             `json:"content"`
+	ToolCalls  []byte             `json:"tool_calls"`
+	ToolResult []byte             `json:"tool_result"`
+	CreatedAt  pgtype.Timestamptz `json:"created_at"`
+}
+
+type AiModelConfig struct {
+	ID              pgtype.UUID        `json:"id"`
+	Name            string             `json:"name"`
+	Protocol        string             `json:"protocol"`
+	BaseUrl         string             `json:"base_url"`
+	ModelName       string             `json:"model_name"`
+	ApiKeyEncrypted []byte             `json:"api_key_encrypted"`
+	Temperature     float32            `json:"temperature"`
+	ContextWindow   int32              `json:"context_window"`
+	MaxOutputTokens int32              `json:"max_output_tokens"`
+	IsDefault       bool               `json:"is_default"`
+	Enabled         bool               `json:"enabled"`
+	UpdatedBy       pgtype.UUID        `json:"updated_by"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AiPolicyConfig struct {
+	ID                            string             `json:"id"`
+	DefaultMode                   string             `json:"default_mode"`
+	MaxAllowedMode                string             `json:"max_allowed_mode"`
+	ProdMaxMode                   string             `json:"prod_max_mode"`
+	RequireApprovalForDestructive bool               `json:"require_approval_for_destructive"`
+	MaxStepsPerRun                int32              `json:"max_steps_per_run"`
+	MaxWritesPerRun               int32              `json:"max_writes_per_run"`
+	ApprovalTtlSeconds            int32              `json:"approval_ttl_seconds"`
+	UpdatedBy                     pgtype.UUID        `json:"updated_by"`
+	UpdatedAt                     pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AiRun struct {
+	ID            pgtype.UUID        `json:"id"`
+	SessionID     pgtype.UUID        `json:"session_id"`
+	UserID        pgtype.UUID        `json:"user_id"`
+	ExecutionMode string             `json:"execution_mode"`
+	Status        string             `json:"status"`
+	ErrorMessage  string             `json:"error_message"`
+	StepCount     int32              `json:"step_count"`
+	WriteCount    int32              `json:"write_count"`
+	StartedAt     pgtype.Timestamptz `json:"started_at"`
+	FinishedAt    *time.Time         `json:"finished_at"`
+}
+
+type AiRunEvent struct {
+	ID        int64              `json:"id"`
+	RunID     pgtype.UUID        `json:"run_id"`
+	Seq       int32              `json:"seq"`
+	EventType string             `json:"event_type"`
+	Payload   []byte             `json:"payload"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type AiSession struct {
+	ID               pgtype.UUID        `json:"id"`
+	UserID           pgtype.UUID        `json:"user_id"`
+	Username         string             `json:"username"`
+	Title            string             `json:"title"`
+	ExecutionMode    string             `json:"execution_mode"`
+	ModelConfigID    pgtype.UUID        `json:"model_config_id"`
+	ContextClusterID string             `json:"context_cluster_id"`
+	ContextNamespace string             `json:"context_namespace"`
+	LastRunStatus    string             `json:"last_run_status"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	DeletedAt        *time.Time         `json:"deleted_at"`
+}
+
 type AppRuntimeCacheEntry struct {
 	Key       string             `json:"key"`
 	Value     []byte             `json:"value"`
@@ -112,13 +211,14 @@ type OutboxEvent struct {
 }
 
 type RbacAuditLog struct {
-	ID        int64              `json:"id"`
-	ActorID   pgtype.UUID        `json:"actor_id"`
-	Action    string             `json:"action"`
-	TargetID  string             `json:"target_id"`
-	RequestID string             `json:"request_id"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	Details   []byte             `json:"details"`
+	ID              int64              `json:"id"`
+	ActorID         pgtype.UUID        `json:"actor_id"`
+	Action          string             `json:"action"`
+	TargetID        string             `json:"target_id"`
+	RequestID       string             `json:"request_id"`
+	CreatedAt       pgtype.Timestamptz `json:"created_at"`
+	Details         []byte             `json:"details"`
+	ExecutionSource string             `json:"execution_source"`
 }
 
 type RbacLoginAttempt struct {

@@ -172,6 +172,24 @@ func TestRouterRealRoutes_Metrics(t *testing.T) {
 	}
 }
 
+func TestRouterRealRoutes_AIRoutesMounted(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	app := &App{
+		cfg: newTestConfig(),
+	}
+	defer app.Close()
+	r := app.Router()
+
+	req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/api/v1/ai/runtime", nil)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("GET /api/v1/ai/runtime without auth status = %d, want 401 (route must be mounted on main server)", w.Code)
+	}
+}
+
 type countingRateCache struct {
 	incrCalls atomic.Int32
 }

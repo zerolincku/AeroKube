@@ -18,6 +18,14 @@ import type {
   RemoteFileUploadResult,
 } from '@/api/modules/clusters';
 import { Badge } from '@/components/ui/badge';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import {
@@ -285,25 +293,22 @@ export function RemoteFileManagerDialog({
               {t('fileTransfer.emptyDir')}
             </div>
           ) : (
-            <table className="w-full text-left text-xs">
-              <thead className="sticky top-0 bg-muted/60 text-muted-foreground backdrop-blur">
-                <tr>
-                  <th className="px-3 py-2 font-medium">{t('fileTransfer.columns.name')}</th>
-                  <th className="w-24 px-3 py-2 font-medium">{t('fileTransfer.columns.size')}</th>
-                  <th className="w-28 px-3 py-2 font-medium">{t('fileTransfer.columns.mode')}</th>
-                  <th className="w-36 px-3 py-2 font-medium">{t('fileTransfer.columns.modTime')}</th>
-                  <th className="w-24 px-3 py-2 text-right font-medium">
+            <Table className="text-xs">
+              <TableHeader className="sticky top-0 bg-muted/60 text-muted-foreground backdrop-blur">
+                <TableRow>
+                  <TableHead className="h-9 px-3 py-2">{t('fileTransfer.columns.name')}</TableHead>
+                  <TableHead className="h-9 w-24 px-3 py-2">{t('fileTransfer.columns.size')}</TableHead>
+                  <TableHead className="h-9 w-28 px-3 py-2">{t('fileTransfer.columns.mode')}</TableHead>
+                  <TableHead className="h-9 w-36 px-3 py-2">{t('fileTransfer.columns.modTime')}</TableHead>
+                  <TableHead className="h-9 w-24 px-3 py-2 text-right">
                     {t('fileTransfer.columns.action')}
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {entries.map((entry) => (
-                  <tr
-                    key={entry.path}
-                    className="border-t transition-colors hover:bg-muted/30"
-                  >
-                    <td className="px-3 py-2 font-mono">
+                  <TableRow key={entry.path}>
+                    <TableCell className="h-auto px-3 py-2 font-mono">
                       {entry.is_dir ? (
                         <button
                           type="button"
@@ -323,17 +328,17 @@ export function RemoteFileManagerDialog({
                           <span className="break-all">{entry.name}</span>
                         </span>
                       )}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2 font-mono text-muted-foreground">
+                    </TableCell>
+                    <TableCell className="h-auto whitespace-nowrap px-3 py-2 font-mono text-muted-foreground">
                       {entry.is_dir ? '—' : formatBytes(entry.size)}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2 font-mono text-muted-foreground">
+                    </TableCell>
+                    <TableCell className="h-auto whitespace-nowrap px-3 py-2 font-mono text-muted-foreground">
                       {entry.mode}
-                    </td>
-                    <td className="whitespace-nowrap px-3 py-2 font-mono text-muted-foreground">
+                    </TableCell>
+                    <TableCell className="h-auto whitespace-nowrap px-3 py-2 font-mono text-muted-foreground">
                       {entry.mod_time || '—'}
-                    </td>
-                    <td className="px-3 py-2 text-right">
+                    </TableCell>
+                    <TableCell className="h-auto px-3 py-2 text-right">
                       {!entry.is_dir && (
                         <Button
                           type="button"
@@ -353,11 +358,11 @@ export function RemoteFileManagerDialog({
                           )}
                         </Button>
                       )}
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           )}
         </div>
       </DialogContent>

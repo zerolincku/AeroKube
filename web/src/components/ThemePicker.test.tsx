@@ -12,7 +12,7 @@ vi.mock('react-i18next', () => ({
 
 describe('ThemePicker', () => {
   beforeEach(() => {
-    useStore.setState({ theme: 'system', themeColor: 'zinc' });
+    useStore.setState({ theme: 'system', themeColor: 'zinc', density: 'default' });
   });
 
   it('renders theme picker trigger', () => {
@@ -66,5 +66,21 @@ describe('ThemePicker', () => {
 
     expect(useStore.getState().themeColor).toBe('blue');
     expect(blueButton).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('allows changing UI density', () => {
+    render(
+      <SidebarProvider>
+        <ThemePicker isCollapsed={false} />
+      </SidebarProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button'));
+
+    const compactButton = screen.getByRole('button', { name: /sidebar\.densityCompact/i });
+    fireEvent.click(compactButton);
+
+    expect(useStore.getState().density).toBe('compact');
+    expect(compactButton).toHaveAttribute('aria-pressed', 'true');
   });
 });

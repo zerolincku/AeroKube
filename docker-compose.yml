@@ -6,37 +6,13 @@ services:
       APP_SERVER_ADDR: ":8080"
       APP_SERVER_MODE: release
       APP_DATABASE_DSN: "postgres://postgres:postgres@postgres:5432/aero_kube?sslmode=disable"
-      # 生产环境必须通过宿主机环境变量覆盖为 64 字符 Hex 或 32 字节 Base64 随机密钥
+      # 生产环境必须通过宿主机环境变量覆盖为 64 字符 Hex 或 32 字节 Base64 随机密钥（集群凭据与 AI 模型密钥共用）
       APP_CLUSTER_ENCRYPTION_KEY: "${APP_CLUSTER_ENCRYPTION_KEY:-0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef}"
-      APP_AI_SHARED_SECRET: "${APP_AI_SHARED_SECRET:-aero-kube-dev-ai-shared-secret-32b}"
     depends_on:
       postgres:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8080/readyz"]
-      interval: 5s
-      timeout: 3s
-      retries: 20
-
-  ai-agent:
-    build: ./ai-agent
-    profiles: [web, ai]
-    environment:
-      AI_AGENT_SERVER_ADDR: ":8091"
-      AI_AGENT_SERVER_MODE: release
-      AI_AGENT_DATABASE_DSN: "postgres://postgres:postgres@postgres:5432/aero_kube_ai?sslmode=disable"
-      AI_AGENT_PLATFORM_BASE_URL: "http://backend:8080"
-      AI_AGENT_PLATFORM_SHARED_SECRET: "${APP_AI_SHARED_SECRET:-aero-kube-dev-ai-shared-secret-32b}"
-      AI_AGENT_SECURITY_ENCRYPTION_KEY: "${AI_AGENT_SECURITY_ENCRYPTION_KEY:-abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789}"
-    ports:
-      - "127.0.0.1:8091:8091"
-    depends_on:
-      postgres:
-        condition: service_healthy
-      backend:
-        condition: service_healthy
-    healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "-", "http://127.0.0.1:8091/readyz"]
       interval: 5s
       timeout: 3s
       retries: 20

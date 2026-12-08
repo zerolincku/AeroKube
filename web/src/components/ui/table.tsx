@@ -1,6 +1,24 @@
 import * as React from "react"
 
 import { cn } from "@/lib/utils"
+import { Card } from "./card"
+
+function TableCard({ className, ...props }: React.ComponentProps<typeof Card>) {
+  return <Card data-slot="table-card" className={cn("overflow-hidden", className)} {...props} />
+}
+
+function TableToolbar({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="table-toolbar"
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-muted/20 p-4",
+        className,
+      )}
+      {...props}
+    />
+  )
+}
 
 type TableProps = React.ComponentProps<"table"> & {
   containerClassName?: string
@@ -10,7 +28,7 @@ function Table({ className, containerClassName, ...props }: TableProps) {
   return (
     <div
       data-slot="table-container"
-      className={cn("relative w-full overflow-x-auto", containerClassName)}
+      className={cn("aero-scroll relative w-full overflow-x-auto", containerClassName)}
     >
       <table
         data-slot="table"
@@ -25,7 +43,7 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("[&_tr]:border-b", className)}
+      className={cn("bg-muted/25 [&_tr]:border-b [&_tr]:hover:bg-transparent", className)}
       {...props}
     />
   )
@@ -72,7 +90,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "text-foreground h-[var(--ui-table-header-height)] px-3 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
+        "text-foreground h-[var(--ui-table-header-height)] px-3 first:pl-4 last:pr-4 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
         className
       )}
       {...props}
@@ -85,7 +103,7 @@ function TableCell({ className, ...props }: React.ComponentProps<"td">) {
     <td
       data-slot="table-cell"
       className={cn(
-        "h-[var(--ui-table-row-height)] px-3 py-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
+        "h-[var(--ui-table-row-height)] px-3 py-2 first:pl-4 last:pr-4 align-middle whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
         className
       )}
       {...props}
@@ -128,6 +146,8 @@ function TableEmpty({
 
 export {
   Table,
+  TableCard,
+  TableToolbar,
   TableHeader,
   TableBody,
   TableFooter,

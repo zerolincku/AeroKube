@@ -126,6 +126,7 @@ type OpenAIModel struct {
 	streamIdleTimeout time.Duration
 }
 
+// NewOpenAIModel 创建 OpenAI 兼容协议模型实例。
 func NewOpenAIModel(cfg OpenAIConfig) *OpenAIModel {
 	timeout := cfg.Timeout
 	if timeout <= 0 {
@@ -158,6 +159,7 @@ func (ir *idleResetReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Name 返回当前配置的模型名称。
 func (m *OpenAIModel) Name() string {
 	return m.cfg.ModelName
 }
@@ -187,7 +189,7 @@ func (m *OpenAIModel) TestConnection(ctx context.Context) (time.Duration, error)
 	if err != nil {
 		return 0, err
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -264,7 +266,7 @@ func (m *OpenAIModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequ
 				yield(nil, fmt.Errorf("request openai model: %w", err))
 				return
 			}
-			defer resp.Body.Close()
+			defer func() { _ = resp.Body.Close() }()
 
 			if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				errBody, _ := io.ReadAll(io.LimitReader(&idleResetReader{
@@ -298,7 +300,7 @@ func (m *OpenAIModel) GenerateContent(ctx context.Context, req *adkmodel.LLMRequ
 			yield(nil, fmt.Errorf("request openai model: %w", err))
 			return
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 
 		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))

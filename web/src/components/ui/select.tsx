@@ -76,7 +76,7 @@ const SelectTrigger = React.forwardRef<
         select?.onClear()
       }}
       className={cn(
-        "relative flex h-[var(--ui-control-height)] w-full min-w-0 items-center justify-between whitespace-nowrap rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50 [&>span:first-child]:line-clamp-1",
+        "relative flex h-[var(--ui-control-height)] w-full min-w-0 items-center justify-between whitespace-nowrap rounded-md border border-input bg-background px-3 py-2 text-sm shadow-xs transition-[color,box-shadow] outline-none placeholder:text-muted-foreground focus-visible:border-ring focus-visible:ring-ring/50 focus-visible:ring-[3px] disabled:cursor-not-allowed disabled:opacity-50 [&>span:first-child]:line-clamp-1",
         "data-[placeholder]:text-muted-foreground",
         canClear && "pr-9",
         className

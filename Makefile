@@ -2,19 +2,6 @@
 .PHONY: test-integration-rbac
 .DEFAULT_GOAL := build
 .PHONY: web-install web-dev web-lint web-test web-verify web-build web-up build-embed-ui frontend-install frontend-dev frontend-verify frontend-build
-.PHONY: ai-dev ai-build ai-test ai-dev-db
-
-ai-dev-db: dev-db
-	docker exec aero-kube-postgres psql -U postgres -tc "SELECT 1 FROM pg_database WHERE datname = 'aero_kube_ai'" | grep -q 1 || docker exec aero-kube-postgres psql -U postgres -c "CREATE DATABASE aero_kube_ai;"
-
-ai-dev:
-	cd ai-agent && go run ./cmd/ai-agent start
-
-ai-build:
-	cd ai-agent && go build -ldflags "$(LDFLAGS)" -o ../bin/ai-agent ./cmd/ai-agent
-
-ai-test:
-	cd ai-agent && go test ./...
 
 web-install frontend-install:
 	cd web && pnpm install --frozen-lockfile

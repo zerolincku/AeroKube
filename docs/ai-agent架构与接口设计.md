@@ -1,19 +1,21 @@
 # AeroKube AI 自主运维助手架构与接口设计
 
-> 本文档定义 AeroKube AI 自主运维助手（`ai-agent`）的完整技术架构、目录隔离方案、平台 MCP 接口契约、独立数据库模型、三档安全护栏、审计 AI 徽章机制与前端交互规范，作为后续分阶段落地的实施基准。
+> 本文档定义 AeroKube AI 自主运维助手的一体化技术架构、平台 MCP 接口契约、数据库模型、三档安全护栏、审计 AI 徽章机制与前端交互规范。
+>
+> **架构演进说明**：AI 助手已与主控制面 `cmd/server` 合并为一体化后端服务（单一 Go Module、单一二进制、共享主业务库 `aero_kube`），内置 Google ADK-Go 引擎通过进程内直调 `mcpserver.Server` 执行全部运维工具，同时保留 `/api/v1/mcp` Streamable HTTP 端点供外部 MCP 客户端接入。
 
 ---
 
 ## 1. 目标定位与核心原则
 
-AeroKube AI 助手定位为**具备自主排障与受控运维执行能力的云原生智能体**，遵循以下 7 项核心设计原则：
+AeroKube AI 助手定位为**具备自主排障与受控运维执行能力的云原生智能体**，遵循以下核心设计原则：
 
-1. **代码与依赖物理隔离**：AI 服务作为独立 Go Module 置于仓库顶层 `ai-agent/` 目录（与 `web/` 同级对称），拥有独立的 `go.mod`、`Dockerfile`、`configs/` 与 `db/migrations/`，不向主控制面 `cmd/server` 引入任何 AI SDK 依赖。
-2. **数据库物理隔离**：AI 服务使用独立 PostgreSQL 数据库（默认 `aero_kube_ai`），不直连主业务库 `aero_kube`，避免长对话与工具调用日志膨胀影响核心业务库性能。
-3. **统一经由平台 MCP 接口执行**：AI 的所有查询与写操作一律通过平台暴露的 **Streamable HTTP MCP Server**（`/api/v1/mcp`）执行，AI 服务不接触 `kubeconfig_encrypted`，也不直连 K8s APIServer。
-4. **严格同权（Zero Privilege Escalation）**：AI 每次调用平台 MCP 时透传当前用户的 `Authorization: Bearer <token>`，100% 复用主控制面的 RBAC 权限码与角色级集群/Namespace 数据范围白名单（`rbac_role_cluster_scopes`）。
+1. **一体化后端部署**：AI 能力直接内嵌于主控制面 `cmd/server`（路由 `/api/v1/ai/*`），与主服务共享配置、RBAC 会话认证、数据库连接池与发布镜像，无需独立进程或反向代理分流。
+2. **统一数据库与迁移管理**：AI 表结构（`ai_model_configs`、`ai_policy_configs`、`ai_sessions`、`ai_messages`、`ai_runs`、`ai_run_events`、`ai_approvals`）通过主库迁移 `db/migrations/000020_create_ai_tables` 统一维护。
+3. **统一经由平台 MCP 层执行**：AI 的所有查询与写操作一律经由 `internal/mcpserver.Server` 暴露的工具集执行（进程内直调 `ListTools` / `CallTool`），不绕过 `ClusterService` / `RBACService` 业务与权限边界，外部客户端仍可通过 `/api/v1/mcp` 接入。
+4. **严格同权（Zero Privilege Escalation）**：AI 每次进程内调用 MCP 时在 `context.Context` 中携带当前已认证用户的 `model.UserContext`（含 `SessionHash`），每次工具调用均实时复核数据库会话有效性与 RBAC 权限码及角色级集群/Namespace 数据范围白名单（`rbac_role_cluster_scopes`）。
 5. **三档执行策略护栏**：支持 `read_only`（只读）、`approval`（审核）、`full`（完全权限）三种执行模式，结合平台上限与环境约束，在 Google ADK-Go 的 `BeforeToolCallback` 中硬拦截。
-6. **防伪造合规审计与 AI 徽章**：通过服务间 HMAC 签名头标记 AI 来源，主业务库 `rbac_audit_logs` 记录**真实操作人**与 `execution_source = 'ai'`，前端审计日志页展示专属 **AI 徽章**。
+6. **合规审计与 AI 徽章**：进程内工具调用通过 `model.WithAIContext` 标记 `execution_source = 'ai'` 与会话/任务/审批溯源元数据（外部受信任代理仍可选使用 HMAC 签名头），主业务库 `rbac_audit_logs` 记录**真实操作人**与 AI 来源，前端审计日志页展示专属 **AI 徽章**。
 7. **极简克制的前端形态**：不新增 AI 对话页或 AI 审核页；AI 助手统一采用**全局悬浮气泡 → 侧边栏 → 全屏**形态，支持收起/切页/刷新后后台持续执行，审批提示直接以**AI 对话窗口内联审批卡片**呈现（不弹独立全局模态框打断用户）；同时在侧边栏治理分组下提供一个统一的**系统配置（System Settings）**页面，承载**模型配置**与 AI 安全策略上限配置。
 
 ---
@@ -25,72 +27,52 @@ AeroKube AI 助手定位为**具备自主排障与受控运维执行能力的云
 ```mermaid
 flowchart LR
     UI["Web 控制台\n悬浮气泡 / 侧边栏 / 全屏 / 对话内联审批 / AI 审计徽章"]
-    AI["独立服务: ai-agent\nGoogle ADK-Go + MCP Client + 策略/审批 + 后台 Run"]
-    AIDB[("独立库: aero_kube_ai\n会话 / Run 事件 / 审批单 / 模型与策略")]
-    MCP["平台 MCP 端点\naero-kube-server /api/v1/mcp"]
+    AI["一体化后端: aero-kube-server\n/api/v1/ai/* (AIHandler + AIService + ADK-Go + 策略/审批)"]
+    MCP["平台 MCP 层\nmcpserver.Server (进程内直调 + 外部 /api/v1/mcp)"]
     AUTH["主控制面鉴权与业务层\nRBAC + Cluster Scopes + ClusterService + Audit"]
-    MAINDB[("主业务库: aero_kube\nRBAC / 集群 / 审计日志")]
+    MAINDB[("主数据库: aero_kube\nRBAC / 集群 / 审计日志 / AI 会话与配置")]
     K8S["多集群 Kubernetes"]
 
     UI -->|"Bearer Token + REST / SSE"| AI
-    AI -->|"读写会话 / Run / 审批 / 配置"| AIDB
-    AI -->|"1. 身份校验: GET /api/v1/auth/me"| AUTH
-    AI -->|"2. Streamable HTTP MCP\nBearer Token + HMAC AI 签名头"| MCP
+    AI -->|"读写会话 / Run / 审批 / 模型与策略"| MAINDB
+    AI -->|"进程内直调 ListTools / CallTool\n(UserContext + AIContext)"| MCP
     MCP --> AUTH
     AUTH --> MAINDB
     AUTH --> K8S
 ```
 
-### 2.2 仓库目录拆分
+### 2.2 仓库目录结构
 
 ```text
 aero-kube/
-├── cmd/server/                   # 控制面主服务（保持现有结构）
+├── cmd/server/                   # 一体化控制面主服务（含 /api/v1/ai/* 与 /api/v1/mcp）
+├── pkg/llm/                      # OpenAI 兼容协议 ADK-Go model.LLM 适配器（无 Gemini 依赖）
 ├── internal/
-│   ├── mcpserver/                # 【新增】平台 MCP Server（Streamable HTTP，按接口依赖 Service）
-│   ├── middleware/
-│   │   └── ai_signature.go       # 【新增】HMAC-SHA256 AI 调用来源验签中间件
-│   └── ...
-├── db/migrations/                # 主业务库迁移（新增审计 execution_source 字段与 AI 权限码）
-├── docker/postgres/initdb/
-│   ├── 001_enable_pgmq.sql
-│   └── 002_create_ai_db.sql      # 【新增】本地开发自动初始化 aero_kube_ai 独立库
-├── ai-agent/                     # 【新增】独立 AI 自主运维服务（独立 Go Module）
-│   ├── go.mod                    # module aero-kube/ai-agent (google.golang.org/adk/v2)
-│   ├── go.sum
-│   ├── Dockerfile                # 独立镜像构建
-│   ├── configs/
-│   │   └── config.yaml.example
-│   ├── db/
-│   │   └── migrations/           # aero_kube_ai 独立迁移文件
-│   ├── cmd/ai-agent/
-│   │   └── main.go               # 独立进程入口（默认监听 :8091）
-│   └── internal/
-│       ├── app/                  # 依赖装配、Gin 路由、优雅退出
-│       ├── config/               # Viper 配置（环境变量前缀 AI_AGENT_）
-│       ├── auth/                 # 调用控制面 /api/v1/auth/me 校验身份与短 TTL 缓存
-│       ├── llm/                  # OpenAI 兼容协议 model.LLM 适配器（统一支持 OpenAI/DeepSeek/Qwen/vLLM/Ollama，无 Gemini 依赖）
-│       ├── mcpclient/            # MCP Streamable HTTP Client + 动态 Token/HMAC Header 注入
-│       ├── policy/               # 三档执行策略引擎 + ADK BeforeToolCallback 拦截器
-│       ├── approval/             # 人工审批状态机（创建 / 校验 / 批准恢复 / 驳回 / 过期）
-│       ├── runner/               # 后台 Run 调度、独立 Context 管理、事件流落库与 Pub/Sub 广播
-│       ├── engine/               # 裁剪版 ADK-Go Agent 编排与 System Prompt 模板
-│       ├── store/                # PostgreSQL 数据访问层（pgx/v5）
-│       └── handler/              # REST + SSE 接口处理器（/api/v1/ai/*）
+│   ├── model/ai.go               # AI 领域模型、DTO 与 MCPToolDescriptor
+│   ├── repository/ai_repository.go # AI 模型/策略/会话/Run/审批单持久化仓储
+│   ├── service/
+│   │   ├── ai_policy.go          # 三档执行策略引擎与参数哈希校验
+│   │   └── ai_service.go         # ADK-Go 后台异步 Run、SSE 广播、审批恢复与进程内 MCP 桥接
+│   ├── handler/ai_handler.go     # /api/v1/ai/* REST 与 SSE 接口处理器
+│   ├── mcpserver/                # 平台 MCP Server（对外 Streamable HTTP + 对内 ListTools/CallTool）
+│   └── middleware/
+│       └── ai_signature.go       # 可选外部代理 HMAC-SHA256 验签中间件
+├── db/migrations/
+│   ├── 000019_add_ai_audit_and_permissions.up.sql
+│   └── 000020_create_ai_tables.up.sql
 └── web/src/
-    ├── api/modules/ai.ts         # 【新增】AI 会话 / Run SSE / 审批 / 策略与模型配置 API
-    ├── store/slices/aiSlice.ts   # 【新增】全局持久化 AI 状态（形态 / 后台 Run / 待审批队列）
-    ├── components/ai/            # 【新增】悬浮气泡、侧边栏/全屏容器、对话内联审批卡片、AiSourceBadge
-    └── pages/settings/           # 【新增】系统配置页面（含「模型配置」「AI 执行策略」Tab）
+    ├── api/modules/ai.ts         # AI 会话 / Run SSE / 审批 / 策略与模型配置 API
+    ├── store/slices/aiSlice.ts   # 全局持久化 AI 状态（形态 / 后台 Run / 待审批队列）
+    ├── components/ai/            # 悬浮气泡、侧边栏/全屏容器、对话内联审批卡片、AiSourceBadge
+    └── pages/settings/           # 系统配置页面（含「模型配置」「AI 执行策略」Tab）
 ```
 
 ### 2.3 现有工程配置协同
 
 - **`.go-arch-lint.yml`**：
-  - `excludeFiles` 增加 `"^.*ai-agent/.*"`（与排除 `web/` 一致），保持主控制面架构门禁独立；
-  - `components` 增加 `mcpserver: { in: internal/mcpserver }`，约束其仅可依赖 `model`、`response`、`middleware`（通过接口由 `internal/app/wire.go` 注入 `ClusterService` 与 `RBACService`）。
-- **`Makefile`**：新增 `ai-dev`、`ai-build`、`ai-test`、`ai-verify`、`ai-dev-db` 目标。
-- **前端统一入口代理**：开发期 Vite 代理与生产期 Caddy/Nginx 将 `/api/v1/ai/*` 转发至 `ai-agent`（如 `http://127.0.0.1:8091`），其余 `/api/*` 保持转发至 `aero-kube-server`，前端同源免 CORS。
+  - `components` 纳入 `llm: { in: pkg/llm }` 与 `mcpserver: { in: internal/mcpserver }`；
+  - `handler/ai_handler.go` 仅依赖 `model`、`response`；`service/ai_service.go` 通过 `AIToolExecutor` 接口在 `internal/app/wire.go` 中注入 `*mcpserver.Server`，无循环依赖。
+- **前端统一入口代理**：Vite 开发代理与生产 Caddy 仅需将 `/api/*` 统一转发至 `aero-kube-server`，无需为 AI 单独维护代理端口；`make build-embed-ui` 单二进制内嵌模式开箱即用。
 
 ---
 

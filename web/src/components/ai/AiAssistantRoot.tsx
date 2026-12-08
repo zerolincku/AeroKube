@@ -450,7 +450,7 @@ export function AiAssistantRoot() {
           setSelectedMode(rt.policy.default_mode);
         }
       } catch {
-        // ai-agent service may be offline in local dev
+        // AI runtime endpoint may be temporarily unavailable
       }
     };
     void init();

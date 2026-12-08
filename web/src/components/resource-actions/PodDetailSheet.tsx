@@ -50,7 +50,7 @@ export function PodDetailSheet({
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent className="w-full overflow-y-auto sm:max-w-3xl">
+      <SheetContent className="w-full overflow-x-hidden overflow-y-auto sm:max-w-[min(48rem,calc(100vw-2rem))]">
         {open && clusterId && namespace && podName && (
           <PodDetailBody
             key={`${clusterId}:${namespace}:${podName}:${initialTab}`}

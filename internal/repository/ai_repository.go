@@ -1,88 +1,38 @@
-package store
+package repository
 
 import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"path/filepath"
 	"strings"
-	"time"
 
-	"github.com/golang-migrate/migrate/v4"
-	_ "github.com/golang-migrate/migrate/v4/database/postgres"
-	_ "github.com/golang-migrate/migrate/v4/source/file"
+	"aero-kube/internal/model"
+
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
+// AI 仓储错误哨兵。
 var (
-	ErrNotFound = errors.New("record not found")
-	ErrConflict = errors.New("conflict")
+	ErrAINotFound = errors.New("ai record not found")
+	ErrAIConflict = errors.New("ai conflict")
 )
 
-// Store 封装独立 aero_kube_ai 数据库的全部读写操作。
-type Store struct {
+// AIRepository 封装 AI 模型配置、策略、会话、异步任务与审批单的持久化读写。
+type AIRepository struct {
 	pool *pgxpool.Pool
 }
 
-func New(ctx context.Context, dsn string, maxConns, minConns int32) (*Store, error) {
-	cfg, err := pgxpool.ParseConfig(dsn)
-	if err != nil {
-		return nil, fmt.Errorf("parse database dsn: %w", err)
-	}
-	if maxConns > 0 {
-		cfg.MaxConns = maxConns
-	}
-	if minConns >= 0 {
-		cfg.MinConns = minConns
-	}
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
-	if err != nil {
-		return nil, fmt.Errorf("connect ai database: %w", err)
-	}
-	if err := pool.Ping(ctx); err != nil {
-		pool.Close()
-		return nil, fmt.Errorf("ping ai database: %w", err)
-	}
-	return &Store{pool: pool}, nil
-}
-
-func Migrate(dsn, migrationsDir string) error {
-	absDir, err := filepath.Abs(migrationsDir)
-	if err != nil {
-		return err
-	}
-	m, err := migrate.New("file://"+filepath.ToSlash(absDir), dsn)
-	if err != nil {
-		return fmt.Errorf("init ai migrations: %w", err)
-	}
-	defer func() {
-		_, _ = m.Close()
-	}()
-	if err := m.Up(); err != nil && !errors.Is(err, migrate.ErrNoChange) {
-		return fmt.Errorf("run ai migrations: %w", err)
-	}
-	return nil
-}
-
-func (s *Store) Close() {
-	if s != nil && s.pool != nil {
-		s.pool.Close()
-	}
-}
-
-func (s *Store) Ping(ctx context.Context) error {
-	if s == nil || s.pool == nil {
-		return errors.New("store not initialized")
-	}
-	return s.pool.Ping(ctx)
+// NewAIRepository 创建 AI 仓储实例。
+func NewAIRepository(pool *pgxpool.Pool) *AIRepository {
+	return &AIRepository{pool: pool}
 }
 
 // ======================== Model Configs ========================
 
-func (s *Store) ListModelConfigs(ctx context.Context) ([]ModelConfig, error) {
-	rows, err := s.pool.Query(ctx, `
+// ListModelConfigs 列出全部模型配置。
+func (r *AIRepository) ListModelConfigs(ctx context.Context) ([]model.AIModelConfig, error) {
+	rows, err := r.pool.Query(ctx, `
 		SELECT id::text, name, protocol, base_url, model_name, api_key_encrypted,
 		       temperature, context_window, max_output_tokens, is_default, enabled, COALESCE(updated_by::text, ''), created_at, updated_at
 		FROM ai_model_configs
@@ -92,9 +42,9 @@ func (s *Store) ListModelConfigs(ctx context.Context) ([]ModelConfig, error) {
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]ModelConfig, 0)
+	out := make([]model.AIModelConfig, 0)
 	for rows.Next() {
-		var m ModelConfig
+		var m model.AIModelConfig
 		if err := rows.Scan(
 			&m.ID, &m.Name, &m.Protocol, &m.BaseURL, &m.ModelName, &m.APIKeyEncrypted,
 			&m.Temperature, &m.ContextWindow, &m.MaxOutputTokens, &m.IsDefault, &m.Enabled, &m.UpdatedBy, &m.CreatedAt, &m.UpdatedAt,
@@ -110,9 +60,10 @@ func (s *Store) ListModelConfigs(ctx context.Context) ([]ModelConfig, error) {
 	return out, rows.Err()
 }
 
-func (s *Store) GetModelConfig(ctx context.Context, id string) (ModelConfig, error) {
-	var m ModelConfig
-	err := s.pool.QueryRow(ctx, `
+// GetModelConfig 根据 ID 获取模型配置。
+func (r *AIRepository) GetModelConfig(ctx context.Context, id string) (model.AIModelConfig, error) {
+	var m model.AIModelConfig
+	err := r.pool.QueryRow(ctx, `
 		SELECT id::text, name, protocol, base_url, model_name, api_key_encrypted,
 		       temperature, context_window, max_output_tokens, is_default, enabled, COALESCE(updated_by::text, ''), created_at, updated_at
 		FROM ai_model_configs
@@ -122,7 +73,7 @@ func (s *Store) GetModelConfig(ctx context.Context, id string) (ModelConfig, err
 		&m.Temperature, &m.ContextWindow, &m.MaxOutputTokens, &m.IsDefault, &m.Enabled, &m.UpdatedBy, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return m, ErrNotFound
+		return m, ErrAINotFound
 	}
 	if err != nil {
 		return m, err
@@ -134,15 +85,16 @@ func (s *Store) GetModelConfig(ctx context.Context, id string) (ModelConfig, err
 	return m, nil
 }
 
-func (s *Store) GetActiveModelConfig(ctx context.Context, preferredID string) (ModelConfig, error) {
+// GetActiveModelConfig 返回优先或默认启用的模型配置。
+func (r *AIRepository) GetActiveModelConfig(ctx context.Context, preferredID string) (model.AIModelConfig, error) {
 	if strings.TrimSpace(preferredID) != "" {
-		m, err := s.GetModelConfig(ctx, preferredID)
+		m, err := r.GetModelConfig(ctx, preferredID)
 		if err == nil && m.Enabled {
 			return m, nil
 		}
 	}
-	var m ModelConfig
-	err := s.pool.QueryRow(ctx, `
+	var m model.AIModelConfig
+	err := r.pool.QueryRow(ctx, `
 		SELECT id::text, name, protocol, base_url, model_name, api_key_encrypted,
 		       temperature, context_window, max_output_tokens, is_default, enabled, COALESCE(updated_by::text, ''), created_at, updated_at
 		FROM ai_model_configs
@@ -154,7 +106,7 @@ func (s *Store) GetActiveModelConfig(ctx context.Context, preferredID string) (M
 		&m.Temperature, &m.ContextWindow, &m.MaxOutputTokens, &m.IsDefault, &m.Enabled, &m.UpdatedBy, &m.CreatedAt, &m.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return m, ErrNotFound
+		return m, ErrAINotFound
 	}
 	if err != nil {
 		return m, err
@@ -166,19 +118,20 @@ func (s *Store) GetActiveModelConfig(ctx context.Context, preferredID string) (M
 	return m, nil
 }
 
-func (s *Store) CreateModelConfig(ctx context.Context, m ModelConfig) (ModelConfig, error) {
-	tx, err := s.pool.Begin(ctx)
+// CreateModelConfig 创建一条新的模型配置。
+func (r *AIRepository) CreateModelConfig(ctx context.Context, m model.AIModelConfig) (model.AIModelConfig, error) {
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return ModelConfig{}, err
+		return model.AIModelConfig{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if m.IsDefault {
 		if _, err := tx.Exec(ctx, `UPDATE ai_model_configs SET is_default = false WHERE is_default = true`); err != nil {
-			return ModelConfig{}, err
+			return model.AIModelConfig{}, err
 		}
 	}
-	var created ModelConfig
+	var created model.AIModelConfig
 	err = tx.QueryRow(ctx, `
 		INSERT INTO ai_model_configs (
 			name, protocol, base_url, model_name, api_key_encrypted, temperature, context_window, max_output_tokens, is_default, enabled, updated_by
@@ -190,10 +143,10 @@ func (s *Store) CreateModelConfig(ctx context.Context, m ModelConfig) (ModelConf
 		&created.Temperature, &created.ContextWindow, &created.MaxOutputTokens, &created.IsDefault, &created.Enabled, &created.UpdatedBy, &created.CreatedAt, &created.UpdatedAt,
 	)
 	if err != nil {
-		return ModelConfig{}, err
+		return model.AIModelConfig{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return ModelConfig{}, err
+		return model.AIModelConfig{}, err
 	}
 	created.HasAPIKey = len(created.APIKeyEncrypted) > 0
 	if created.HasAPIKey {
@@ -202,20 +155,21 @@ func (s *Store) CreateModelConfig(ctx context.Context, m ModelConfig) (ModelConf
 	return created, nil
 }
 
-func (s *Store) UpdateModelConfig(ctx context.Context, m ModelConfig, replaceAPIKey bool) (ModelConfig, error) {
-	tx, err := s.pool.Begin(ctx)
+// UpdateModelConfig 更新已有模型配置。
+func (r *AIRepository) UpdateModelConfig(ctx context.Context, m model.AIModelConfig, replaceAPIKey bool) (model.AIModelConfig, error) {
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return ModelConfig{}, err
+		return model.AIModelConfig{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
 	if m.IsDefault {
 		if _, err := tx.Exec(ctx, `UPDATE ai_model_configs SET is_default = false WHERE is_default = true AND id <> $1::uuid`, m.ID); err != nil {
-			return ModelConfig{}, err
+			return model.AIModelConfig{}, err
 		}
 	}
 
-	var updated ModelConfig
+	var updated model.AIModelConfig
 	if replaceAPIKey {
 		err = tx.QueryRow(ctx, `
 			UPDATE ai_model_configs
@@ -244,13 +198,13 @@ func (s *Store) UpdateModelConfig(ctx context.Context, m ModelConfig, replaceAPI
 		)
 	}
 	if errors.Is(err, pgx.ErrNoRows) {
-		return ModelConfig{}, ErrNotFound
+		return model.AIModelConfig{}, ErrAINotFound
 	}
 	if err != nil {
-		return ModelConfig{}, err
+		return model.AIModelConfig{}, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return ModelConfig{}, err
+		return model.AIModelConfig{}, err
 	}
 	updated.HasAPIKey = len(updated.APIKeyEncrypted) > 0
 	if updated.HasAPIKey {
@@ -259,22 +213,24 @@ func (s *Store) UpdateModelConfig(ctx context.Context, m ModelConfig, replaceAPI
 	return updated, nil
 }
 
-func (s *Store) DeleteModelConfig(ctx context.Context, id string) error {
-	tag, err := s.pool.Exec(ctx, `DELETE FROM ai_model_configs WHERE id = $1::uuid`, id)
+// DeleteModelConfig 删除指定模型配置。
+func (r *AIRepository) DeleteModelConfig(ctx context.Context, id string) error {
+	tag, err := r.pool.Exec(ctx, `DELETE FROM ai_model_configs WHERE id = $1::uuid`, id)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrAINotFound
 	}
 	return nil
 }
 
 // ======================== Policy Config ========================
 
-func (s *Store) GetPolicyConfig(ctx context.Context) (PolicyConfig, error) {
-	var p PolicyConfig
-	err := s.pool.QueryRow(ctx, `
+// GetPolicyConfig 读取平台级 AI 安全策略配置。
+func (r *AIRepository) GetPolicyConfig(ctx context.Context) (model.AIPolicyConfig, error) {
+	var p model.AIPolicyConfig
+	err := r.pool.QueryRow(ctx, `
 		SELECT id, default_mode, max_allowed_mode, prod_max_mode,
 		       require_approval_for_destructive, max_steps_per_run, max_writes_per_run,
 		       approval_ttl_seconds, COALESCE(updated_by::text, ''), updated_at
@@ -286,11 +242,11 @@ func (s *Store) GetPolicyConfig(ctx context.Context) (PolicyConfig, error) {
 		&p.ApprovalTTLSeconds, &p.UpdatedBy, &p.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return PolicyConfig{
+		return model.AIPolicyConfig{
 			ID:                            "default",
-			DefaultMode:                   ModeApproval,
-			MaxAllowedMode:                ModeFull,
-			ProdMaxMode:                   ModeApproval,
+			DefaultMode:                   model.AIModeApproval,
+			MaxAllowedMode:                model.AIModeFull,
+			ProdMaxMode:                   model.AIModeApproval,
 			RequireApprovalForDestructive: true,
 			MaxStepsPerRun:                0,
 			MaxWritesPerRun:               5,
@@ -300,9 +256,10 @@ func (s *Store) GetPolicyConfig(ctx context.Context) (PolicyConfig, error) {
 	return p, err
 }
 
-func (s *Store) UpdatePolicyConfig(ctx context.Context, p PolicyConfig) (PolicyConfig, error) {
-	var out PolicyConfig
-	err := s.pool.QueryRow(ctx, `
+// UpdatePolicyConfig 保存平台级 AI 安全策略配置。
+func (r *AIRepository) UpdatePolicyConfig(ctx context.Context, p model.AIPolicyConfig) (model.AIPolicyConfig, error) {
+	var out model.AIPolicyConfig
+	err := r.pool.QueryRow(ctx, `
 		INSERT INTO ai_policy_configs (
 			id, default_mode, max_allowed_mode, prod_max_mode,
 			require_approval_for_destructive, max_steps_per_run, max_writes_per_run,
@@ -332,11 +289,12 @@ func (s *Store) UpdatePolicyConfig(ctx context.Context, p PolicyConfig) (PolicyC
 
 // ======================== Sessions & Messages ========================
 
-func (s *Store) ListSessions(ctx context.Context, userID string, limit int) ([]Session, error) {
+// ListSessions 列出指定用户最近的 AI 会话。
+func (r *AIRepository) ListSessions(ctx context.Context, userID string, limit int) ([]model.AISession, error) {
 	if limit <= 0 || limit > 100 {
 		limit = 30
 	}
-	rows, err := s.pool.Query(ctx, `
+	rows, err := r.pool.Query(ctx, `
 		SELECT id::text, user_id::text, username, title, execution_mode,
 		       COALESCE(model_config_id::text, ''), context_cluster_id, context_namespace,
 		       last_run_status, created_at, updated_at
@@ -349,9 +307,9 @@ func (s *Store) ListSessions(ctx context.Context, userID string, limit int) ([]S
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Session, 0)
+	out := make([]model.AISession, 0)
 	for rows.Next() {
-		var item Session
+		var item model.AISession
 		if err := rows.Scan(
 			&item.ID, &item.UserID, &item.Username, &item.Title, &item.ExecutionMode,
 			&item.ModelConfigID, &item.ContextClusterID, &item.ContextNamespace,
@@ -364,9 +322,10 @@ func (s *Store) ListSessions(ctx context.Context, userID string, limit int) ([]S
 	return out, rows.Err()
 }
 
-func (s *Store) CreateSession(ctx context.Context, in Session) (Session, error) {
-	var out Session
-	err := s.pool.QueryRow(ctx, `
+// CreateSession 创建一条新的 AI 对话会话。
+func (r *AIRepository) CreateSession(ctx context.Context, in model.AISession) (model.AISession, error) {
+	var out model.AISession
+	err := r.pool.QueryRow(ctx, `
 		INSERT INTO ai_sessions (
 			user_id, username, title, execution_mode, model_config_id, context_cluster_id, context_namespace
 		) VALUES ($1::uuid, $2, $3, $4, NULLIF($5, '')::uuid, $6, $7)
@@ -381,9 +340,10 @@ func (s *Store) CreateSession(ctx context.Context, in Session) (Session, error) 
 	return out, err
 }
 
-func (s *Store) GetSession(ctx context.Context, sessionID, userID string) (Session, error) {
-	var out Session
-	err := s.pool.QueryRow(ctx, `
+// GetSession 查询用户归属的单个会话。
+func (r *AIRepository) GetSession(ctx context.Context, sessionID, userID string) (model.AISession, error) {
+	var out model.AISession
+	err := r.pool.QueryRow(ctx, `
 		SELECT id::text, user_id::text, username, title, execution_mode,
 		       COALESCE(model_config_id::text, ''), context_cluster_id, context_namespace,
 		       last_run_status, created_at, updated_at
@@ -395,15 +355,16 @@ func (s *Store) GetSession(ctx context.Context, sessionID, userID string) (Sessi
 		&out.LastRunStatus, &out.CreatedAt, &out.UpdatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return out, ErrNotFound
+		return out, ErrAINotFound
 	}
 	return out, err
 }
 
-func (s *Store) UpdateSession(ctx context.Context, sessionID, userID string, title, mode, clusterID, namespace *string) (Session, error) {
-	cur, err := s.GetSession(ctx, sessionID, userID)
+// UpdateSession 更新会话标题、模式或上下文。
+func (r *AIRepository) UpdateSession(ctx context.Context, sessionID, userID string, title, mode, clusterID, namespace *string) (model.AISession, error) {
+	cur, err := r.GetSession(ctx, sessionID, userID)
 	if err != nil {
-		return Session{}, err
+		return model.AISession{}, err
 	}
 	if title != nil {
 		cur.Title = strings.TrimSpace(*title)
@@ -417,8 +378,8 @@ func (s *Store) UpdateSession(ctx context.Context, sessionID, userID string, tit
 	if namespace != nil {
 		cur.ContextNamespace = strings.TrimSpace(*namespace)
 	}
-	var out Session
-	err = s.pool.QueryRow(ctx, `
+	var out model.AISession
+	err = r.pool.QueryRow(ctx, `
 		UPDATE ai_sessions
 		SET title = $3, execution_mode = $4, context_cluster_id = $5, context_namespace = $6, updated_at = now()
 		WHERE id = $1::uuid AND user_id = $2::uuid AND deleted_at IS NULL
@@ -433,15 +394,17 @@ func (s *Store) UpdateSession(ctx context.Context, sessionID, userID string, tit
 	return out, err
 }
 
-func (s *Store) SetSessionRunStatus(ctx context.Context, sessionID, status string) error {
-	_, err := s.pool.Exec(ctx, `
+// SetSessionRunStatus 更新会话最近一次 Run 状态。
+func (r *AIRepository) SetSessionRunStatus(ctx context.Context, sessionID, status string) error {
+	_, err := r.pool.Exec(ctx, `
 		UPDATE ai_sessions SET last_run_status = $2, updated_at = now() WHERE id = $1::uuid
 	`, sessionID, status)
 	return err
 }
 
-func (s *Store) DeleteSession(ctx context.Context, sessionID, userID string) error {
-	tag, err := s.pool.Exec(ctx, `
+// DeleteSession 软删除指定会话。
+func (r *AIRepository) DeleteSession(ctx context.Context, sessionID, userID string) error {
+	tag, err := r.pool.Exec(ctx, `
 		UPDATE ai_sessions SET deleted_at = now(), updated_at = now()
 		WHERE id = $1::uuid AND user_id = $2::uuid AND deleted_at IS NULL
 	`, sessionID, userID)
@@ -449,28 +412,30 @@ func (s *Store) DeleteSession(ctx context.Context, sessionID, userID string) err
 		return err
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return ErrAINotFound
 	}
 	return nil
 }
 
-func (s *Store) AppendMessage(ctx context.Context, msg Message) (Message, error) {
-	var out Message
-	err := s.pool.QueryRow(ctx, `
+// AppendMessage 向会话追加一条对话或工具消息。
+func (r *AIRepository) AppendMessage(ctx context.Context, msg model.AIMessage) (model.AIMessage, error) {
+	var out model.AIMessage
+	err := r.pool.QueryRow(ctx, `
 		INSERT INTO ai_messages (session_id, run_id, role, content, tool_calls, tool_result)
 		VALUES ($1::uuid, NULLIF($2, '')::uuid, $3, $4, $5, $6)
 		RETURNING id, session_id::text, COALESCE(run_id::text, ''), role, content, tool_calls, tool_result, created_at
-	`, msg.SessionID, msg.RunID, msg.Role, msg.Content, nullableJSON(msg.ToolCalls), nullableJSON(msg.ToolResult)).Scan(
+	`, msg.SessionID, msg.RunID, msg.Role, msg.Content, nullableAIJSON(msg.ToolCalls), nullableAIJSON(msg.ToolResult)).Scan(
 		&out.ID, &out.SessionID, &out.RunID, &out.Role, &out.Content, &out.ToolCalls, &out.ToolResult, &out.CreatedAt,
 	)
 	if err == nil {
-		_, _ = s.pool.Exec(ctx, `UPDATE ai_sessions SET updated_at = now() WHERE id = $1::uuid`, msg.SessionID)
+		_, _ = r.pool.Exec(ctx, `UPDATE ai_sessions SET updated_at = now() WHERE id = $1::uuid`, msg.SessionID)
 	}
 	return out, err
 }
 
-func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, error) {
-	rows, err := s.pool.Query(ctx, `
+// ListMessages 按顺序读取会话的全部历史消息。
+func (r *AIRepository) ListMessages(ctx context.Context, sessionID string) ([]model.AIMessage, error) {
+	rows, err := r.pool.Query(ctx, `
 		SELECT id, session_id::text, COALESCE(run_id::text, ''), role, content, tool_calls, tool_result, created_at
 		FROM ai_messages
 		WHERE session_id = $1::uuid
@@ -480,9 +445,9 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, 
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Message, 0)
+	out := make([]model.AIMessage, 0)
 	for rows.Next() {
-		var m Message
+		var m model.AIMessage
 		if err := rows.Scan(&m.ID, &m.SessionID, &m.RunID, &m.Role, &m.Content, &m.ToolCalls, &m.ToolResult, &m.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -493,15 +458,15 @@ func (s *Store) ListMessages(ctx context.Context, sessionID string) ([]Message, 
 
 // ======================== Runs & Run Events ========================
 
-func (s *Store) CreateRun(ctx context.Context, sessionID, userID, mode string) (Run, error) {
-	var r Run
-	tx, err := s.pool.Begin(ctx)
+// CreateRun 以行级锁串行创建同会话的新 Run，避免同会话并发运行多个任务。
+func (r *AIRepository) CreateRun(ctx context.Context, sessionID, userID, mode string) (model.AIRun, error) {
+	var run model.AIRun
+	tx, err := r.pool.Begin(ctx)
 	if err != nil {
-		return r, err
+		return run, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	// 行级锁串行化同一会话的 Run 创建，避免多副本或并发点击导致同会话同时运行多个 Run
 	var lockedID string
 	if err := tx.QueryRow(ctx, `
 		SELECT id::text
@@ -510,9 +475,9 @@ func (s *Store) CreateRun(ctx context.Context, sessionID, userID, mode string) (
 		FOR UPDATE
 	`, sessionID, userID).Scan(&lockedID); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return r, ErrNotFound
+			return run, ErrAINotFound
 		}
-		return r, err
+		return run, err
 	}
 
 	var hasRunning bool
@@ -521,11 +486,11 @@ func (s *Store) CreateRun(ctx context.Context, sessionID, userID, mode string) (
 			SELECT 1 FROM ai_runs
 			WHERE session_id = $1::uuid AND status = $2
 		)
-	`, sessionID, RunStatusRunning).Scan(&hasRunning); err != nil {
-		return r, err
+	`, sessionID, model.AIRunStatusRunning).Scan(&hasRunning); err != nil {
+		return run, err
 	}
 	if hasRunning {
-		return r, ErrConflict
+		return run, ErrAIConflict
 	}
 
 	if err := tx.QueryRow(ctx, `
@@ -533,46 +498,48 @@ func (s *Store) CreateRun(ctx context.Context, sessionID, userID, mode string) (
 		VALUES ($1::uuid, $2::uuid, $3, $4)
 		RETURNING id::text, session_id::text, user_id::text, execution_mode, status,
 		          error_message, step_count, write_count, started_at, finished_at
-	`, sessionID, userID, mode, RunStatusRunning).Scan(
-		&r.ID, &r.SessionID, &r.UserID, &r.ExecutionMode, &r.Status,
-		&r.ErrorMessage, &r.StepCount, &r.WriteCount, &r.StartedAt, &r.FinishedAt,
+	`, sessionID, userID, mode, model.AIRunStatusRunning).Scan(
+		&run.ID, &run.SessionID, &run.UserID, &run.ExecutionMode, &run.Status,
+		&run.ErrorMessage, &run.StepCount, &run.WriteCount, &run.StartedAt, &run.FinishedAt,
 	); err != nil {
-		return r, err
+		return run, err
 	}
 	if _, err := tx.Exec(ctx, `
 		UPDATE ai_sessions
 		SET last_run_status = $2, updated_at = now()
 		WHERE id = $1::uuid
-	`, sessionID, RunStatusRunning); err != nil {
-		return r, err
+	`, sessionID, model.AIRunStatusRunning); err != nil {
+		return run, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return r, err
+		return run, err
 	}
-	return r, nil
+	return run, nil
 }
 
-func (s *Store) GetRun(ctx context.Context, runID, userID string) (Run, error) {
-	var r Run
-	err := s.pool.QueryRow(ctx, `
+// GetRun 查询用户归属的单条 Run 记录。
+func (r *AIRepository) GetRun(ctx context.Context, runID, userID string) (model.AIRun, error) {
+	var run model.AIRun
+	err := r.pool.QueryRow(ctx, `
 		SELECT id::text, session_id::text, user_id::text, execution_mode, status,
 		       error_message, step_count, write_count, started_at, finished_at
 		FROM ai_runs
 		WHERE id = $1::uuid AND user_id = $2::uuid
 	`, runID, userID).Scan(
-		&r.ID, &r.SessionID, &r.UserID, &r.ExecutionMode, &r.Status,
-		&r.ErrorMessage, &r.StepCount, &r.WriteCount, &r.StartedAt, &r.FinishedAt,
+		&run.ID, &run.SessionID, &run.UserID, &run.ExecutionMode, &run.Status,
+		&run.ErrorMessage, &run.StepCount, &run.WriteCount, &run.StartedAt, &run.FinishedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return r, ErrNotFound
+		return run, ErrAINotFound
 	}
-	return r, err
+	return run, err
 }
 
-func (s *Store) UpdateRunStatus(ctx context.Context, runID, sessionID, status, errMsg string, steps, writes int) error {
-	finished := status == RunStatusCompleted || status == RunStatusFailed || status == RunStatusCancelled
+// UpdateRunStatus 更新 Run 状态、错误信息与步数/写操作统计。
+func (r *AIRepository) UpdateRunStatus(ctx context.Context, runID, sessionID, status, errMsg string, steps, writes int) error {
+	finished := status == model.AIRunStatusCompleted || status == model.AIRunStatusFailed || status == model.AIRunStatusCancelled
 	if finished {
-		_, err := s.pool.Exec(ctx, `
+		_, err := r.pool.Exec(ctx, `
 			UPDATE ai_runs
 			SET status = $2, error_message = $3, step_count = $4, write_count = $5, finished_at = now()
 			WHERE id = $1::uuid
@@ -581,7 +548,7 @@ func (s *Store) UpdateRunStatus(ctx context.Context, runID, sessionID, status, e
 			return err
 		}
 	} else {
-		_, err := s.pool.Exec(ctx, `
+		_, err := r.pool.Exec(ctx, `
 			UPDATE ai_runs
 			SET status = $2, error_message = $3, step_count = $4, write_count = $5
 			WHERE id = $1::uuid
@@ -590,19 +557,19 @@ func (s *Store) UpdateRunStatus(ctx context.Context, runID, sessionID, status, e
 			return err
 		}
 	}
-	return s.SetSessionRunStatus(ctx, sessionID, status)
+	return r.SetSessionRunStatus(ctx, sessionID, status)
 }
 
-// FailOrphanedRunningRuns 在 ai-agent 服务启动时将崩溃前残留的孤立 running 任务统一标记为 failed。
-func (s *Store) FailOrphanedRunningRuns(ctx context.Context) (int64, error) {
-	rows, err := s.pool.Query(ctx, `
+// FailOrphanedRunningRuns 在服务启动时将上次进程异常退出残留的 running 任务统一标记为 failed。
+func (r *AIRepository) FailOrphanedRunningRuns(ctx context.Context) (int64, error) {
+	rows, err := r.pool.Query(ctx, `
 		UPDATE ai_runs
 		SET status = $1,
-		    error_message = 'AI 服务实例已重启，上次运行被中断',
+		    error_message = '服务实例已重启，上次运行被中断',
 		    finished_at = now()
 		WHERE status = $2
 		RETURNING session_id::text
-	`, RunStatusFailed, RunStatusRunning)
+	`, model.AIRunStatusFailed, model.AIRunStatusRunning)
 	if err != nil {
 		return 0, err
 	}
@@ -622,13 +589,14 @@ func (s *Store) FailOrphanedRunningRuns(ctx context.Context) (int64, error) {
 		return count, err
 	}
 	for sid := range seenSessions {
-		_ = s.SetSessionRunStatus(ctx, sid, RunStatusFailed)
+		_ = r.SetSessionRunStatus(ctx, sid, model.AIRunStatusFailed)
 	}
 	return count, nil
 }
 
-func (s *Store) ListActiveRuns(ctx context.Context, userID string) ([]Run, error) {
-	rows, err := s.pool.Query(ctx, `
+// ListActiveRuns 查询用户当前处于运行中或待审批状态的任务。
+func (r *AIRepository) ListActiveRuns(ctx context.Context, userID string) ([]model.AIRun, error) {
+	rows, err := r.pool.Query(ctx, `
 		SELECT id::text, session_id::text, user_id::text, execution_mode, status,
 		       error_message, step_count, write_count, started_at, finished_at
 		FROM ai_runs
@@ -639,27 +607,28 @@ func (s *Store) ListActiveRuns(ctx context.Context, userID string) ([]Run, error
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Run, 0)
+	out := make([]model.AIRun, 0)
 	for rows.Next() {
-		var r Run
+		var run model.AIRun
 		if err := rows.Scan(
-			&r.ID, &r.SessionID, &r.UserID, &r.ExecutionMode, &r.Status,
-			&r.ErrorMessage, &r.StepCount, &r.WriteCount, &r.StartedAt, &r.FinishedAt,
+			&run.ID, &run.SessionID, &run.UserID, &run.ExecutionMode, &run.Status,
+			&run.ErrorMessage, &run.StepCount, &run.WriteCount, &run.StartedAt, &run.FinishedAt,
 		); err != nil {
 			return nil, err
 		}
-		out = append(out, r)
+		out = append(out, run)
 	}
 	return out, rows.Err()
 }
 
-func (s *Store) AppendRunEvent(ctx context.Context, runID string, seq int, eventType string, payload any) (RunEvent, error) {
+// AppendRunEvent 持久化单条 Run 增量事件。
+func (r *AIRepository) AppendRunEvent(ctx context.Context, runID string, seq int, eventType string, payload any) (model.AIRunEvent, error) {
 	raw, err := json.Marshal(payload)
 	if err != nil {
-		return RunEvent{}, err
+		return model.AIRunEvent{}, err
 	}
-	var ev RunEvent
-	err = s.pool.QueryRow(ctx, `
+	var ev model.AIRunEvent
+	err = r.pool.QueryRow(ctx, `
 		INSERT INTO ai_run_events (run_id, seq, event_type, payload)
 		VALUES ($1::uuid, $2, $3, $4::jsonb)
 		RETURNING id, run_id::text, seq, event_type, payload, created_at
@@ -669,8 +638,9 @@ func (s *Store) AppendRunEvent(ctx context.Context, runID string, seq int, event
 	return ev, err
 }
 
-func (s *Store) ListRunEventsAfter(ctx context.Context, runID string, afterSeq int) ([]RunEvent, error) {
-	rows, err := s.pool.Query(ctx, `
+// ListRunEventsAfter 按 seq 递增读取指定游标之后的 Run 事件。
+func (r *AIRepository) ListRunEventsAfter(ctx context.Context, runID string, afterSeq int) ([]model.AIRunEvent, error) {
+	rows, err := r.pool.Query(ctx, `
 		SELECT id, run_id::text, seq, event_type, payload, created_at
 		FROM ai_run_events
 		WHERE run_id = $1::uuid AND seq > $2
@@ -680,9 +650,9 @@ func (s *Store) ListRunEventsAfter(ctx context.Context, runID string, afterSeq i
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]RunEvent, 0)
+	out := make([]model.AIRunEvent, 0)
 	for rows.Next() {
-		var ev RunEvent
+		var ev model.AIRunEvent
 		if err := rows.Scan(&ev.ID, &ev.RunID, &ev.Seq, &ev.EventType, &ev.Payload, &ev.CreatedAt); err != nil {
 			return nil, err
 		}
@@ -693,9 +663,10 @@ func (s *Store) ListRunEventsAfter(ctx context.Context, runID string, afterSeq i
 
 // ======================== Approvals ========================
 
-func (s *Store) CreateApproval(ctx context.Context, a Approval) (Approval, error) {
-	var out Approval
-	err := s.pool.QueryRow(ctx, `
+// CreateApproval 创建一条待人工审批的写操作记录。
+func (r *AIRepository) CreateApproval(ctx context.Context, a model.AIApproval) (model.AIApproval, error) {
+	var out model.AIApproval
+	err := r.pool.QueryRow(ctx, `
 		INSERT INTO ai_approvals (
 			session_id, run_id, user_id, tool_call_id, tool_name, risk_level,
 			cluster_id, namespace, summary, args, args_hash, dry_run_preview, status, expires_at
@@ -712,9 +683,10 @@ func (s *Store) CreateApproval(ctx context.Context, a Approval) (Approval, error
 	return out, err
 }
 
-func (s *Store) GetApproval(ctx context.Context, approvalID, userID string) (Approval, error) {
-	var out Approval
-	err := s.pool.QueryRow(ctx, `
+// GetApproval 查询用户归属的单条审批单。
+func (r *AIRepository) GetApproval(ctx context.Context, approvalID, userID string) (model.AIApproval, error) {
+	var out model.AIApproval
+	err := r.pool.QueryRow(ctx, `
 		SELECT id::text, session_id::text, run_id::text, user_id::text, tool_call_id, tool_name,
 		       risk_level, cluster_id, namespace, summary, args, args_hash, dry_run_preview,
 		       status, decision_reason, decided_at, expires_at, created_at
@@ -726,13 +698,14 @@ func (s *Store) GetApproval(ctx context.Context, approvalID, userID string) (App
 		&out.DryRunPreview, &out.Status, &out.DecisionReason, &out.DecidedAt, &out.ExpiresAt, &out.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return out, ErrNotFound
+		return out, ErrAINotFound
 	}
 	return out, err
 }
 
-func (s *Store) ListApprovalsBySession(ctx context.Context, sessionID, userID string) ([]Approval, error) {
-	rows, err := s.pool.Query(ctx, `
+// ListApprovalsBySession 列出指定会话下的全部审批单。
+func (r *AIRepository) ListApprovalsBySession(ctx context.Context, sessionID, userID string) ([]model.AIApproval, error) {
+	rows, err := r.pool.Query(ctx, `
 		SELECT id::text, session_id::text, run_id::text, user_id::text, tool_call_id, tool_name,
 		       risk_level, cluster_id, namespace, summary, args, args_hash, dry_run_preview,
 		       status, decision_reason, decided_at, expires_at, created_at
@@ -744,9 +717,9 @@ func (s *Store) ListApprovalsBySession(ctx context.Context, sessionID, userID st
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Approval, 0)
+	out := make([]model.AIApproval, 0)
 	for rows.Next() {
-		var a Approval
+		var a model.AIApproval
 		if err := rows.Scan(
 			&a.ID, &a.SessionID, &a.RunID, &a.UserID, &a.ToolCallID, &a.ToolName,
 			&a.RiskLevel, &a.ClusterID, &a.Namespace, &a.Summary, &a.Args, &a.ArgsHash,
@@ -759,12 +732,13 @@ func (s *Store) ListApprovalsBySession(ctx context.Context, sessionID, userID st
 	return out, rows.Err()
 }
 
-func (s *Store) ListPendingApprovals(ctx context.Context, userID string) ([]Approval, error) {
-	_, _ = s.pool.Exec(ctx, `
+// ListPendingApprovals 列出用户全部待处理审批单，并清理已超时记录。
+func (r *AIRepository) ListPendingApprovals(ctx context.Context, userID string) ([]model.AIApproval, error) {
+	_, _ = r.pool.Exec(ctx, `
 		UPDATE ai_approvals SET status = 'expired'
 		WHERE user_id = $1::uuid AND status = 'pending' AND expires_at IS NOT NULL AND expires_at < now()
 	`, userID)
-	rows, err := s.pool.Query(ctx, `
+	rows, err := r.pool.Query(ctx, `
 		SELECT id::text, session_id::text, run_id::text, user_id::text, tool_call_id, tool_name,
 		       risk_level, cluster_id, namespace, summary, args, args_hash, dry_run_preview,
 		       status, decision_reason, decided_at, expires_at, created_at
@@ -776,9 +750,9 @@ func (s *Store) ListPendingApprovals(ctx context.Context, userID string) ([]Appr
 		return nil, err
 	}
 	defer rows.Close()
-	out := make([]Approval, 0)
+	out := make([]model.AIApproval, 0)
 	for rows.Next() {
-		var a Approval
+		var a model.AIApproval
 		if err := rows.Scan(
 			&a.ID, &a.SessionID, &a.RunID, &a.UserID, &a.ToolCallID, &a.ToolName,
 			&a.RiskLevel, &a.ClusterID, &a.Namespace, &a.Summary, &a.Args, &a.ArgsHash,
@@ -791,9 +765,10 @@ func (s *Store) ListPendingApprovals(ctx context.Context, userID string) ([]Appr
 	return out, rows.Err()
 }
 
-func (s *Store) DecideApproval(ctx context.Context, approvalID, userID, status, reason string) (Approval, error) {
-	var out Approval
-	err := s.pool.QueryRow(ctx, `
+// DecideApproval 原子记录用户对 pending 审批单的批准/驳回决策。
+func (r *AIRepository) DecideApproval(ctx context.Context, approvalID, userID, status, reason string) (model.AIApproval, error) {
+	var out model.AIApproval
+	err := r.pool.QueryRow(ctx, `
 		UPDATE ai_approvals
 		SET status = $3, decision_reason = $4, decided_at = now()
 		WHERE id = $1::uuid AND user_id = $2::uuid AND status = 'pending' AND (expires_at IS NULL OR expires_at >= now())
@@ -806,24 +781,23 @@ func (s *Store) DecideApproval(ctx context.Context, approvalID, userID, status, 
 		&out.DryRunPreview, &out.Status, &out.DecisionReason, &out.DecidedAt, &out.ExpiresAt, &out.CreatedAt,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return out, ErrConflict
+		return out, ErrAIConflict
 	}
 	return out, err
 }
 
-func (s *Store) MarkApprovalStatus(ctx context.Context, approvalID, status, reason string) error {
-	_, err := s.pool.Exec(ctx, `
+// MarkApprovalStatus 更新审批单执行终态。
+func (r *AIRepository) MarkApprovalStatus(ctx context.Context, approvalID, status, reason string) error {
+	_, err := r.pool.Exec(ctx, `
 		UPDATE ai_approvals SET status = $2, decision_reason = CASE WHEN $3 <> '' THEN $3 ELSE decision_reason END
 		WHERE id = $1::uuid
 	`, approvalID, status, reason)
 	return err
 }
 
-func nullableJSON(raw json.RawMessage) any {
+func nullableAIJSON(raw json.RawMessage) any {
 	if len(raw) == 0 {
 		return nil
 	}
 	return string(raw)
 }
-
-var _ = time.Now

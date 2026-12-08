@@ -3,20 +3,24 @@ import { cn } from '@/lib/utils';
 type StatusVariant = 'success' | 'warning' | 'danger' | 'neutral';
 
 const VARIANT_CLASSES: Record<StatusVariant, string> = {
-  success: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-400',
-  warning: 'bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400',
-  danger: 'bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400',
+  success: 'bg-status-success-subtle text-status-success',
+  warning: 'bg-status-warning-subtle text-status-warning',
+  danger: 'bg-status-danger-subtle text-status-danger',
   neutral: 'bg-muted text-muted-foreground',
 };
 
 const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {
   online: 'success',
   active: 'success',
+  enabled: 'success',
   running: 'success',
   healthy: 'success',
   ready: 'success',
   succeeded: 'success',
+  success: 'success',
   completed: 'success',
+  deployed: 'success',
+  approved: 'success',
   normal: 'success',
   maintenance: 'warning',
   paused: 'warning',
@@ -26,6 +30,10 @@ const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {
   updating: 'warning',
   progressing: 'warning',
   pending: 'warning',
+  pending_approval: 'warning',
+  building: 'warning',
+  locked: 'warning',
+  retiring: 'warning',
   containercreating: 'warning',
   podinitializing: 'warning',
   warning: 'warning',
@@ -33,8 +41,14 @@ const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {
   error: 'danger',
   down: 'danger',
   unreachable: 'danger',
+  unhealthy: 'danger',
   notready: 'danger',
   failed: 'danger',
+  failure: 'danger',
+  rejected: 'danger',
+  suspended: 'danger',
+  expired: 'danger',
+  revoked: 'danger',
   oomkilled: 'danger',
   evicted: 'danger',
   crashloopbackoff: 'danger',
@@ -43,6 +57,8 @@ const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {
   createcontainerconfigerror: 'danger',
   disabled: 'neutral',
   stopped: 'neutral',
+  canceled: 'neutral',
+  cancelled: 'neutral',
   unknown: 'neutral',
 };
 
@@ -83,6 +99,8 @@ export function StatusBadge({ status, label, dot = false, className }: StatusBad
 
   return (
     <span
+      data-slot="status-badge"
+      data-status={variant}
       className={cn(
         'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium',
         VARIANT_CLASSES[variant],
@@ -91,12 +109,13 @@ export function StatusBadge({ status, label, dot = false, className }: StatusBad
     >
       {dot && (
         <span
+          aria-hidden="true"
           className={cn(
             'h-1.5 w-1.5 rounded-full',
-            variant === 'success' && 'bg-emerald-500',
-            variant === 'warning' && 'bg-amber-500',
-            variant === 'danger' && 'bg-red-500',
-            variant === 'neutral' && 'bg-muted-foreground'
+            variant === 'success' && 'bg-status-success',
+            variant === 'warning' && 'bg-status-warning',
+            variant === 'danger' && 'bg-status-danger',
+            variant === 'neutral' && 'bg-muted-foreground',
           )}
         />
       )}

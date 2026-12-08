@@ -1,4 +1,4 @@
-### 1. 平台 MCP 端点握手 (主控制面 :8090)
+### 1. 平台 MCP 端点握手 (一体化控制面 :8090)
 POST {{baseUrl}}/api/v1/mcp
 Authorization: Bearer {{token}}
 Content-Type: application/json
@@ -20,12 +20,12 @@ Content-Type: application/json
   "method": "tools/list"
 }
 
-### 3. 查询 AI 服务运行态（独立 ai-agent :8091）
-GET http://127.0.0.1:8091/api/v1/ai/runtime
+### 3. 查询 AI 服务运行态（一体化主服务）
+GET {{baseUrl}}/api/v1/ai/runtime
 Authorization: Bearer {{token}}
 
 ### 4. 新增 OpenAI 兼容模型配置（需 ai.config.write）
-POST http://127.0.0.1:8091/api/v1/ai/config/models
+POST {{baseUrl}}/api/v1/ai/config/models
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
@@ -35,13 +35,14 @@ Content-Type: application/json
   "model_name": "deepseek-chat",
   "api_key": "sk-replace-me",
   "temperature": 0.2,
-  "max_tokens": 4096,
+  "context_window": 131072,
+  "max_output_tokens": 0,
   "is_default": true,
   "enabled": true
 }
 
 ### 5. 更新 AI 安全策略上限（需 ai.config.write）
-PUT http://127.0.0.1:8091/api/v1/ai/config/policy
+PUT {{baseUrl}}/api/v1/ai/config/policy
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
@@ -50,13 +51,13 @@ Content-Type: application/json
   "max_allowed_mode": "full",
   "prod_max_mode": "approval",
   "require_approval_for_destructive": true,
-  "max_steps_per_run": 15,
+  "max_steps_per_run": 0,
   "max_writes_per_run": 5,
-  "approval_ttl_seconds": 900
+  "approval_ttl_seconds": 0
 }
 
 ### 6. 创建 AI 会话
-POST http://127.0.0.1:8091/api/v1/ai/sessions
+POST {{baseUrl}}/api/v1/ai/sessions
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
@@ -65,7 +66,7 @@ Content-Type: application/json
 }
 
 ### 7. 发起后台异步运维 Run
-POST http://127.0.0.1:8091/api/v1/ai/sessions/{{sessionId}}/runs
+POST {{baseUrl}}/api/v1/ai/sessions/{{sessionId}}/runs
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
@@ -73,6 +74,6 @@ Content-Type: application/json
   "message": "检查当前集群有哪些异常状态的 Pod，并给出根因分析"
 }
 
-### 8. 按 AI 执行来源筛选审计日志（主控制面）
+### 8. 按 AI 执行来源筛选审计日志
 GET {{baseUrl}}/api/v1/rbac/audit-logs?execution_source=ai&page=1&page_size=20
 Authorization: Bearer {{token}}

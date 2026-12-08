@@ -219,3 +219,36 @@ func TestMCPServerHardening(t *testing.T) {
 		}
 	})
 }
+
+func TestMCPServerInProcessListAndCall(t *testing.T) {
+	clusters := &stubClusters{}
+	srv := New(stubAuth{perms: []string{"clusters.read", "workloads.write"}}, clusters)
+
+	tools, err := srv.ListTools(context.Background())
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	if len(tools) == 0 {
+		t.Fatal("expected authorized tools")
+	}
+
+	ctx := model.WithAIContext(context.Background(), model.AIContext{
+		Source:    model.ExecutionSourceAI,
+		SessionID: "sess-1",
+		RunID:     "run-1",
+		Tool:      "scale_workload",
+	})
+	text, isErr, err := srv.CallTool(ctx, "scale_workload", map[string]any{
+		"cluster_id": "c-1",
+		"namespace":  "default",
+		"kind":       "deployments",
+		"name":       "web",
+		"replicas":   3,
+	})
+	if err != nil || isErr || text == "" {
+		t.Fatalf("CallTool failed: text=%q isErr=%v err=%v", text, isErr, err)
+	}
+	if clusters.scaled != 3 {
+		t.Fatalf("expected scaled replicas=3, got %d", clusters.scaled)
+	}
+}

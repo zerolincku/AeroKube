@@ -87,6 +87,7 @@ func (a *App) registerRoutes(r *gin.Engine) {
 		deps.rbacHandler.Register(standardAPI, auth)
 		deps.clusterHandler.Register(standardAPI, auth, perm)
 		deps.taskHandler.Register(standardAPI, auth, perm)
+		deps.aiHandler.Register(standardAPI, auth, perm)
 		deps.mcpServer.Register(api, auth, middleware.AISignature(aiSharedSecret, model.ExecutionSourceMCP))
 	}
 }

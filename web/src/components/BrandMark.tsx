@@ -1,30 +1,32 @@
 import { cn } from '@/lib/utils';
 
 interface BrandMarkProps {
-  size?: 'sm' | 'md' | 'lg';
+  size?: 'xs' | 'sm' | 'md' | 'lg';
   className?: string;
 }
 
 const SIZE_CLASSES = {
-  sm: 'h-7 w-7 rounded-lg',
-  md: 'h-8 w-8 rounded-lg',
-  lg: 'h-12 w-12 rounded-2xl',
+  xs: 'h-5 w-5',
+  sm: 'h-7 w-7',
+  md: 'h-8 w-8',
+  lg: 'h-11 w-11',
 } as const;
 
 const ICON_SIZE_CLASSES = {
-  sm: 'h-4 w-4',
-  md: 'h-[18px] w-[18px]',
-  lg: 'h-6 w-6',
+  xs: 'h-5 w-5',
+  sm: 'h-6 w-6',
+  md: 'h-7 w-7',
+  lg: 'h-10 w-10',
 } as const;
 
 /**
- * AeroKube 品牌徽标：融合 Kubernetes 六边形节点与 Aero 云翼几何轮廓。
+ * AeroKube 品牌徽标：参考 @aero/ui AeroBrandMark 统一透明底蓝色单线六边形集群线框。
  */
 export function BrandMark({ size = 'md', className }: BrandMarkProps) {
   return (
     <div
       className={cn(
-        'relative flex shrink-0 items-center justify-center bg-gradient-to-br from-primary to-primary/80 text-primary-foreground shadow-sm ring-1 ring-inset ring-white/15',
+        'relative flex shrink-0 items-center justify-center bg-transparent text-blue-600 transition-colors dark:text-blue-400',
         SIZE_CLASSES[size],
         className,
       )}
@@ -33,17 +35,17 @@ export function BrandMark({ size = 'md', className }: BrandMarkProps) {
         viewBox="0 0 24 24"
         fill="none"
         stroke="currentColor"
-        strokeWidth="1.9"
+        strokeWidth="1.75"
         strokeLinecap="round"
         strokeLinejoin="round"
         className={ICON_SIZE_CLASSES[size]}
         aria-hidden="true"
       >
-        <path d="M12 2.5 20 7v10l-8 4.5L4 17V7l8-4.5Z" />
-        <path d="M12 7.5 16 9.8v4.4L12 16.5 8 14.2V9.8l4-2.3Z" />
-        <path d="M12 2.5v5" />
-        <path d="M20 7l-4 2.8" />
-        <path d="M4 7l4 2.8" />
+        <path d="M12 2.5 20.2 7.25v9.5L12 21.5l-8.2-4.75v-9.5L12 2.5Z" />
+        <circle cx="12" cy="12" r="2.1" />
+        <path d="M13.82 10.95 20.2 7.25" />
+        <path d="M10.18 10.95 3.8 7.25" />
+        <path d="M12 14.1v7.4" />
       </svg>
     </div>
   );

@@ -116,21 +116,10 @@ type ClusterService interface {
 }
 
 // ToolAnnotations 遵循 MCP 规范的工具风险提示注解。
-type ToolAnnotations struct {
-	Title           string `json:"title,omitempty"`
-	ReadOnlyHint    bool   `json:"readOnlyHint"`
-	DestructiveHint bool   `json:"destructiveHint"`
-	IdempotentHint  bool   `json:"idempotentHint"`
-	OpenWorldHint   bool   `json:"openWorldHint"`
-}
+type ToolAnnotations = model.MCPToolAnnotations
 
 // ToolDescriptor 表示 MCP tools/list 返回的工具定义。
-type ToolDescriptor struct {
-	Name        string          `json:"name"`
-	Description string          `json:"description"`
-	InputSchema map[string]any  `json:"inputSchema"`
-	Annotations ToolAnnotations `json:"annotations"`
-}
+type ToolDescriptor = model.MCPToolDescriptor
 
 type toolDefinition struct {
 	descriptor ToolDescriptor
@@ -168,6 +157,33 @@ func (s *Server) Register(group *gin.RouterGroup, middlewares ...gin.HandlerFunc
 	group.POST("/mcp", handlers...)
 	group.GET("/mcp", handlers...)
 	group.DELETE("/mcp", handlers...)
+}
+
+// ListTools 在进程内返回当前上下文用户有权限访问的 MCP 工具列表。
+func (s *Server) ListTools(ctx context.Context) ([]ToolDescriptor, error) {
+	return s.listAuthorizedTools(ctx)
+}
+
+// CallTool 在进程内执行指定的 MCP 工具，复用意图一致的 RBAC 权限校验与 AI 审计溯源链路。
+func (s *Server) CallTool(ctx context.Context, name string, args map[string]any) (string, bool, error) {
+	if args == nil {
+		args = map[string]any{}
+	}
+	rawArgs, err := json.Marshal(args)
+	if err != nil {
+		return "", true, fmt.Errorf("marshal tool args: %w", err)
+	}
+	res := s.callTool(ctx, name, rawArgs)
+	var sb strings.Builder
+	for _, item := range res.Content {
+		if item.Text != "" {
+			if sb.Len() > 0 {
+				sb.WriteByte('\n')
+			}
+			sb.WriteString(item.Text)
+		}
+	}
+	return sb.String(), res.IsError, nil
 }
 
 type rpcRequest struct {

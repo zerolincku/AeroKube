@@ -20,6 +20,7 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { ErrorNotice } from '@/components/rbac/shared';
 import { YamlEditorWithDiff } from '@/components/resource-actions/YamlEditorWithDiff';
 import { Badge } from '@/components/ui/badge';
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -425,9 +426,59 @@ export function GatewayApiPanel({
                             );
                           })}
                           {hr.rules.length > 2 && (
-                            <Badge variant="outline" className="text-[10px] font-normal">
-                              +{hr.rules.length - 2}
-                            </Badge>
+                            <HoverCard openDelay={80} closeDelay={120}>
+                              <HoverCardTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="inline-flex h-5 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  +{hr.rules.length - 2}
+                                </button>
+                              </HoverCardTrigger>
+                              <HoverCardContent
+                                align="start"
+                                className="w-96 space-y-2 p-3 shadow-[var(--ui-shadow-overlay)]"
+                              >
+                                <div className="flex items-center justify-between border-b pb-1.5">
+                                  <span className="text-xs font-semibold text-foreground">
+                                    {t('k8sResources.ingressColumns.rules')} ({hr.rules.length})
+                                  </span>
+                                </div>
+                                <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-0.5">
+                                  {hr.rules.map((rule, rIdx) => {
+                                    const matchText = rule.matches.join(', ') || '/';
+                                    const backend = rule.backends[0];
+                                    const targetLabel =
+                                      rule.backends.length > 0
+                                        ? rule.backends
+                                            .map((b) => `${b.name}${b.port ? `:${b.port}` : ''}`)
+                                            .join(', ')
+                                        : '—';
+                                    return backend && backend.kind === 'Service' ? (
+                                      <button
+                                        key={`${rIdx}-${targetLabel}`}
+                                        type="button"
+                                        onClick={() =>
+                                          navigate(
+                                            `${ROUTE_PATHS.SERVICES}?cluster=${encodeURIComponent(clusterId)}&ns=${encodeURIComponent(backend.namespace || hr.namespace)}&search=${encodeURIComponent(backend.name)}`,
+                                          )
+                                        }
+                                        className="w-full cursor-pointer break-all rounded border bg-muted/40 px-2 py-1 text-left font-mono text-[11px] text-primary hover:bg-muted"
+                                      >
+                                        {matchText} → {targetLabel}
+                                      </button>
+                                    ) : (
+                                      <div
+                                        key={`${rIdx}-${targetLabel}`}
+                                        className="w-full break-all rounded border bg-muted/30 px-2 py-1 font-mono text-[11px] text-foreground"
+                                      >
+                                        {matchText} → {targetLabel}
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </HoverCardContent>
+                            </HoverCard>
                           )}
                         </div>
                       </TableCell>
@@ -526,9 +577,38 @@ export function GatewayApiPanel({
                             />
                           ))}
                           {gw.listeners.length > 2 && (
-                            <Badge variant="outline" className="text-[10px] font-normal">
-                              +{gw.listeners.length - 2}
-                            </Badge>
+                            <HoverCard openDelay={80} closeDelay={120}>
+                              <HoverCardTrigger asChild>
+                                <button
+                                  type="button"
+                                  className="inline-flex h-5 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  +{gw.listeners.length - 2}
+                                </button>
+                              </HoverCardTrigger>
+                              <HoverCardContent
+                                align="start"
+                                className="w-80 space-y-2 p-3 shadow-[var(--ui-shadow-overlay)]"
+                              >
+                                <div className="flex items-center justify-between border-b pb-1.5">
+                                  <span className="text-xs font-semibold text-foreground">
+                                    {t('k8sResources.gatewayApi.columns.listeners')} ({gw.listeners.length})
+                                  </span>
+                                </div>
+                                <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+                                  {gw.listeners.map((l, idx) => (
+                                    <Badge
+                                      key={`${l.name}-${idx}`}
+                                      variant="secondary"
+                                      className="max-w-full break-all font-mono text-[11px] font-normal whitespace-normal"
+                                    >
+                                      {l.protocol}:{l.port}
+                                      {l.hostname ? ` (${l.hostname})` : ''}
+                                    </Badge>
+                                  ))}
+                                </div>
+                              </HoverCardContent>
+                            </HoverCard>
                           )}
                         </div>
                       </TableCell>

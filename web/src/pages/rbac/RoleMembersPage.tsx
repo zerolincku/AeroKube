@@ -8,6 +8,14 @@ import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import {
   Empty,
@@ -151,59 +159,57 @@ export default function RoleMembersPage() {
         ) : members.error ? null : !shown.length ? (
           <Empty />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-sm">
-              <thead className="bg-muted/40 text-muted-foreground">
-                <tr>
+          <Table>
+            <TableHeader>
+              <TableRow>
+                {writable && (
+                  <TableHead className="w-10">
+                    <Checkbox
+                      aria-label={t('rbac.selectPage')}
+                      checked={
+                        count === shown.length ? true : count ? 'indeterminate' : false
+                      }
+                      onCheckedChange={(value) =>
+                        setSelected((current) => {
+                          const next = new Map(current);
+                          for (const user of shown) {
+                            if (value === true) next.set(user.id, user);
+                            else next.delete(user.id);
+                          }
+                          return next;
+                        })
+                      }
+                    />
+                  </TableHead>
+                )}
+                <TableHead>{t('rbac.username')}</TableHead>
+                <TableHead>{t('rbac.displayName')}</TableHead>
+                <TableHead>{t('rbac.status')}</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {shown.map((user) => (
+                <TableRow key={user.id}>
                   {writable && (
-                    <th className="px-4 py-3">
+                    <TableCell>
                       <Checkbox
-                        aria-label={t('rbac.selectPage')}
-                        checked={
-                          count === shown.length ? true : count ? 'indeterminate' : false
-                        }
-                        onCheckedChange={(value) =>
-                          setSelected((current) => {
-                            const next = new Map(current);
-                            for (const user of shown) {
-                              if (value === true) next.set(user.id, user);
-                              else next.delete(user.id);
-                            }
-                            return next;
-                          })
-                        }
+                        aria-label={t('rbac.selectUser', { name: user.username })}
+                        checked={selected.has(user.id)}
+                        onCheckedChange={(value) => toggle(user, value === true)}
                       />
-                    </th>
+                    </TableCell>
                   )}
-                  <th className="px-4 py-3">{t('rbac.username')}</th>
-                  <th className="px-4 py-3">{t('rbac.displayName')}</th>
-                  <th className="px-4 py-3">{t('rbac.status')}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {shown.map((user) => (
-                  <tr key={user.id} className="border-t hover:bg-muted/20">
-                    {writable && (
-                      <td className="px-4 py-3">
-                        <Checkbox
-                          aria-label={t('rbac.selectUser', { name: user.username })}
-                          checked={selected.has(user.id)}
-                          onCheckedChange={(value) => toggle(user, value === true)}
-                        />
-                      </td>
-                    )}
-                    <td className="break-all px-4 py-3 font-medium">
-                      <Link className="hover:underline" to={`/rbac/users/${user.id}`}>{user.username}</Link>
-                    </td>
-                    <td className="break-words px-4 py-3">{user.display_name || '—'}</td>
-                    <td className="px-4 py-3">
-                      <Status enabled={user.enabled} />
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                  <TableCell className="break-all font-medium whitespace-normal">
+                    <Link className="hover:underline" to={`/rbac/users/${user.id}`}>{user.username}</Link>
+                  </TableCell>
+                  <TableCell className="break-words whitespace-normal">{user.display_name || '—'}</TableCell>
+                  <TableCell>
+                    <Status enabled={user.enabled} />
+                  </TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
         )}
         {!members.loading && !members.error && (
           <ServerPaginationBar

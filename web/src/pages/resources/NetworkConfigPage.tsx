@@ -25,6 +25,7 @@ import {
   type InspectResourceTarget,
 } from '@/components/resource-actions/ResourceDetailSheets';
 import { Badge } from '@/components/ui/badge';
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
@@ -374,9 +375,37 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
                               <TruncatedBadge key={k} text={k} className="font-mono text-[10px] font-normal" />
                             ))}
                             {cm.keys.length > 4 && (
-                              <Badge variant="secondary" className="text-[10px]">
-                                +{cm.keys.length - 4}
-                              </Badge>
+                              <HoverCard openDelay={80} closeDelay={120}>
+                                <HoverCardTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className="inline-flex h-5 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    +{cm.keys.length - 4}
+                                  </button>
+                                </HoverCardTrigger>
+                                <HoverCardContent
+                                  align="start"
+                                  className="w-80 space-y-2 p-3 shadow-[var(--ui-shadow-overlay)]"
+                                >
+                                  <div className="flex items-center justify-between border-b pb-1.5">
+                                    <span className="text-xs font-semibold text-foreground">
+                                      Keys ({cm.keys.length})
+                                    </span>
+                                  </div>
+                                  <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+                                    {cm.keys.map((k) => (
+                                      <Badge
+                                        key={k}
+                                        variant="secondary"
+                                        className="max-w-full break-all font-mono text-[11px] font-normal whitespace-normal"
+                                      >
+                                        {k}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                </HoverCardContent>
+                              </HoverCard>
                             )}
                             {cm.keys.length === 0 && (
                               <span className="text-xs text-muted-foreground">—</span>
@@ -483,9 +512,37 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
                               <TruncatedBadge key={k} text={k} className="font-mono text-[10px] font-normal" />
                             ))}
                             {sec.keys.length > 3 && (
-                              <Badge variant="secondary" className="text-[10px]">
-                                +{sec.keys.length - 3}
-                              </Badge>
+                              <HoverCard openDelay={80} closeDelay={120}>
+                                <HoverCardTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className="inline-flex h-5 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    +{sec.keys.length - 3}
+                                  </button>
+                                </HoverCardTrigger>
+                                <HoverCardContent
+                                  align="start"
+                                  className="w-80 space-y-2 p-3 shadow-[var(--ui-shadow-overlay)]"
+                                >
+                                  <div className="flex items-center justify-between border-b pb-1.5">
+                                    <span className="text-xs font-semibold text-foreground">
+                                      Keys ({sec.keys.length})
+                                    </span>
+                                  </div>
+                                  <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+                                    {sec.keys.map((k) => (
+                                      <Badge
+                                        key={k}
+                                        variant="secondary"
+                                        className="max-w-full break-all font-mono text-[11px] font-normal whitespace-normal"
+                                      >
+                                        {k}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                </HoverCardContent>
+                              </HoverCard>
                             )}
                             {sec.keys.length === 0 && (
                               <span className="text-xs text-muted-foreground">—</span>

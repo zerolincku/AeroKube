@@ -4,6 +4,14 @@ import { Plus, RefreshCw, Search } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { useStore } from '@/store/useStore';
 import {
@@ -240,73 +248,71 @@ export default function Resources({ kind }: { kind: Kind }) {
         ) : result.loading || !result.data?.items.length ? (
           <Empty loading={result.loading} />
         ) : (
-          <div className="overflow-x-auto">
-            <table className="block w-full text-left text-sm lg:table">
-              <thead className="hidden bg-muted/40 text-muted-foreground lg:table-header-group">
-                <tr>
-                  {[
-                    'name',
-                    kind === 'users' ? 'username' : 'code',
-                    'status',
-                    'updated',
-                    'actions',
-                  ].map((label) => (
-                    <th key={label} className="whitespace-nowrap px-4 py-3 font-medium">
-                      {t(`rbac.${label}`)}
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="block lg:table-row-group">
-                {result.data.items.map((item) => {
-                  const builtin = 'builtin' in item && item.builtin;
-                  return (
-                    <tr
-                      key={item.id}
-                      className="block border-t transition-colors hover:bg-muted/20 lg:table-row"
-                    >
-                      <td className="block break-all px-4 pt-4 font-medium lg:table-cell lg:py-3">
-                        <Link
-                          className="text-foreground hover:text-primary hover:underline"
-                          to={`/rbac/${kind}/${item.id}`}
-                        >
-                          {'username' in item ? item.display_name || item.username : item.name}
-                        </Link>
-                        {builtin && (
-                          <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                            {t('rbac.builtin')}
-                          </span>
-                        )}
-                      </td>
-                      <td className="block break-all px-4 py-2 font-mono text-xs text-muted-foreground lg:table-cell lg:py-3">
-                        {'username' in item ? item.username : item.code}
-                      </td>
-                      <td className="block px-4 py-2 lg:table-cell lg:py-3">
-                        <Status enabled={item.enabled} />
-                        {'must_change_password' in item && item.must_change_password && (
-                          <p className="mt-1 text-xs text-amber-600">
-                            {t('rbac.forcePassword')}
-                          </p>
-                        )}
-                      </td>
-                      <td className="block whitespace-nowrap px-4 py-2 text-muted-foreground lg:table-cell lg:py-3">
-                        <span className="mr-2 lg:hidden">{t('rbac.updated')}</span>
-                        {new Date(item.updated_at).toLocaleString()}
-                      </td>
-                      <td className="block px-4 py-3 lg:table-cell lg:w-60">
-                        <ResourceActions
-                          navigation
-                          kind={kind}
-                          item={item}
-                          onAction={(mode, resource) => setDialog({ mode, item: resource })}
-                        />
-                      </td>
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+          <Table className="block lg:table">
+            <TableHeader className="hidden lg:table-header-group">
+              <TableRow>
+                {[
+                  'name',
+                  kind === 'users' ? 'username' : 'code',
+                  'status',
+                  'updated',
+                  'actions',
+                ].map((label) => (
+                  <TableHead key={label} className="whitespace-nowrap">
+                    {t(`rbac.${label}`)}
+                  </TableHead>
+                ))}
+              </TableRow>
+            </TableHeader>
+            <TableBody className="block lg:table-row-group">
+              {result.data.items.map((item) => {
+                const builtin = 'builtin' in item && item.builtin;
+                return (
+                  <TableRow
+                    key={item.id}
+                    className="block lg:table-row"
+                  >
+                    <TableCell className="block h-auto break-all pt-4 font-medium whitespace-normal lg:table-cell lg:h-[var(--ui-table-row-height)] lg:py-2">
+                      <Link
+                        className="text-foreground hover:text-primary hover:underline"
+                        to={`/rbac/${kind}/${item.id}`}
+                      >
+                        {'username' in item ? item.display_name || item.username : item.name}
+                      </Link>
+                      {builtin && (
+                        <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                          {t('rbac.builtin')}
+                        </span>
+                      )}
+                    </TableCell>
+                    <TableCell className="block h-auto break-all py-2 font-mono text-xs text-muted-foreground whitespace-normal lg:table-cell lg:h-[var(--ui-table-row-height)]">
+                      {'username' in item ? item.username : item.code}
+                    </TableCell>
+                    <TableCell className="block h-auto py-2 lg:table-cell lg:h-[var(--ui-table-row-height)]">
+                      <Status enabled={item.enabled} />
+                      {'must_change_password' in item && item.must_change_password && (
+                        <p className="mt-1 text-xs text-status-warning">
+                          {t('rbac.forcePassword')}
+                        </p>
+                      )}
+                    </TableCell>
+                    <TableCell className="block h-auto whitespace-nowrap py-2 text-muted-foreground lg:table-cell lg:h-[var(--ui-table-row-height)]">
+                      <span className="mr-2 lg:hidden">{t('rbac.updated')}</span>
+                      {new Date(item.updated_at).toLocaleString()}
+                    </TableCell>
+                    <TableCell className="block h-auto py-3 lg:table-cell lg:h-[var(--ui-table-row-height)] lg:w-60 lg:py-2">
+                      <ResourceActions
+                        navigation
+                        kind={kind}
+                        item={item}
+                        onAction={(mode, resource) => setDialog({ mode, item: resource })}
+                      />
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
+            </TableBody>
+          </Table>
         )}
         <ServerPaginationBar
           page={page}

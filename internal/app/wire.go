@@ -20,6 +20,8 @@ type dependencies struct {
 	clusterService *service.ClusterService
 	taskHandler    *handler.TaskHandler
 	taskService    *service.TaskService
+	aiHandler      *handler.AIHandler
+	aiService      *service.AIService
 	mcpServer      *mcpserver.Server
 }
 
@@ -81,6 +83,33 @@ func (a *App) wire() dependencies {
 		}
 	}
 
+	mcpServer := mcpserver.New(rbacService, clusterService)
+	aiEncryptionKey := ""
+	requireAIKey := false
+	if a.cfg != nil {
+		aiEncryptionKey = strings.TrimSpace(a.cfg.AI.EncryptionKey)
+		if aiEncryptionKey == "" {
+			aiEncryptionKey = strings.TrimSpace(a.cfg.Cluster.EncryptionKey)
+		}
+		requireAIKey = strings.EqualFold(a.cfg.Server.Mode, "release")
+	}
+	aiService, err := service.NewAIService(
+		repository.NewAIRepository(a.pool),
+		mcpServer,
+		service.AIOptions{
+			EncryptionKey:        aiEncryptionKey,
+			RequireEncryptionKey: requireAIKey,
+			Authorizer:           rbacService,
+		},
+	)
+	if err != nil {
+		panic(err)
+	}
+	a.registerCloser(aiService.Close)
+	if a.appCtx != nil && a.pool != nil {
+		aiService.RecoverOrphanedRuns(a.appCtx)
+	}
+
 	return dependencies{
 		rbacHandler:    handler.NewRBACHandler(rbacService),
 		rbacService:    rbacService,
@@ -88,6 +117,8 @@ func (a *App) wire() dependencies {
 		clusterService: clusterService,
 		taskHandler:    handler.NewTaskHandler(taskService),
 		taskService:    taskService,
-		mcpServer:      mcpserver.New(rbacService, clusterService),
+		aiHandler:      handler.NewAIHandler(aiService),
+		aiService:      aiService,
+		mcpServer:      mcpServer,
 	}
 }

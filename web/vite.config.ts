@@ -37,10 +37,6 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     proxy: {
-      '/api/v1/ai': {
-        target: process.env.AI_AGENT_URL || 'http://127.0.0.1:8091',
-        changeOrigin: true,
-      },
       '/api': {
         target: process.env.BACKEND_URL || 'http://127.0.0.1:8090',
         changeOrigin: true,

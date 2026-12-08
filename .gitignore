@@ -4,7 +4,6 @@
 /dist/
 /coverage.out
 /config.yaml
-/ai-agent/config.yaml
 /.idea/
 /.omo/
 /data/

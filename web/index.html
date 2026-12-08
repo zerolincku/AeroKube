@@ -6,23 +6,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>AeroKube</title>
     <script>
-      (function() {
-        try {
-          var store = localStorage.getItem('aero-kube-ui');
-          if (store) {
-            var state = JSON.parse(store).state;
-            var theme = state && state.theme;
-            if (theme === 'dark' || (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-              document.documentElement.classList.add('dark');
-            }
-          } else if (window.matchMedia('(prefers-color-scheme: dark)').matches) {
-            document.documentElement.classList.add('dark');
-          }
-        } catch (e) {}
-      })();
+      (function(){try{var r=document.documentElement,raw=localStorage.getItem('aero-kube-ui'),st=raw?JSON.parse(raw).state:null;var m=(st&&st.theme)||localStorage.getItem('aero.theme')||'system',c=(st&&st.themeColor)||localStorage.getItem('aero.themeColor')||'blue',d=(st&&st.density)||localStorage.getItem('aero.density')||'default',dark=m==='dark'||(m==='system'&&window.matchMedia('(prefers-color-scheme: dark)').matches);r.classList.toggle('dark',dark);if(d==='compact'){r.dataset.density='compact'}else{delete r.dataset.density}var lp={zinc:'240 5.9% 10%',red:'0 72.2% 50.6%',blue:'221.2 83.2% 53.3%',green:'142.1 76.2% 36.3%',orange:'24.6 95% 53.1%'},dp={zinc:'0 0% 98%',red:'0 72.2% 58%',blue:'217.2 91.2% 59.8%',green:'142.1 70.6% 45.3%',orange:'24.6 95% 58%'},p=(dark?dp:lp)[c]||(dark?dp.blue:lp.blue),fg=dark&&c==='zinc'?'222 47% 11%':(c==='zinc'?'0 0% 98%':'0 0% 100%');r.style.setProperty('--primary',p);r.style.setProperty('--primary-foreground',fg);r.style.setProperty('--ring',p);r.style.setProperty('--sidebar-primary',p)}catch(e){}})();
     </script>
   </head>
-  <body>
+  <body class="bg-background text-foreground antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

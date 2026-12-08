@@ -41,6 +41,8 @@ export default function Layout() {
         return crumbs;
     })();
 
+    const isZh = languageValue === 'zh-CN';
+
     return (
         <SidebarProvider
             className="h-svh overflow-hidden"
@@ -51,15 +53,22 @@ export default function Layout() {
                 } as React.CSSProperties
             }
         >
+            <a
+                href="#aero-main-content"
+                className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-[100] focus:rounded-md focus:bg-primary focus:px-3 focus:py-1.5 focus:text-xs focus:font-medium focus:text-primary-foreground focus:shadow-md"
+            >
+                {isZh ? '跳转到主内容' : 'Skip to main content'}
+            </a>
+
             <Sidebar />
 
             <SidebarInset className="min-h-0 min-w-0">
-                <header className="h-14 border-b flex items-center px-4 gap-4 bg-background/95 backdrop-blur shrink-0 z-10">
+                <header className="h-14 border-b flex items-center px-4 gap-4 bg-card/95 backdrop-blur shrink-0 z-10">
                     <SidebarTrigger className="h-8 w-8 text-muted-foreground hover:text-foreground" />
 
                     <div className="h-4 w-[1px] bg-border mx-1" />
 
-                    <nav aria-label="Breadcrumb" className="flex items-center text-sm font-medium overflow-hidden">
+                    <nav aria-label={isZh ? '面包屑导航' : 'Breadcrumb'} className="flex items-center text-sm font-medium overflow-hidden">
                         {breadcrumbs.map((crumb, i) => (
                             <React.Fragment key={crumb.path + i}>
                                 {i > 0 && <ChevronRight className="h-3.5 w-3.5 mx-2 text-muted-foreground shrink-0" />}
@@ -71,7 +80,10 @@ export default function Layout() {
                                         {t(crumb.labelKey, { defaultValue: crumb.label })}
                                     </Link>
                                 ) : (
-                                    <span className={i === breadcrumbs.length - 1 ? "text-foreground truncate" : "text-muted-foreground cursor-default truncate"}>
+                                    <span
+                                        aria-current={i === breadcrumbs.length - 1 ? 'page' : undefined}
+                                        className={i === breadcrumbs.length - 1 ? "text-foreground truncate" : "text-muted-foreground cursor-default truncate"}
+                                    >
                     {t(crumb.labelKey, { defaultValue: crumb.label })}
                   </span>
                                 )}
@@ -122,8 +134,12 @@ export default function Layout() {
                     </div>
                 </header>
 
-                <main className="flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[hsl(var(--ui-canvas))] p-[var(--ui-page-padding-mobile)] sm:p-[var(--ui-page-padding)]">
-                    <div className="mx-auto flex w-full max-w-[1440px] min-w-0 flex-1 flex-col">
+                <main
+                    id="aero-main-content"
+                    tabIndex={-1}
+                    className="aero-scroll flex min-h-0 flex-1 flex-col overflow-y-auto [scrollbar-gutter:stable] bg-[hsl(var(--ui-canvas))] p-[var(--ui-page-padding-mobile)] outline-none sm:p-[var(--ui-page-padding)]"
+                >
+                    <div className="flex w-full min-w-0 flex-1 flex-col">
                         <Suspense key={location.pathname} fallback={<Loading scope="content" />}>
                             <Outlet />
                         </Suspense>

@@ -1,9 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <path
-    d="M17.5 19H9a7 7 0 1 1 6.71-9h1.79a4.5 4.5 0 1 1 0 9Z"
-    stroke="#2563eb"
-    stroke-width="2"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  />
+  <style>
+    .fg { stroke: #2563EB; }
+    @media (prefers-color-scheme: dark) {
+      .fg { stroke: #60A5FA; }
+    }
+  </style>
+  <g stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+    <path class="fg" d="M12 2.5 20.2 7.25v9.5L12 21.5l-8.2-4.75v-9.5L12 2.5Z"/>
+    <circle class="fg" cx="12" cy="12" r="2.1"/>
+    <path class="fg" d="M13.82 10.95 20.2 7.25"/>
+    <path class="fg" d="M10.18 10.95 3.8 7.25"/>
+    <path class="fg" d="M12 14.1v7.4"/>
+  </g>
 </svg>

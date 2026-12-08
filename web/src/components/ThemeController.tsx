@@ -1,64 +1,66 @@
 import { useEffect } from 'react';
 import { useStore } from '@/store/useStore';
 import { useShallow } from 'zustand/react/shallow';
-import { THEME_PRIMARY_HSL, THEME_PRIMARY_FOREGROUND_HSL } from '@/theme/palette';
+import {
+    THEME_PRIMARY_HSL,
+    THEME_PRIMARY_HSL_DARK,
+    THEME_PRIMARY_FOREGROUND_HSL,
+    THEME_PRIMARY_FOREGROUND_HSL_DARK,
+} from '@/theme/palette';
 
 export default function ThemeController() {
-    const { theme, themeColor } = useStore(
+    const { theme, themeColor, density } = useStore(
         useShallow((store) => ({
             theme: store.theme,
             themeColor: store.themeColor,
+            density: store.density,
         })),
     );
 
-    // Handle Light/Dark/System Mode
+    // Handle Light/Dark/System Mode & Theme Colors together so dark primary adjusts accurately
     useEffect(() => {
         const root = window.document.documentElement;
 
-        const applyTheme = (isDark: boolean, currentTheme: string) => {
-            root.classList.remove("light", "dark");
-            if (currentTheme === "system") {
-                root.classList.add(isDark ? "dark" : "light");
-            } else {
-                root.classList.add(currentTheme);
-            }
+        const applyTheme = (systemDark: boolean) => {
+            const isDark = theme === 'dark' || (theme === 'system' && systemDark);
+            root.classList.remove('light', 'dark');
+            root.classList.add(isDark ? 'dark' : 'light');
+
+            const hsl = isDark ? THEME_PRIMARY_HSL_DARK[themeColor] : THEME_PRIMARY_HSL[themeColor];
+            const fgHsl = isDark
+                ? THEME_PRIMARY_FOREGROUND_HSL_DARK[themeColor]
+                : THEME_PRIMARY_FOREGROUND_HSL[themeColor];
+
+            root.style.setProperty('--primary', hsl);
+            root.style.setProperty('--primary-foreground', fgHsl);
+            root.style.setProperty('--ring', hsl);
+            root.style.setProperty('--sidebar-primary', hsl);
         };
 
-        const mediaQuery = window.matchMedia("(prefers-color-scheme: dark)");
+        const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
         const handleChange = (e: MediaQueryListEvent) => {
-            if (theme === "system") {
-                applyTheme(e.matches, theme);
+            if (theme === 'system') {
+                applyTheme(e.matches);
             }
         };
 
-        applyTheme(mediaQuery.matches, theme);
+        applyTheme(mediaQuery.matches);
 
-        if (theme === "system") {
-            mediaQuery.addEventListener("change", handleChange);
-            return () => mediaQuery.removeEventListener("change", handleChange);
+        if (theme === 'system') {
+            mediaQuery.addEventListener('change', handleChange);
+            return () => mediaQuery.removeEventListener('change', handleChange);
         }
-    }, [theme]);
+    }, [theme, themeColor]);
 
-    // Handle Theme Colors
+    // Handle UI Density (default | compact)
     useEffect(() => {
         const root = window.document.documentElement;
-
-        if (themeColor === 'zinc') {
-            root.style.removeProperty('--primary');
-            root.style.removeProperty('--primary-foreground');
-            root.style.removeProperty('--ring');
-            root.style.removeProperty('--sidebar-primary');
-            return;
+        if (density === 'compact') {
+            root.dataset.density = 'compact';
+        } else {
+            delete root.dataset.density;
         }
-
-        const hsl = THEME_PRIMARY_HSL[themeColor];
-        const fgHsl = THEME_PRIMARY_FOREGROUND_HSL[themeColor];
-
-        root.style.setProperty('--primary', hsl);
-        root.style.setProperty('--primary-foreground', fgHsl);
-        root.style.setProperty('--ring', hsl);
-        root.style.setProperty('--sidebar-primary', hsl);
-    }, [themeColor]);
+    }, [density]);
 
     return null;
 }

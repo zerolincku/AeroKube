@@ -16,12 +16,14 @@ interface ThemePickerProps {
 export function ThemePicker({ isCollapsed = false, variant = 'sidebar' }: ThemePickerProps) {
     const { t } = useTranslation();
 
-    const { theme, setTheme, themeColor, setThemeColor } = useStore(
+    const { theme, setTheme, themeColor, setThemeColor, density, setDensity } = useStore(
         useShallow((store) => ({
             theme: store.theme,
             setTheme: store.setTheme,
             themeColor: store.themeColor,
             setThemeColor: store.setThemeColor,
+            density: store.density,
+            setDensity: store.setDensity,
         })),
     );
 
@@ -93,8 +95,8 @@ export function ThemePicker({ isCollapsed = false, variant = 'sidebar' }: ThemeP
                                     type="button"
                                     onClick={() => setThemeColor(color)}
                                     className={cn(
-                                        'h-6 w-6 rounded-full border shadow-sm transition-transform hover:scale-110 flex items-center justify-center',
-                                        themeColor === color && 'ring-2 ring-primary ring-offset-2',
+                                        'h-6 w-6 cursor-pointer rounded-full border shadow-sm transition-transform hover:scale-110 flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                                        themeColor === color && 'ring-2 ring-primary ring-offset-2 ring-offset-popover',
                                     )}
                                     style={{ backgroundColor: THEME_SWATCH_COLOR[color] }}
                                     aria-label={`${t('sidebar.accentColor')} ${color}`}
@@ -104,6 +106,28 @@ export function ThemePicker({ isCollapsed = false, variant = 'sidebar' }: ThemeP
                                     {themeColor === color && <Check className="h-3 w-3 text-white" />}
                                 </button>
                             ))}
+                        </div>
+                    </div>
+                    <div className="space-y-1.5">
+                        <p className="text-[10px] font-bold text-muted-foreground uppercase">{t('sidebar.density')}</p>
+                        <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted/40 p-1">
+                            {(['default', 'compact'] as const).map((item) => {
+                                const label = item === 'default'
+                                    ? t('sidebar.densityDefault')
+                                    : t('sidebar.densityCompact');
+                                return (
+                                    <Button
+                                        key={item}
+                                        variant={density === item ? 'secondary' : 'ghost'}
+                                        size="sm"
+                                        className="h-7 w-full text-xs"
+                                        onClick={() => setDensity(item)}
+                                        aria-pressed={density === item}
+                                    >
+                                        {label}
+                                    </Button>
+                                );
+                            })}
                         </div>
                     </div>
                 </div>

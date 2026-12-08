@@ -1,5 +1,3 @@
-CREATE EXTENSION IF NOT EXISTS pgcrypto;
-
 -- 1. 模型配置（统一 OpenAI 兼容协议，由具备 ai.config.write 权限的管理员在系统配置页维护）
 CREATE TABLE IF NOT EXISTS ai_model_configs (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -9,7 +7,8 @@ CREATE TABLE IF NOT EXISTS ai_model_configs (
   model_name varchar(128) NOT NULL,
   api_key_encrypted bytea NOT NULL,
   temperature real NOT NULL DEFAULT 0.2,
-  max_tokens integer NOT NULL DEFAULT 4096,
+  context_window integer NOT NULL DEFAULT 131072,
+  max_output_tokens integer NOT NULL DEFAULT 0,
   is_default boolean NOT NULL DEFAULT false,
   enabled boolean NOT NULL DEFAULT true,
   updated_by uuid,
@@ -30,16 +29,16 @@ CREATE TABLE IF NOT EXISTS ai_policy_configs (
   prod_max_mode varchar(16) NOT NULL DEFAULT 'approval'
     CHECK (prod_max_mode IN ('read_only', 'approval', 'full')),
   require_approval_for_destructive boolean NOT NULL DEFAULT true,
-  max_steps_per_run integer NOT NULL DEFAULT 15,
+  max_steps_per_run integer NOT NULL DEFAULT 0,
   max_writes_per_run integer NOT NULL DEFAULT 5,
-  approval_ttl_seconds integer NOT NULL DEFAULT 900,
+  approval_ttl_seconds integer NOT NULL DEFAULT 0,
   updated_by uuid,
   updated_at timestamptz NOT NULL DEFAULT now()
 );
 
 INSERT INTO ai_policy_configs (id) VALUES ('default') ON CONFLICT (id) DO NOTHING;
 
--- 3. AI 对话会话（逻辑关联主库用户 ID，无跨库外键）
+-- 3. AI 对话会话
 CREATE TABLE IF NOT EXISTS ai_sessions (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   user_id uuid NOT NULL,
@@ -103,7 +102,7 @@ CREATE TABLE IF NOT EXISTS ai_run_events (
   UNIQUE (run_id, seq)
 );
 
--- 7. 人工审批单（AI 对话窗口内联审批）
+-- 7. 人工审批单（AI 对话窗口内联审批，expires_at 为 NULL 表示不过期）
 CREATE TABLE IF NOT EXISTS ai_approvals (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   session_id uuid NOT NULL REFERENCES ai_sessions(id) ON DELETE CASCADE,
@@ -122,7 +121,7 @@ CREATE TABLE IF NOT EXISTS ai_approvals (
     CHECK (status IN ('pending', 'approved', 'rejected', 'expired', 'executed', 'failed')),
   decision_reason text NOT NULL DEFAULT '',
   decided_at timestamptz,
-  expires_at timestamptz NOT NULL,
+  expires_at timestamptz,
   created_at timestamptz NOT NULL DEFAULT now()
 );
 

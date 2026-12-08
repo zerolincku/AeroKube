@@ -16,6 +16,7 @@ sql:
       - "db/migrations/000017_add_node_ssh_host_key_fingerprint.up.sql"
       - "db/migrations/000018_create_async_tasks.up.sql"
       - "db/migrations/000019_add_ai_audit_and_permissions.up.sql"
+      - "db/migrations/000020_create_ai_tables.up.sql"
     queries: "db/queries"
     gen:
       go:

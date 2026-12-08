@@ -1,7 +1,7 @@
 import type { StateCreator } from 'zustand';
 import { toast } from 'sonner';
 import { APP_CONFIG } from '@/config/app';
-import type { ThemeColor } from '@/theme/palette';
+import type { ThemeColor, ThemeDensity } from '@/theme/palette';
 
 export interface Toast {
   title?: string;
@@ -15,10 +15,12 @@ export interface UiSlice {
   addToast: (data: Toast) => void;
   theme: Theme;
   themeColor: ThemeColor;
+  density: ThemeDensity;
   activeClusterId: string;
   activeNamespace: string;
   setTheme: (theme: Theme) => void;
   setThemeColor: (color: ThemeColor) => void;
+  setDensity: (density: ThemeDensity) => void;
   setActiveClusterContext: (clusterId: string, namespace?: string) => void;
 }
 
@@ -36,10 +38,12 @@ export const createUiSlice: StateCreator<UiSlice, [], [], UiSlice> = (set) => ({
 
   theme: 'system',
   themeColor: APP_CONFIG.defaultThemeColor,
+  density: 'default',
   activeClusterId: '',
   activeNamespace: '_all',
   setTheme: (theme) => set({ theme }),
   setThemeColor: (themeColor) => set({ themeColor }),
+  setDensity: (density) => set({ density }),
   setActiveClusterContext: (activeClusterId, activeNamespace) =>
     set((state) => ({
       activeClusterId,

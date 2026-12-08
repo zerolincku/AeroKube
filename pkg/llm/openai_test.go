@@ -165,7 +165,7 @@ func TestOpenAIModelReusesSharedTransport(t *testing.T) {
 }
 
 func TestOpenAIModelLongStreamExceedsIdleWindow(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		flusher, _ := w.(http.Flusher)
 		chunks := []string{"步骤1", "步骤2", "步骤3", "完成"}

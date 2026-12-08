@@ -33,6 +33,7 @@ import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
 import { YamlEditorWithDiff } from '@/components/resource-actions/YamlEditorWithDiff';
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@/components/ui/hover-card';
 import {
   ClusterNamespaceSelector,
   NoActiveClusterCard,
@@ -554,7 +555,42 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                               </button>
                             ))}
                             {ing.rules.length > 2 && (
-                              <Badge variant="secondary" className="text-[10px]">+{ing.rules.length - 2}</Badge>
+                              <HoverCard openDelay={80} closeDelay={120}>
+                                <HoverCardTrigger asChild>
+                                  <button
+                                    type="button"
+                                    className="inline-flex h-5 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  >
+                                    +{ing.rules.length - 2}
+                                  </button>
+                                </HoverCardTrigger>
+                                <HoverCardContent
+                                  align="start"
+                                  className="w-96 space-y-2 p-3 shadow-[var(--ui-shadow-overlay)]"
+                                >
+                                  <div className="flex items-center justify-between border-b pb-1.5">
+                                    <span className="text-xs font-semibold text-foreground">
+                                      {t('k8sResources.ingressColumns.rules')} ({ing.rules.length})
+                                    </span>
+                                  </div>
+                                  <div className="flex max-h-60 flex-col gap-1.5 overflow-y-auto pr-0.5">
+                                    {ing.rules.map((r, idx) => (
+                                      <button
+                                        key={`${r.service_name}-${idx}`}
+                                        type="button"
+                                        className="w-full cursor-pointer break-all rounded border bg-muted/40 px-2 py-1 text-left font-mono text-[11px] hover:border-primary hover:text-primary"
+                                        onClick={() =>
+                                          navigate(
+                                            `${ROUTE_PATHS.SERVICES}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ing.namespace)}`,
+                                          )
+                                        }
+                                      >
+                                        {r.path || '/'} → {r.service_name}:{r.service_port}
+                                      </button>
+                                    ))}
+                                  </div>
+                                </HoverCardContent>
+                              </HoverCard>
                             )}
                           </div>
                         </TableCell>
@@ -659,7 +695,37 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
                                 <TruncatedBadge key={podName} text={podName} className="font-mono text-[10px] font-normal" />
                               ))}
                               {pvc.mounted_by.length > 1 && (
-                                <Badge variant="secondary" className="text-[10px]">+{pvc.mounted_by.length - 1}</Badge>
+                                <HoverCard openDelay={80} closeDelay={120}>
+                                  <HoverCardTrigger asChild>
+                                    <button
+                                      type="button"
+                                      className="inline-flex h-5 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                    >
+                                      +{pvc.mounted_by.length - 1}
+                                    </button>
+                                  </HoverCardTrigger>
+                                  <HoverCardContent
+                                    align="start"
+                                    className="w-80 space-y-2 p-3 shadow-[var(--ui-shadow-overlay)]"
+                                  >
+                                    <div className="flex items-center justify-between border-b pb-1.5">
+                                      <span className="text-xs font-semibold text-foreground">
+                                        {t('k8sResources.pvcColumns.mountedBy')} ({pvc.mounted_by.length})
+                                      </span>
+                                    </div>
+                                    <div className="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+                                      {pvc.mounted_by.map((podName) => (
+                                        <Badge
+                                          key={podName}
+                                          variant="secondary"
+                                          className="max-w-full break-all font-mono text-[11px] font-normal whitespace-normal"
+                                        >
+                                          {podName}
+                                        </Badge>
+                                      ))}
+                                    </div>
+                                  </HoverCardContent>
+                                </HoverCard>
                               )}
                             </div>
                           )}

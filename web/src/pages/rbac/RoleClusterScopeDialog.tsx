@@ -21,6 +21,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { ErrorNotice, Modal } from '@/components/rbac/shared';
 
 interface DraftScopeRule extends RoleClusterScopeRuleInput {
@@ -336,28 +344,28 @@ export function RoleClusterScopeDialog({
               {t('rbac.dataScopesEmpty')}
             </div>
           ) : (
-            <div className="max-h-72 overflow-y-auto rounded-lg border">
-              <table className="w-full text-sm">
-                <thead className="sticky top-0 border-b bg-muted/60 text-left text-xs text-muted-foreground">
-                  <tr>
-                    <th className="px-3 py-2 font-medium">{t('rbac.dataScopesCluster')}</th>
-                    <th className="px-3 py-2 font-medium">{t('rbac.dataScopesNamespace')}</th>
-                    <th className="px-3 py-2 font-medium">{t('rbac.dataScopesAccessLevel')}</th>
-                    {writable && <th className="w-16 px-3 py-2 text-right font-medium" />}
-                  </tr>
-                </thead>
-                <tbody className="divide-y">
+            <div className="aero-scroll max-h-72 overflow-y-auto rounded-lg border">
+              <Table>
+                <TableHeader className="sticky top-0 bg-muted/60 text-xs text-muted-foreground backdrop-blur">
+                  <TableRow>
+                    <TableHead className="h-9 px-3 py-2">{t('rbac.dataScopesCluster')}</TableHead>
+                    <TableHead className="h-9 px-3 py-2">{t('rbac.dataScopesNamespace')}</TableHead>
+                    <TableHead className="h-9 px-3 py-2">{t('rbac.dataScopesAccessLevel')}</TableHead>
+                    {writable && <TableHead className="h-9 w-16 px-3 py-2 text-right" />}
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
                   {rules.map((rule, index) => (
-                    <tr key={`${rule.cluster_id}:${rule.namespace}`} className="hover:bg-muted/20">
-                      <td className="px-3 py-2 font-medium">{resolveClusterLabel(rule)}</td>
-                      <td className="px-3 py-2 font-mono text-xs">
+                    <TableRow key={`${rule.cluster_id}:${rule.namespace}`}>
+                      <TableCell className="h-auto px-3 py-2 font-medium">{resolveClusterLabel(rule)}</TableCell>
+                      <TableCell className="h-auto px-3 py-2 font-mono text-xs">
                         {rule.namespace === ALL_NAMESPACES ? (
                           <Badge variant="secondary">* ({t('rbac.dataScopesAllNamespaces')})</Badge>
                         ) : (
                           rule.namespace
                         )}
-                      </td>
-                      <td className="px-3 py-2">
+                      </TableCell>
+                      <TableCell className="h-auto px-3 py-2">
                         {writable ? (
                           <Select
                             value={rule.access_level}
@@ -380,9 +388,9 @@ export function RoleClusterScopeDialog({
                               : t('rbac.dataScopesRead')}
                           </Badge>
                         )}
-                      </td>
+                      </TableCell>
                       {writable && (
-                        <td className="px-3 py-2 text-right">
+                        <TableCell className="h-auto px-3 py-2 text-right">
                           <Button
                             type="button"
                             size="icon"
@@ -393,12 +401,12 @@ export function RoleClusterScopeDialog({
                           >
                             <Trash2 className="size-3.5" />
                           </Button>
-                        </td>
+                        </TableCell>
                       )}
-                    </tr>
+                    </TableRow>
                   ))}
-                </tbody>
-              </table>
+                </TableBody>
+              </Table>
             </div>
           )}
         </div>

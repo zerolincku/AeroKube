@@ -35,6 +35,10 @@ export default tseslint.config(
           message: 'Use components/ui/select instead of a native select element.',
         },
         {
+          selector: "JSXOpeningElement[name.name='table']",
+          message: 'Use components/ui/table instead of a raw <table> element.',
+        },
+        {
           selector: "JSXAttribute[name.name='type'][value.value=/^(date|time|datetime-local)$/]",
           message: 'Use components/ui/date-time-range-picker instead of native date/time inputs.',
         },
@@ -53,6 +57,17 @@ export default tseslint.config(
           unnamedComponents: 'arrow-function'
         }
       ]
+    },
+  },
+  {
+    files: [
+      'src/components/ui/table.tsx',
+      'src/components/ui/descriptions.tsx',
+      'src/components/ai/AiMarkdown.tsx',
+      'src/**/*.test.{ts,tsx}',
+    ],
+    rules: {
+      'no-restricted-syntax': 'off',
     },
   },
 )

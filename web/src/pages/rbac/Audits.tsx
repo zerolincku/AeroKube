@@ -8,6 +8,14 @@ import { Input } from '@/components/ui/input';
 import { DateTimeRangePicker, type DateTimeRange } from '@/components/ui/date-time-range-picker';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table';
 import { Empty, ErrorNotice, Modal, PageHeader } from '@/components/rbac/shared';
 import { AiSourceBadge } from '@/components/ai/AiSourceBadge';
 import {
@@ -158,33 +166,33 @@ export default function Audits() {
               </article>
             ))}
           </div>
-          <div className="hidden overflow-x-auto md:block">
-            <table className="w-full min-w-[800px] text-left text-sm">
-              <thead className="bg-muted/40 text-muted-foreground">
-                <tr>
+          <div className="hidden md:block">
+            <Table className="min-w-[800px]">
+              <TableHeader>
+                <TableRow>
                   {['created', 'action', 'audit.actor', 'audit.target', 'audit.summary', 'details'].map((key) => (
-                    <th key={key} className="px-4 py-3 font-medium">
+                    <TableHead key={key}>
                       {t(`rbac.${key}`)}
-                    </th>
+                    </TableHead>
                   ))}
-                </tr>
-              </thead>
-              <tbody>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
                 {result.data.items.map((audit) => (
-                  <tr key={audit.id} className="border-t hover:bg-muted/30">
-                    <td className="whitespace-nowrap px-4 py-3">
+                  <TableRow key={audit.id}>
+                    <TableCell className="whitespace-nowrap">
                       {new Date(audit.created_at).toLocaleString(i18n.language)}
-                    </td>
-                    <td className="px-4 py-3">{auditAction(audit.action, t)}</td>
-                    <td className="whitespace-nowrap px-4 py-3">
+                    </TableCell>
+                    <TableCell>{auditAction(audit.action, t)}</TableCell>
+                    <TableCell className="whitespace-nowrap">
                       <div className="flex items-center gap-1.5">
                         <span className="font-medium text-foreground" title={auditActorShort(audit, t).title}>
                           {auditActorShort(audit, t).label}
                         </span>
                         <AiSourceBadge source={audit.execution_source} />
                       </div>
-                    </td>
-                    <td className="max-w-[300px] px-4 py-3">
+                    </TableCell>
+                    <TableCell className="max-w-[300px]">
                       {(() => {
                         const target = auditTargetParts(audit, t);
                         return (
@@ -200,19 +208,19 @@ export default function Audits() {
                           </div>
                         );
                       })()}
-                    </td>
-                    <td className="max-w-64 px-4 py-3 text-muted-foreground">
+                    </TableCell>
+                    <TableCell className="max-w-64 whitespace-normal text-muted-foreground">
                       {auditChanges(audit, t).map((change) => change.field).join(', ') || auditEffect(audit, t) || '—'}
-                    </td>
-                    <td className="px-4 py-3">
+                    </TableCell>
+                    <TableCell>
                       <Button size="sm" variant="ghost" onClick={() => setSelected(audit)}>
                         {t('rbac.details')}
                       </Button>
-                    </td>
-                  </tr>
+                    </TableCell>
+                  </TableRow>
                 ))}
-              </tbody>
-            </table>
+              </TableBody>
+            </Table>
           </div>
           </>
         )}
