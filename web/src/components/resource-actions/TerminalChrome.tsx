@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Maximize2, Minimize2, Terminal as TerminalIcon, Trash2, X } from 'lucide-react';
+import { Broom, Maximize2, Minimize2, Terminal as TerminalIcon, X } from 'lucide-react';
 import type { PodContainerStatus } from '@/api/modules/k8sResources';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
@@ -29,7 +29,7 @@ export function TerminalHeaderBar({
         {right}
         {showClear && onClear && (
           <button type="button" title={t('pods.terminal.clear')} aria-label={t('pods.terminal.clear')} onClick={onClear} className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white">
-            <Trash2 className="h-3.5 w-3.5" />
+            <Broom className="h-3.5 w-3.5" />
           </button>
         )}
         <button type="button" title={fsLabel} aria-label={fsLabel} onClick={onToggleFullscreen} className="inline-flex h-7 w-7 items-center justify-center rounded text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-white">

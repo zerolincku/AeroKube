@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDownToLine, Check, Copy, Download, Hash, Pause, Play, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { ArrowDownToLine, Broom, Check, Copy, Download, Hash, Pause, Play, RefreshCw, Search, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { k8sResourcesApi, type PodContainerStatus } from '@/api/modules/k8sResources';
 import { Button } from '@/components/ui/button';
@@ -256,7 +256,7 @@ export function PodLogStreamViewer({
           {autoScroll ? <><Pause className="mr-1 h-3.5 w-3.5" />{t('pods.logs.pauseScroll')}</> : <><Play className="mr-1 h-3.5 w-3.5" />{t('pods.logs.resumeScroll')}</>}
         </Button>
         <Button size="sm" variant="outline" className="h-8 text-xs" onClick={scrollToBottom} title={t('pods.logs.scrollBottom')}><ArrowDownToLine className="h-3.5 w-3.5" /></Button>
-        <Button size="sm" variant="outline" className="h-8 text-xs" disabled={!lines.length} onClick={() => { clearPendingFlush(); setLines([]); }} title={t('pods.terminal.clear')}><Trash2 className="h-3.5 w-3.5" /></Button>
+        <Button size="sm" variant="outline" className="h-8 text-xs" disabled={!lines.length} onClick={() => { clearPendingFlush(); setLines([]); }} title={t('pods.terminal.clear')}><Broom className="h-3.5 w-3.5" /></Button>
       </div>
 
       {streamError && <p className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">{streamError}</p>}
