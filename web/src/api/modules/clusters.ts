@@ -50,11 +50,24 @@ export interface ClusterCredentialInput {
   kubeconfig: string; proxy_url?: string; insecure_skip_tls_verify?: boolean; version: number;
 }
 export interface NodeTaint { key: string; value?: string; effect: string; }
+export interface NodeAddress { type: string; address: string; }
+export interface NodeCondition {
+  type: string; status: string; reason?: string; message?: string;
+  last_heartbeat_time?: string; last_transition_time?: string;
+}
 export interface ClusterNode extends ResourceCapacity {
   name: string; roles: string[]; status: string; unschedulable: boolean; taints?: NodeTaint[];
-  internal_ip: string; kubelet_version: string; container_runtime: string; os_image: string;
-  kernel_version: string; architecture: string; pod_count: number; pod_capacity: number;
-  labels: Record<string, string>; created_at: string;
+  internal_ip: string; kubelet_version: string; kube_proxy_version?: string; container_runtime: string;
+  os_image: string; operating_system?: string; kernel_version: string; architecture: string;
+  pod_count: number; pod_capacity: number; labels: Record<string, string>; created_at: string;
+}
+export interface ClusterNodeDetail extends ClusterNode {
+  external_ip?: string; hostname?: string; addresses: NodeAddress[];
+  pod_cidr?: string; pod_cidrs: string[]; provider_id?: string;
+  machine_id?: string; system_uuid?: string; boot_id?: string;
+  ephemeral_storage_capacity_bytes: number; ephemeral_storage_allocatable_bytes: number;
+  cpu_limit_milli: number; memory_limit_bytes: number;
+  conditions: NodeCondition[]; annotations: Record<string, string>; yaml: string;
 }
 export interface NodeDrainInput {
   ignore_daemonsets: boolean; delete_emptydir_data: boolean; force: boolean;
@@ -89,6 +102,7 @@ export const clustersApi = {
   sync: (cid: string) => apiClient.post<Cluster>(cUrl(cid, '/sync'), {}, SKIP_ERR),
   remove: (cid: string, version: number) => apiClient.delete<{ deleted: boolean }>(cUrl(cid), { data: { version }, ...SKIP_ERR }),
   listNodes: async (cid: string) => (await apiClient.get<{ items: ClusterNode[] }>(cUrl(cid, '/nodes'), SKIP_ERR)).items ?? [],
+  getNode: (cid: string, node: string) => apiClient.get<ClusterNodeDetail>(nUrl(cid, node), SKIP_ERR),
   cordonNode: (cid: string, node: string, unschedulable: boolean) => apiClient.put<ClusterNode>(nUrl(cid, node, '/cordon'), { unschedulable }, SKIP_ERR),
   drainNode: (cid: string, node: string, input: NodeDrainInput) => apiClient.post<NodeDrainResult>(nUrl(cid, node, '/drain'), input, SKIP_ERR),
   updateNodeMetadata: (cid: string, node: string, input: NodeMetadataInput) => apiClient.patch<ClusterNode>(nUrl(cid, node, '/metadata'), input, SKIP_ERR),

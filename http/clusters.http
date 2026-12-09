@@ -66,6 +66,10 @@ Content-Type: application/json
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes
 Authorization: Bearer {{token}}
 
+### 6.0 Get node detail & clean YAML
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}
+Authorization: Bearer {{token}}
+
 ### 6.1 Get real-time node metrics (Metrics Server)
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/metrics/nodes
 Authorization: Bearer {{token}}

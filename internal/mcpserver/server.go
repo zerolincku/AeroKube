@@ -42,6 +42,7 @@ type ClusterService interface {
 	UpdateCredential(ctx context.Context, id string, input model.ClusterCredentialInput) (model.Cluster, error)
 	Delete(ctx context.Context, id string, expectedVersion int64) error
 	ListNodes(ctx context.Context, clusterID string) ([]model.ClusterNode, error)
+	GetNode(ctx context.Context, clusterID, nodeName string) (model.ClusterNodeDetail, error)
 	GetNodeMetrics(ctx context.Context, clusterID string) (model.NodeMetricsSnapshot, error)
 	SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error)
 	DrainNode(ctx context.Context, clusterID, nodeName string, input model.NodeDrainInput) (model.NodeDrainResult, error)

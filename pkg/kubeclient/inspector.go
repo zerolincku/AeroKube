@@ -63,8 +63,10 @@ type (
 		Taints                 []NodeTaint       `json:"taints"`
 		InternalIP             string            `json:"internal_ip"`
 		KubeletVersion         string            `json:"kubelet_version"`
+		KubeProxyVersion       string            `json:"kube_proxy_version"`
 		ContainerRuntime       string            `json:"container_runtime"`
 		OSImage                string            `json:"os_image"`
+		OperatingSystem        string            `json:"operating_system"`
 		KernelVersion          string            `json:"kernel_version"`
 		Architecture           string            `json:"architecture"`
 		PodCount               int32             `json:"pod_count"`
@@ -77,6 +79,40 @@ type (
 		MemoryRequestedBytes   int64             `json:"memory_requested_bytes"`
 		Labels                 map[string]string `json:"labels"`
 		CreatedAt              time.Time         `json:"created_at"`
+	}
+	// NodeAddress 描述节点网络地址条目（InternalIP / ExternalIP / Hostname 等）。
+	NodeAddress struct {
+		Type    string `json:"type"`
+		Address string `json:"address"`
+	}
+	// NodeCondition 描述节点运行健康与资源压力状态条件。
+	NodeCondition struct {
+		Type               string    `json:"type"`
+		Status             string    `json:"status"`
+		Reason             string    `json:"reason,omitempty"`
+		Message            string    `json:"message,omitempty"`
+		LastHeartbeatTime  time.Time `json:"last_heartbeat_time,omitempty"`
+		LastTransitionTime time.Time `json:"last_transition_time,omitempty"`
+	}
+	// NodeDetail 表示单个集群节点的完整详情、状态条件、网络存储信息与干净 YAML。
+	NodeDetail struct {
+		NodeSummary
+		ExternalIP                    string            `json:"external_ip,omitempty"`
+		Hostname                      string            `json:"hostname,omitempty"`
+		Addresses                     []NodeAddress     `json:"addresses"`
+		PodCIDR                       string            `json:"pod_cidr,omitempty"`
+		PodCIDRs                      []string          `json:"pod_cidrs"`
+		ProviderID                    string            `json:"provider_id,omitempty"`
+		MachineID                     string            `json:"machine_id,omitempty"`
+		SystemUUID                    string            `json:"system_uuid,omitempty"`
+		BootID                        string            `json:"boot_id,omitempty"`
+		EphemeralStorageCapacityBytes int64             `json:"ephemeral_storage_capacity_bytes"`
+		EphemeralStorageAllocBytes    int64             `json:"ephemeral_storage_allocatable_bytes"`
+		CPULimitMilli                 int64             `json:"cpu_limit_milli"`
+		MemoryLimitBytes              int64             `json:"memory_limit_bytes"`
+		Conditions                    []NodeCondition   `json:"conditions"`
+		Annotations                   map[string]string `json:"annotations"`
+		YAML                          string            `json:"yaml"`
 	}
 	// DrainNodeOptions 定义节点安全驱逐选项。
 	DrainNodeOptions struct {
@@ -239,15 +275,112 @@ func buildNodeSummaries(nodes []*corev1.Node, pods []*corev1.Pod) []NodeSummary 
 			fallbackIP = cmp.Or(fallbackIP, a.Address)
 		}
 		return NodeSummary{
-			node.Name, roles, cond(isNodeReady(node), "Ready", "NotReady"), node.Spec.Unschedulable,
-			mapSlice(node.Spec.Taints, func(t *corev1.Taint) NodeTaint { return NodeTaint{t.Key, t.Value, string(t.Effect)} }),
-			cmp.Or(ip, fallbackIP), ni.KubeletVersion, ni.ContainerRuntimeVersion, ni.OSImage, ni.KernelVersion, ni.Architecture,
-			u.pods, node.Status.Allocatable.Pods().Value(), node.Status.Capacity.Cpu().MilliValue(), node.Status.Allocatable.Cpu().MilliValue(), u.cpu,
-			node.Status.Capacity.Memory().Value(), node.Status.Allocatable.Memory().Value(), u.mem, copyStringMap(node.Labels), node.CreationTimestamp.Time,
+			Name:          node.Name,
+			Roles:         roles,
+			Status:        cond(isNodeReady(node), "Ready", "NotReady"),
+			Unschedulable: node.Spec.Unschedulable,
+			Taints: mapSlice(node.Spec.Taints, func(t *corev1.Taint) NodeTaint {
+				return NodeTaint{Key: t.Key, Value: t.Value, Effect: string(t.Effect)}
+			}),
+			InternalIP:             cmp.Or(ip, fallbackIP),
+			KubeletVersion:         ni.KubeletVersion,
+			KubeProxyVersion:       ni.KubeProxyVersion, //nolint:staticcheck // SA1019: still reported by kubelet on K8s < 1.33 clusters
+			ContainerRuntime:       ni.ContainerRuntimeVersion,
+			OSImage:                ni.OSImage,
+			OperatingSystem:        ni.OperatingSystem,
+			KernelVersion:          ni.KernelVersion,
+			Architecture:           ni.Architecture,
+			PodCount:               u.pods,
+			PodCapacity:            node.Status.Allocatable.Pods().Value(),
+			CPUCapacityMilli:       node.Status.Capacity.Cpu().MilliValue(),
+			CPUAllocatableMilli:    node.Status.Allocatable.Cpu().MilliValue(),
+			CPURequestedMilli:      u.cpu,
+			MemoryCapacityBytes:    node.Status.Capacity.Memory().Value(),
+			MemoryAllocatableBytes: node.Status.Allocatable.Memory().Value(),
+			MemoryRequestedBytes:   u.mem,
+			Labels:                 copyStringMap(node.Labels),
+			CreatedAt:              node.CreationTimestamp.Time,
 		}
 	})
 	slices.SortFunc(result, func(a, b NodeSummary) int { return cmp.Compare(a.Name, b.Name) })
 	return result
+}
+
+// GetNode 查询单个集群节点的完整详情、活跃 Pod 资源汇总、状态条件与干净 YAML。
+func GetNode(ctx context.Context, c kubernetes.Interface, nodeName string) (NodeDetail, error) {
+	if nodeName = strings.TrimSpace(nodeName); nodeName == "" {
+		return NodeDetail{}, errors.New("node name is required")
+	}
+	var node *corev1.Node
+	var pods []corev1.Pod
+	var nErr, pErr error
+	runParallel(
+		func() { node, nErr = c.CoreV1().Nodes().Get(ctx, nodeName, metav1.GetOptions{}) },
+		func() { pods, pErr = listPodsOnNode(ctx, c, nodeName) },
+	)
+	if err := cmp.Or(nErr, pErr); err != nil {
+		return NodeDetail{}, err
+	}
+	rawYAML, err := marshalCleanYAML(node, "v1", "Node")
+	if err != nil {
+		return NodeDetail{}, err
+	}
+	podPtrs := slicePointers(pods)
+	summary := buildNodeSummaries([]*corev1.Node{node}, podPtrs)[0]
+	var cpuLim, memLim int64
+	for _, pod := range podPtrs {
+		if !isPodTerminated(pod) {
+			cLim, mLim := podResourceLimits(pod)
+			cpuLim, memLim = cpuLim+cLim, memLim+mLim
+		}
+	}
+	addresses := make([]NodeAddress, 0, len(node.Status.Addresses))
+	var externalIP, hostname string
+	for _, a := range node.Status.Addresses {
+		addresses = append(addresses, NodeAddress{Type: string(a.Type), Address: a.Address})
+		switch a.Type {
+		case corev1.NodeExternalIP:
+			externalIP = cmp.Or(externalIP, a.Address)
+		case corev1.NodeHostName:
+			hostname = cmp.Or(hostname, a.Address)
+		}
+	}
+	podCIDRs := slices.Clone(node.Spec.PodCIDRs)
+	if len(podCIDRs) == 0 && node.Spec.PodCIDR != "" {
+		podCIDRs = []string{node.Spec.PodCIDR}
+	} else if podCIDRs == nil {
+		podCIDRs = []string{}
+	}
+	conditions := mapSlice(node.Status.Conditions, func(condItem *corev1.NodeCondition) NodeCondition {
+		return NodeCondition{
+			Type:               string(condItem.Type),
+			Status:             string(condItem.Status),
+			Reason:             condItem.Reason,
+			Message:            condItem.Message,
+			LastHeartbeatTime:  condItem.LastHeartbeatTime.Time,
+			LastTransitionTime: condItem.LastTransitionTime.Time,
+		}
+	})
+	ni := node.Status.NodeInfo
+	return NodeDetail{
+		NodeSummary:                   summary,
+		ExternalIP:                    externalIP,
+		Hostname:                      hostname,
+		Addresses:                     addresses,
+		PodCIDR:                       node.Spec.PodCIDR,
+		PodCIDRs:                      podCIDRs,
+		ProviderID:                    node.Spec.ProviderID,
+		MachineID:                     ni.MachineID,
+		SystemUUID:                    ni.SystemUUID,
+		BootID:                        ni.BootID,
+		EphemeralStorageCapacityBytes: node.Status.Capacity.StorageEphemeral().Value(),
+		EphemeralStorageAllocBytes:    node.Status.Allocatable.StorageEphemeral().Value(),
+		CPULimitMilli:                 cpuLim,
+		MemoryLimitBytes:              memLim,
+		Conditions:                    conditions,
+		Annotations:                   copyStringMap(node.Annotations),
+		YAML:                          rawYAML,
+	}, nil
 }
 
 // SetNodeUnschedulable 切换节点的 spec.unschedulable 调度状态。
@@ -264,14 +397,21 @@ func isNodeReady(node *corev1.Node) bool {
 	})
 }
 func podResourceRequests(pod *corev1.Pod) (cpuMilli, memBytes int64) {
+	return podResourceTotals(pod, func(r corev1.ResourceRequirements) corev1.ResourceList { return r.Requests }, true)
+}
+func podResourceLimits(pod *corev1.Pod) (cpuMilli, memBytes int64) {
+	return podResourceTotals(pod, func(r corev1.ResourceRequirements) corev1.ResourceList { return r.Limits }, false)
+}
+func podResourceTotals(pod *corev1.Pod, pick func(corev1.ResourceRequirements) corev1.ResourceList, includeOverhead bool) (cpuMilli, memBytes int64) {
 	var regCPU, regMem, sideCPU, sideMem, maxInitCPU, maxInitMem int64
 	for i := range pod.Spec.Containers {
-		req := pod.Spec.Containers[i].Resources.Requests
-		regCPU, regMem = regCPU+req.Cpu().MilliValue(), regMem+req.Memory().Value()
+		res := pick(pod.Spec.Containers[i].Resources)
+		regCPU, regMem = regCPU+res.Cpu().MilliValue(), regMem+res.Memory().Value()
 	}
 	for i := range pod.Spec.InitContainers {
 		c := &pod.Spec.InitContainers[i]
-		cCPU, cMem := c.Resources.Requests.Cpu().MilliValue(), c.Resources.Requests.Memory().Value()
+		res := pick(c.Resources)
+		cCPU, cMem := res.Cpu().MilliValue(), res.Memory().Value()
 		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
 			sideCPU, sideMem = sideCPU+cCPU, sideMem+cMem
 		} else {
@@ -279,7 +419,7 @@ func podResourceRequests(pod *corev1.Pod) (cpuMilli, memBytes int64) {
 		}
 	}
 	cpuMilli, memBytes = max(regCPU+sideCPU, maxInitCPU), max(regMem+sideMem, maxInitMem)
-	if len(pod.Spec.Overhead) > 0 {
+	if includeOverhead && len(pod.Spec.Overhead) > 0 {
 		cpuMilli, memBytes = cpuMilli+pod.Spec.Overhead.Cpu().MilliValue(), memBytes+pod.Spec.Overhead.Memory().Value()
 	}
 	return cpuMilli, memBytes

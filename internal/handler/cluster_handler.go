@@ -29,6 +29,7 @@ type ClusterCoreService interface {
 	Sync(ctx context.Context, id string) (model.Cluster, error)
 	Delete(ctx context.Context, id string, version int64) error
 	ListNodes(ctx context.Context, clusterID string) ([]model.ClusterNode, error)
+	GetNode(ctx context.Context, clusterID, nodeName string) (model.ClusterNodeDetail, error)
 	SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error)
 	DrainNode(ctx context.Context, clusterID, nodeName string, input model.NodeDrainInput) (model.NodeDrainResult, error)
 	UpdateNodeMetadata(ctx context.Context, clusterID, nodeName string, input model.NodeMetadataInput) (model.ClusterNode, error)
@@ -206,6 +207,12 @@ func (h *ClusterHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, pe
 		if cid, ok := parseClusterUUID(ctx); ok {
 			nodes, err := s.ListNodes(ctx.Request.Context(), cid)
 			writeResult(ctx, http.StatusOK, gin.H{"items": nodes}, err)
+		}
+	})
+	clusters.GET("/:clusterId/nodes/:nodeName", perm("clusters.read"), func(ctx *gin.Context) {
+		if cid, node, ok := parseClusterAndParam(ctx, "nodeName", 253, "节点名称不能为空"); ok {
+			res, err := s.GetNode(ctx.Request.Context(), cid, node)
+			writeResult(ctx, http.StatusOK, res, err)
 		}
 	})
 	clusters.PUT("/:clusterId/nodes/:nodeName/cordon", perm("clusters.write"), nodeJSONHandler(16<<10, s.SetNodeUnschedulable))

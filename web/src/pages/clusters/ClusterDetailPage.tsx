@@ -21,7 +21,8 @@ import { Progress } from '@/components/ui/progress';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
-import { ClusterActionMenu, ClusterDeleteDialog, ClusterEditDialog, ClusterImportSheet } from '@/components/resource-actions';
+import { ClusterActionMenu, ClusterDeleteDialog, ClusterEditDialog, ClusterImportSheet, NodeDetailSheet } from '@/components/resource-actions';
+import { ALL_NAMESPACES } from '@/hooks/use-cluster-namespace-context';
 
 export default function ClusterDetailPage() {
   const { clusterId = '' } = useParams<{ clusterId: string }>();
@@ -30,11 +31,13 @@ export default function ClusterDetailPage() {
   const identity = useStore((s) => s.identity);
   const canWrite = can(identity, 'clusters.write');
   const canReadNamespaces = can(identity, 'namespaces.read');
+  const canReadWorkloads = can(identity, 'workloads.read');
 
   const [syncing, setSyncing] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [credOpen, setCredOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
+  const [detailNodeName, setDetailNodeName] = useState<string | null>(null);
 
   const fetcher = useCallback(async () => {
     const [cluster, listRes] = await Promise.all([clustersApi.get(clusterId), clustersApi.list({ page: 1, page_size: 100 })]);
@@ -126,7 +129,18 @@ export default function ClusterDetailPage() {
   const nodeCols: K8sColumn<ClusterNode>[] = [
     {
       header: <LabelWithTooltip label={t('clusters.detail.nodeColumns.name')} tooltip={t('clusters.detail.nodeColumns.nameHelp')} />,
-      render: (n) => (<><div className="font-medium">{n.name}</div><div className="font-mono text-xs text-muted-foreground">{n.internal_ip || '—'}</div></>),
+      render: (n) => (
+        <>
+          <button
+            type="button"
+            className="text-left font-mono font-medium hover:text-primary hover:underline"
+            onClick={() => setDetailNodeName(n.name)}
+          >
+            {n.name}
+          </button>
+          <div className="font-mono text-xs text-muted-foreground">{n.internal_ip || '—'}</div>
+        </>
+      ),
     },
     { header: t('clusters.detail.nodeColumns.roles'), render: (n) => <div className="flex flex-wrap gap-1">{n.roles.map((r) => <Badge key={r} variant="secondary" className="text-[11px]">{r}</Badge>)}</div> },
     {
@@ -186,8 +200,7 @@ export default function ClusterDetailPage() {
           )}
           <ClusterActionMenu
             cluster={cluster} canWrite={canWrite} canReadNamespaces={canReadNamespaces} triggerVariant="button"
-            onOpenNamespaces={(c) => navigate(`${ROUTE_PATHS.NAMESPACES}?cluster=${c.id}`)}
-            onSync={() => void handleSync()} onEdit={() => setEditOpen(true)} onRotateCredential={() => setCredOpen(true)}
+            onEdit={() => setEditOpen(true)} onRotateCredential={() => setCredOpen(true)}
             onToggleEnabled={async (c: Cluster) => { await clustersApi.patch(c.id, { enabled: !c.enabled, version: c.version }); toast.success(t('clusters.toast.updated')); await refetch(); }}
             onRemove={() => setDeleteOpen(true)}
           />
@@ -261,6 +274,14 @@ export default function ClusterDetailPage() {
       <ClusterEditDialog cluster={cluster} open={editOpen} onOpenChange={setEditOpen} onSave={async (id, patchData) => { await clustersApi.patch(id, patchData); toast.success(t('clusters.toast.updated')); await refetch(); }} />
       <ClusterImportSheet open={credOpen} mode="credential" targetCluster={cluster} onOpenChange={setCredOpen} onTestConnection={(input) => clustersApi.testConnection(input)} onCreate={async () => {}} onRotateCredential={async (id, credData) => { await clustersApi.updateCredential(id, credData); toast.success(t('clusters.toast.credentialUpdated')); await refetch(); }} />
       <ClusterDeleteDialog cluster={cluster} open={deleteOpen} onOpenChange={setDeleteOpen} onConfirm={async (c) => { await clustersApi.remove(c.id, c.version); toast.success(t('clusters.toast.removed')); navigate(ROUTE_PATHS.CLUSTERS); }} />
+      <NodeDetailSheet
+        open={Boolean(detailNodeName)}
+        clusterId={cluster.id}
+        nodeName={detailNodeName}
+        liveMetric={detailNodeName && nodeMetrics?.available ? nodeMetrics.items[detailNodeName] : undefined}
+        onOpenChange={(o) => { if (!o) setDetailNodeName(null); }}
+        onOpenPodsPage={canReadWorkloads ? (nodeName) => navigate(`${ROUTE_PATHS.PODS}?cluster=${cluster.id}&namespace=${ALL_NAMESPACES}&node=${encodeURIComponent(nodeName)}`) : undefined}
+      />
     </div>
   );
 }

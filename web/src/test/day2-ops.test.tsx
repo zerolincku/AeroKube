@@ -186,7 +186,7 @@ describe('Day-2 Ops: Nodes, Storage/Ingress, and Pod deletion', () => {
     expect(await screen.findByText('worker-01')).toBeInTheDocument();
     expect(screen.getByText('gpu=a100:NoSchedule')).toBeInTheDocument();
 
-    const moreBtn = screen.getByRole('button', { name: /worker-01/i });
+    const moreBtn = screen.getByRole('button', { name: /more actions|更多操作/i });
     await user.click(moreBtn);
     const cordonItem = await screen.findByRole('menuitem', { name: /Cordon|禁止调度/i });
     await user.click(cordonItem);
@@ -194,6 +194,174 @@ describe('Day-2 Ops: Nodes, Storage/Ingress, and Pod deletion', () => {
     await waitFor(() => {
       expect(cordonSpy).toHaveBeenCalledWith(sampleCluster.id, 'worker-01', true);
     });
+  });
+
+  it('opens NodeDetailSheet and renders complete basic info, conditions, pods, events, and YAML', async () => {
+    vi.spyOn(clustersApi, 'listNodes').mockResolvedValue([
+      {
+        name: 'master-01',
+        roles: ['control-plane'],
+        status: 'Ready',
+        unschedulable: true,
+        internal_ip: '192.168.1.10',
+        kubelet_version: 'v1.31.2',
+        kube_proxy_version: 'v1.31.2',
+        os_image: 'Ubuntu 24.04.1 LTS',
+        operating_system: 'linux',
+        kernel_version: '6.8.0-45-generic',
+        container_runtime: 'containerd://1.7.20',
+        architecture: 'amd64',
+        cpu_capacity_milli: 4000,
+        cpu_allocatable_milli: 3800,
+        cpu_requested_milli: 1000,
+        memory_capacity_bytes: 8589934592,
+        memory_allocatable_bytes: 7516192768,
+        memory_requested_bytes: 2147483648,
+        pod_count: 1,
+        pod_capacity: 110,
+        labels: { 'node-role.kubernetes.io/control-plane': '' },
+        taints: [{ key: 'node-role.kubernetes.io/control-plane', effect: 'NoSchedule' }],
+        created_at: '2026-11-01T08:30:00Z',
+      },
+    ]);
+    vi.spyOn(k8sResourcesApi, 'getNodeMetrics').mockResolvedValue({ available: false, items: {} });
+    const getNodeSpy = vi.spyOn(clustersApi, 'getNode').mockResolvedValue({
+      name: 'master-01',
+      roles: ['control-plane'],
+      status: 'Ready',
+      unschedulable: true,
+      internal_ip: '192.168.1.10',
+      external_ip: '1.2.3.4',
+      hostname: 'master-01.internal',
+      addresses: [
+        { type: 'InternalIP', address: '192.168.1.10' },
+        { type: 'ExternalIP', address: '1.2.3.4' },
+      ],
+      kubelet_version: 'v1.31.2',
+      kube_proxy_version: 'v1.31.2',
+      container_runtime: 'containerd://1.7.20',
+      os_image: 'Ubuntu 24.04.1 LTS',
+      operating_system: 'linux',
+      kernel_version: '6.8.0-45-generic',
+      architecture: 'amd64',
+      pod_cidr: '10.244.0.0/24',
+      pod_cidrs: ['10.244.0.0/24'],
+      provider_id: 'k3s://master-01',
+      ephemeral_storage_capacity_bytes: 107374182400,
+      ephemeral_storage_allocatable_bytes: 96636764160,
+      cpu_capacity_milli: 4000,
+      cpu_allocatable_milli: 3800,
+      cpu_requested_milli: 1000,
+      cpu_limit_milli: 2000,
+      memory_capacity_bytes: 8589934592,
+      memory_allocatable_bytes: 7516192768,
+      memory_requested_bytes: 2147483648,
+      memory_limit_bytes: 4294967296,
+      pod_count: 1,
+      pod_capacity: 110,
+      labels: { 'node-role.kubernetes.io/control-plane': '' },
+      annotations: {
+        'node.alpha.kubernetes.io/ttl': '0',
+        'k3s.io/node-args': JSON.stringify([
+          'agent',
+          '--node-ip',
+          '192.168.1.122',
+          '--kubelet-arg',
+          'eviction-hard=memory.available<200Mi,nodefs.available<1Gi,nodefs.inodesFree<5%',
+          '--server',
+          'https://192.168.1.150:6443',
+        ]),
+      },
+      taints: [{ key: 'node-role.kubernetes.io/control-plane', effect: 'NoSchedule' }],
+      conditions: [
+        { type: 'Ready', status: 'True', reason: 'KubeletReady', message: 'kubelet is posting ready status' },
+      ],
+      created_at: '2026-11-01T08:30:00Z',
+      yaml: 'apiVersion: v1\nkind: Node\nmetadata:\n  name: master-01\n',
+    });
+    vi.spyOn(k8sResourcesApi, 'listPods').mockResolvedValue({
+      items: [
+        {
+          name: 'coredns-01',
+          namespace: 'kube-system',
+          status: 'Running',
+          phase: 'Running',
+          ready_containers: 1,
+          total_containers: 1,
+          restarts: 0,
+          pod_ip: '10.244.0.2',
+          host_ip: '192.168.1.10',
+          node_name: 'master-01',
+          qos_class: 'Burstable',
+          containers: [],
+          labels: {},
+          created_at: '2026-11-01T08:35:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+    vi.spyOn(k8sResourcesApi, 'listEvents').mockResolvedValue({
+      items: [
+        {
+          name: 'ev-node-1',
+          namespace: 'default',
+          type: 'Normal',
+          reason: 'NodeReady',
+          message: 'Node master-01 status is now: NodeReady',
+          count: 1,
+          source: 'kubelet',
+          involved_kind: 'Node',
+          involved_name: 'master-01',
+          first_seen: '2026-11-01T08:30:00Z',
+          last_seen: '2026-11-01T08:31:00Z',
+        },
+      ],
+      total: 1,
+      page: 1,
+      page_size: 100,
+    });
+
+    const user = userEvent.setup();
+    render(
+      <MemoryRouter initialEntries={['/nodes']}>
+        <Routes>
+          <Route path="/nodes" element={<NodeListPage />} />
+        </Routes>
+      </MemoryRouter>,
+    );
+
+    const nodeButton = await screen.findByRole('button', { name: 'master-01' });
+    await user.click(nodeButton);
+
+    await waitFor(() => {
+      expect(getNodeSpy).toHaveBeenCalledWith(sampleCluster.id, 'master-01');
+    });
+
+    expect(await screen.findByText('Ubuntu 24.04.1 LTS')).toBeInTheDocument();
+    expect(screen.getByText('linux')).toBeInTheDocument();
+    expect(screen.getByText('6.8.0-45-generic')).toBeInTheDocument();
+    expect(screen.getByText('containerd://1.7.20')).toBeInTheDocument();
+    expect(screen.getAllByText('v1.31.2').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText('amd64')).toBeInTheDocument();
+    expect(screen.getByText('10.244.0.0/24')).toBeInTheDocument();
+    expect(screen.getByText('KubeletReady')).toBeInTheDocument();
+    expect(screen.getByText('k3s.io/node-args')).toBeInTheDocument();
+    const expandBtn = screen.getByRole('button', { name: /Expand|展开/i });
+    await user.click(expandBtn);
+    expect(screen.getByRole('button', { name: /Collapse|收起/i })).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Pods|容器组/i }));
+    expect(await screen.findByText('coredns-01')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /Events|事件/i }));
+    expect(await screen.findByText('Node master-01 status is now: NodeReady')).toBeInTheDocument();
+
+    await user.click(screen.getByRole('tab', { name: /YAML/i }));
+    expect(await screen.findByText('apiVersion')).toBeInTheDocument();
+    expect(screen.getByText('metadata')).toBeInTheDocument();
+    expect(screen.getAllByText('Node').length).toBeGreaterThanOrEqual(2);
   });
 
   it('renders Ingress, PVC, and StorageClass pages', async () => {

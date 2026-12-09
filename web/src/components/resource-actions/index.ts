@@ -6,3 +6,4 @@ export { NamespaceFormSheet } from './NamespaceFormSheet';
 export { NamespaceQuotaSheet } from './NamespaceQuotaSheet';
 export { NamespaceDetailSheet } from './NamespaceDetailSheet';
 export { NamespaceDeleteDialog } from './NamespaceDeleteDialog';
+export { NodeDetailSheet } from './NodeDetailSheet';

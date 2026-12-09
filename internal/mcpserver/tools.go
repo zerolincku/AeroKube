@@ -173,6 +173,10 @@ func (s *Server) registerDefaultTools() {
 		objSchema(cID), readAnn("获取集群详情"), func(ctx context.Context, in commonToolArg) (any, error) { return c.Get(ctx, in.ClusterID) })
 	regTool(s, "clusters.read", "list_nodes", "列出集群所有节点的状态、角色、标签、污点与资源容量",
 		objSchema(cID), readAnn("列出集群节点"), func(ctx context.Context, in commonToolArg) (any, error) { return c.ListNodes(ctx, in.ClusterID) })
+	regTool(s, "clusters.read", "get_node", "获取单个集群节点的完整详情、操作系统/内核/运行时/kubelet/kube-proxy 版本、运行条件、污点、标签与 YAML",
+		objSchema(cID, "*node_name:节点名称"), readAnn("获取节点详情"), func(ctx context.Context, in commonToolArg) (any, error) {
+			return c.GetNode(ctx, in.ClusterID, in.NodeName)
+		})
 	regTool(s, "clusters.read", "get_node_metrics", "获取集群节点的 Metrics Server 实时 CPU 与内存使用水位",
 		objSchema(cID), readAnn("获取节点实时指标"), func(ctx context.Context, in commonToolArg) (any, error) { return c.GetNodeMetrics(ctx, in.ClusterID) })
 	regTool(s, "namespaces.read", "list_namespaces", "列出集群内当前用户可见的 Namespace 及资源配额使用率",

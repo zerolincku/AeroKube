@@ -530,6 +530,19 @@ func (s *ClusterService) ListNodes(ctx context.Context, clusterID string) ([]mod
 	return mapSlice(nodes, toModelClusterNode), nil
 }
 
+// GetNode 查询单个集群节点的完整详情、运行条件、资源水位与干净 YAML。
+func (s *ClusterService) GetNode(ctx context.Context, clusterID, nodeName string) (model.ClusterNodeDetail, error) {
+	_, client, err := s.activeClusterClient(ctx, clusterID)
+	if err != nil {
+		return model.ClusterNodeDetail{}, err
+	}
+	detail, err := kubeclient.GetNode(ctx, client, strings.TrimSpace(nodeName))
+	if err != nil {
+		return model.ClusterNodeDetail{}, mapK8sAPIErr(err)
+	}
+	return toModelClusterNodeDetail(detail), nil
+}
+
 // SetNodeUnschedulable 对节点执行 Cordon（禁止调度）或 Uncordon（恢复调度）并写入操作审计。
 func (s *ClusterService) SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error) {
 	if err := s.requireClusterWrite(ctx, clusterID); err != nil {

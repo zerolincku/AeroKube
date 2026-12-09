@@ -69,7 +69,7 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
   - `POST /api/v1/clusters/test-connection`
   - `GET / POST /api/v1/clusters` · `GET / PATCH / DELETE /api/v1/clusters/:clusterId`
   - `PUT /api/v1/clusters/:clusterId/credential` · `POST /api/v1/clusters/:clusterId/sync`
-  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/metrics/nodes`
+  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/nodes/:nodeName` · `GET /api/v1/clusters/:clusterId/metrics/nodes`
   - `PUT /api/v1/clusters/:clusterId/nodes/:nodeName/cordon` · `POST .../drain` · `PATCH .../metadata`
   - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `WS GET .../ssh` · `GET .../ssh/files` · `POST .../ssh/files/upload` · `GET .../ssh/files/download`
   - `POST /api/v1/auth/ws-ticket` (one-time WebSocket ticket for Node WebSSH, Pod Exec, Pod Live Logs)

@@ -1007,13 +1007,41 @@ func toModelStorageClassDetail(d kubeclient.StorageClassDetail) model.StorageCla
 func toModelClusterNode(n kubeclient.NodeSummary) model.ClusterNode {
 	return model.ClusterNode{
 		Name: n.Name, Roles: nonNilSlice(n.Roles), Status: n.Status, Unschedulable: n.Unschedulable,
-		Taints:     mapSlice(n.Taints, func(t kubeclient.NodeTaint) model.NodeTaint { return model.NodeTaint(t) }),
-		InternalIP: n.InternalIP, KubeletVersion: n.KubeletVersion, ContainerRuntime: n.ContainerRuntime,
-		OSImage: n.OSImage, KernelVersion: n.KernelVersion, Architecture: n.Architecture,
-		PodCount: n.PodCount, PodCapacity: n.PodCapacity,
+		Taints:           mapSlice(n.Taints, func(t kubeclient.NodeTaint) model.NodeTaint { return model.NodeTaint(t) }),
+		InternalIP:       n.InternalIP,
+		KubeletVersion:   n.KubeletVersion,
+		KubeProxyVersion: n.KubeProxyVersion,
+		ContainerRuntime: n.ContainerRuntime,
+		OSImage:          n.OSImage,
+		OperatingSystem:  n.OperatingSystem,
+		KernelVersion:    n.KernelVersion,
+		Architecture:     n.Architecture,
+		PodCount:         n.PodCount, PodCapacity: n.PodCapacity,
 		CPUCapacityMilli: n.CPUCapacityMilli, CPUAllocatableMilli: n.CPUAllocatableMilli, CPURequestedMilli: n.CPURequestedMilli,
 		MemoryCapacityBytes: n.MemoryCapacityBytes, MemoryAllocatableBytes: n.MemoryAllocatableBytes, MemoryRequestedBytes: n.MemoryRequestedBytes,
 		Labels: nonNilMap(n.Labels), CreatedAt: n.CreatedAt,
+	}
+}
+
+func toModelClusterNodeDetail(d kubeclient.NodeDetail) model.ClusterNodeDetail {
+	return model.ClusterNodeDetail{
+		ClusterNode:                   toModelClusterNode(d.NodeSummary),
+		ExternalIP:                    d.ExternalIP,
+		Hostname:                      d.Hostname,
+		Addresses:                     mapSlice(d.Addresses, func(a kubeclient.NodeAddress) model.NodeAddress { return model.NodeAddress(a) }),
+		PodCIDR:                       d.PodCIDR,
+		PodCIDRs:                      nonNilSlice(d.PodCIDRs),
+		ProviderID:                    d.ProviderID,
+		MachineID:                     d.MachineID,
+		SystemUUID:                    d.SystemUUID,
+		BootID:                        d.BootID,
+		EphemeralStorageCapacityBytes: d.EphemeralStorageCapacityBytes,
+		EphemeralStorageAllocBytes:    d.EphemeralStorageAllocBytes,
+		CPULimitMilli:                 d.CPULimitMilli,
+		MemoryLimitBytes:              d.MemoryLimitBytes,
+		Conditions:                    mapSlice(d.Conditions, func(c kubeclient.NodeCondition) model.NodeCondition { return model.NodeCondition(c) }),
+		Annotations:                   nonNilMap(d.Annotations),
+		YAML:                          d.YAML,
 	}
 }
 

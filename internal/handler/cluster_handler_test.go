@@ -19,6 +19,7 @@ import (
 type stubClusterService struct {
 	ClusterPlatformService
 	listResult     model.ClusterListResult
+	nodeDetail     model.ClusterNodeDetail
 	topologyResult model.WorkloadTopology
 	metricsResult  model.NodeMetricsSnapshot
 	crdResult      model.RBACPage[model.CRDItem]
@@ -27,6 +28,10 @@ type stubClusterService struct {
 
 func (s *stubClusterService) List(context.Context, model.ClusterQuery) (model.ClusterListResult, error) {
 	return s.listResult, nil
+}
+
+func (s *stubClusterService) GetNode(context.Context, string, string) (model.ClusterNodeDetail, error) {
+	return s.nodeDetail, nil
 }
 
 func (s *stubClusterService) GetWorkloadTopology(context.Context, string, string, string, string) (model.WorkloadTopology, error) {
@@ -118,6 +123,22 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 			Items: []model.Cluster{{ID: clusterID, Code: "dev-113", Name: "Dev Cluster"}},
 			Total: 1,
 		},
+		nodeDetail: model.ClusterNodeDetail{
+			ClusterNode: model.ClusterNode{
+				Name:             "k3s-master",
+				Roles:            []string{"control-plane"},
+				Status:           "Ready",
+				InternalIP:       "192.168.1.113",
+				OSImage:          "Ubuntu 24.04 LTS",
+				OperatingSystem:  "linux",
+				KernelVersion:    "6.8.0",
+				ContainerRuntime: "containerd://1.7.20",
+				KubeletVersion:   "v1.31.2",
+				KubeProxyVersion: "v1.31.2",
+				Architecture:     "amd64",
+			},
+			YAML: "apiVersion: v1\nkind: Node\n",
+		},
 		topologyResult: model.WorkloadTopology{
 			RootID: "Deployment/default/demo-app",
 			Nodes:  []model.TopologyNode{{ID: "Deployment/default/demo-app", Kind: "Deployment", Name: "demo-app", Layer: 2}},
@@ -181,6 +202,14 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	router.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "k3s-master") {
 		t.Fatalf("expected 200 with k3s-master metric, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// 4b. Node detail endpoint
+	rec = httptest.NewRecorder()
+	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters/"+clusterID+"/nodes/k3s-master", nil)
+	router.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"operating_system":"linux"`) || !strings.Contains(rec.Body.String(), `"kube_proxy_version":"v1.31.2"`) {
+		t.Fatalf("expected 200 with node detail payload, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 5. CRDs endpoint

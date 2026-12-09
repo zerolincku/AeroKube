@@ -165,8 +165,10 @@ type ClusterNode struct {
 	Taints                 []NodeTaint       `json:"taints"`
 	InternalIP             string            `json:"internal_ip"`
 	KubeletVersion         string            `json:"kubelet_version"`
+	KubeProxyVersion       string            `json:"kube_proxy_version"`
 	ContainerRuntime       string            `json:"container_runtime"`
 	OSImage                string            `json:"os_image"`
+	OperatingSystem        string            `json:"operating_system"`
 	KernelVersion          string            `json:"kernel_version"`
 	Architecture           string            `json:"architecture"`
 	PodCount               int32             `json:"pod_count"`
@@ -179,6 +181,43 @@ type ClusterNode struct {
 	MemoryRequestedBytes   int64             `json:"memory_requested_bytes"`
 	Labels                 map[string]string `json:"labels"`
 	CreatedAt              time.Time         `json:"created_at"`
+}
+
+// NodeAddress 描述节点网络地址条目（InternalIP / ExternalIP / Hostname 等）。
+type NodeAddress struct {
+	Type    string `json:"type"`
+	Address string `json:"address"`
+}
+
+// NodeCondition 描述节点健康与压力状态条件。
+type NodeCondition struct {
+	Type               string    `json:"type"`
+	Status             string    `json:"status"`
+	Reason             string    `json:"reason,omitempty"`
+	Message            string    `json:"message,omitempty"`
+	LastHeartbeatTime  time.Time `json:"last_heartbeat_time,omitempty"`
+	LastTransitionTime time.Time `json:"last_transition_time,omitempty"`
+}
+
+// ClusterNodeDetail 表示单个集群节点的完整详情与干净 YAML。
+type ClusterNodeDetail struct {
+	ClusterNode
+	ExternalIP                    string            `json:"external_ip,omitempty"`
+	Hostname                      string            `json:"hostname,omitempty"`
+	Addresses                     []NodeAddress     `json:"addresses"`
+	PodCIDR                       string            `json:"pod_cidr,omitempty"`
+	PodCIDRs                      []string          `json:"pod_cidrs"`
+	ProviderID                    string            `json:"provider_id,omitempty"`
+	MachineID                     string            `json:"machine_id,omitempty"`
+	SystemUUID                    string            `json:"system_uuid,omitempty"`
+	BootID                        string            `json:"boot_id,omitempty"`
+	EphemeralStorageCapacityBytes int64             `json:"ephemeral_storage_capacity_bytes"`
+	EphemeralStorageAllocBytes    int64             `json:"ephemeral_storage_allocatable_bytes"`
+	CPULimitMilli                 int64             `json:"cpu_limit_milli"`
+	MemoryLimitBytes              int64             `json:"memory_limit_bytes"`
+	Conditions                    []NodeCondition   `json:"conditions"`
+	Annotations                   map[string]string `json:"annotations"`
+	YAML                          string            `json:"yaml"`
 }
 
 // NamespaceQuotaConfig 表示命名空间受管配额与默认限制配置。

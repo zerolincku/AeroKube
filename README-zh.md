@@ -132,7 +132,7 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
   - `GET /api/v1/clusters` · `POST /api/v1/clusters`：集群分页查询、全局容量统计与直连导入（AES-256-GCM 凭证加密）
   - `GET /api/v1/clusters/:clusterId` · `PATCH /api/v1/clusters/:clusterId` · `DELETE /api/v1/clusters/:clusterId`：集群详情、更新与软删除
   - `PUT /api/v1/clusters/:clusterId/credential` · `POST /api/v1/clusters/:clusterId/sync`：凭证轮换与手动同步
-  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/metrics/nodes`：节点列表与 Metrics Server 实时水位
+  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/nodes/:nodeName` · `GET /api/v1/clusters/:clusterId/metrics/nodes`：节点列表、节点详情/YAML 与 Metrics Server 实时水位
   - `PUT /api/v1/clusters/:clusterId/nodes/:nodeName/cordon` · `POST .../drain` · `PATCH .../metadata`：节点封锁/恢复、驱逐与标签/污点管理
   - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `WS GET .../ssh` · `GET .../ssh/files` · `POST .../ssh/files/upload` · `GET .../ssh/files/download`：节点 SSH 配置管理、WebSSH 终端与宿主机文件浏览/上传/下载
   - `POST /api/v1/auth/ws-ticket`：签发一次性 WebSocket 鉴权票据（用于节点 WebSSH、Pod Exec、Pod 实时日志流）

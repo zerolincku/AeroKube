@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Ban, Box, CheckCircle2, LogOut, Plus, Server, SquareTerminal, Tags, Trash2 } from 'lucide-react';
+import { Ban, Box, CheckCircle2, Eye, LogOut, Plus, Server, SquareTerminal, Tags, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { clustersApi, type ClusterNode, type NodeDrainResult, type NodeTaint } from '@/api/modules/clusters';
 import { k8sResourcesApi, type NodeMetricsSnapshot } from '@/api/modules/k8sResources';
@@ -11,6 +11,7 @@ import { ROUTE_PATHS } from '@/config/paths';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
+import { NodeDetailSheet } from '@/components/resource-actions/NodeDetailSheet';
 import { NodeWebSshSheet } from '@/components/resource-actions/NodeWebSshSheet';
 import { ALL_NAMESPACES, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
 import { useFetchData } from '@/hooks/use-fetch-data';
@@ -45,6 +46,8 @@ export default function NodeListPage() {
   const [drainResult, setDrainResult] = useState<NodeDrainResult | null>(null);
   const [metaTarget, setMetaTarget] = useState<ClusterNode | null>(null);
   const [sshTarget, setSshTarget] = useState<ClusterNode | null>(null);
+  const [detailTargetName, setDetailTargetName] = useState<string | null>(null);
+  const [detailRefreshTick, setDetailRefreshTick] = useState(0);
   const [labelRows, setLabelRows] = useState<Array<{ key: string; value: string }>>([]);
   const [taintRows, setTaintRows] = useState<NodeTaint[]>([]);
   const [savingMeta, setSavingMeta] = useState(false);
@@ -81,7 +84,12 @@ export default function NodeListPage() {
     if (!selectedClusterId) return;
     try {
       await clustersApi.cordonNode(selectedClusterId, node.name, !node.unschedulable);
-      toast.success(!node.unschedulable ? t('nodes.toast.cordoned') : t('nodes.toast.uncordoned'));
+      toast.success(
+        !node.unschedulable
+          ? t('nodes.toast.cordoned', { name: node.name })
+          : t('nodes.toast.uncordoned', { name: node.name }),
+      );
+      setDetailRefreshTick((v) => v + 1);
       await loadNodes();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('common.error'));
@@ -93,7 +101,13 @@ export default function NodeListPage() {
       header: t('clusters.detail.nodeColumns.name'), headClassName: 'w-[17%]',
       render: (node) => (
         <>
-          <TruncatedText text={node.name} mono className="font-medium" />
+          <button
+            type="button"
+            className="block max-w-full text-left font-mono font-medium hover:text-primary hover:underline"
+            onClick={() => setDetailTargetName(node.name)}
+          >
+            <TruncatedText text={node.name} mono className="font-medium" />
+          </button>
           <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{node.internal_ip || '—'} · {node.kubelet_version || '—'}</div>
         </>
       ),
@@ -155,10 +169,11 @@ export default function NodeListPage() {
       header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (n) => (
         <ActionMenu ariaLabel={t('rbac.moreActions', { name: n.name })} contentClassName="w-48">
+          <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setDetailTargetName(n.name)}>{t('nodes.actions.viewDetail')}</ActionMenuItem>
           {canReadWorkloads && <ActionMenuItem icon={<Box className="h-4 w-4" />} onClick={() => goNodePods(n.name)}>{t('nodes.actions.viewPods')}</ActionMenuItem>}
           {canWrite && (
             <>
-              {canReadWorkloads && <ActionMenuSeparator />}
+              <ActionMenuSeparator />
               <ActionMenuItem icon={n.unschedulable ? <CheckCircle2 className="h-4 w-4" /> : <Ban className="h-4 w-4" />} onClick={() => void handleToggleCordon(n)}>
                 {n.unschedulable ? t('nodes.actions.uncordon') : t('nodes.actions.cordon')}
               </ActionMenuItem>
@@ -245,6 +260,7 @@ export default function NodeListPage() {
                   });
                   setDrainResult(res);
                   toast.success(t('nodes.toast.drained', { name: drainTarget.name, evicted: res.evicted_pods.length }));
+                  setDetailRefreshTick((v) => v + 1);
                   void loadNodes();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : t('common.error'));
@@ -315,6 +331,7 @@ export default function NodeListPage() {
                   await clustersApi.updateNodeMetadata(selectedClusterId, metaTarget.name, { labels, taints });
                   toast.success(t('nodes.toast.metaUpdated', { name: metaTarget.name }));
                   setMetaTarget(null);
+                  setDetailRefreshTick((v) => v + 1);
                   void loadNodes();
                 } catch (err) {
                   toast.error(err instanceof Error ? err.message : t('common.error'));
@@ -326,6 +343,20 @@ export default function NodeListPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <NodeDetailSheet
+        open={Boolean(detailTargetName)}
+        clusterId={selectedClusterId}
+        nodeName={detailTargetName}
+        liveMetric={detailTargetName && nodeMetrics?.available ? nodeMetrics.items[detailTargetName] : undefined}
+        refreshTick={detailRefreshTick}
+        onOpenChange={(o) => { if (!o) setDetailTargetName(null); }}
+        onOpenPodsPage={canReadWorkloads ? goNodePods : undefined}
+        onToggleCordon={canWrite ? handleToggleCordon : undefined}
+        onEditMeta={canWrite ? openMetaEditor : undefined}
+        onOpenSsh={canWrite && canSSH ? (n) => setSshTarget(n) : undefined}
+        onDrain={canWrite ? (n) => { setDrainTarget(n); setDrainResult(null); setDrainCfg({ ignoreDS: true, emptyDir: false, force: false, grace: '30' }); } : undefined}
+      />
 
       <NodeWebSshSheet open={Boolean(sshTarget)} clusterId={selectedClusterId} node={sshTarget} onOpenChange={(o) => { if (!o) setSshTarget(null); }} />
     </div>

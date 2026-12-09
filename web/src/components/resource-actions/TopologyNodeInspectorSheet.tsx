@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
 import { k8sResourcesApi, type TopologyNode, type WorkloadKind } from '@/api/modules/k8sResources';
-import { clustersApi } from '@/api/modules/clusters';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
@@ -11,6 +10,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { WorkloadDetailSheet } from './WorkloadDetailSheet';
 import { PodDetailSheet } from './PodDetailSheet';
+import { NodeDetailSheet } from './NodeDetailSheet';
 import { YamlEditorWithDiff } from './YamlEditorWithDiff';
 
 const WORKLOAD_KIND_MAP: Record<string, WorkloadKind> = {
@@ -87,12 +87,6 @@ async function loadTopologyNodeDetail(
         saveYaml: async (y) => (await k8sResourcesApi.applyPVCYAML(clusterId, namespace, node.name, y)).yaml,
       };
     }
-    case 'Node': {
-      const found = (await clustersApi.listNodes(clusterId)).find((n) => n.name === node.name);
-      return found
-        ? { labels: found.labels, fields: [['Status', found.status], ['Roles', found.roles.join(', ') || 'worker'], ['Internal IP', found.internal_ip || '—'], ['Kubelet', found.kubelet_version || '—'], ['OS / Runtime', `${found.os_image || '—'} · ${found.container_runtime || '—'}`], ['Pods', `${found.pod_count} / ${found.pod_capacity}`]] }
-        : { fields: [['Kind', 'Node'], ['Name', node.name], ['Info', node.subtitle || '—']] };
-    }
     default:
       return { fields: [['Kind', node.kind], ['Name', node.name], ['Namespace', node.namespace || 'Cluster'], ['Status', node.subtitle || node.status || '—']] };
   }
@@ -119,6 +113,9 @@ export function TopologyNodeInspectorSheet({
   }
   if (node.kind === 'Pod') {
     return <PodDetailSheet open clusterId={clusterId} namespace={ns} podName={node.name} onOpenChange={(o) => { if (!o) onClose(); }} />;
+  }
+  if (node.kind === 'Node') {
+    return <NodeDetailSheet open clusterId={clusterId} nodeName={node.name} onOpenChange={(o) => { if (!o) onClose(); }} />;
   }
   return (
     <Sheet open onOpenChange={(o) => !o && onClose()}>

@@ -65,6 +65,121 @@ func TestSetNodeUnschedulableAndTaints(t *testing.T) {
 	}
 }
 
+func TestGetNodeDetail(t *testing.T) {
+	createdAt := metav1.NewTime(time.Date(2026, 11, 1, 8, 30, 0, 0, time.UTC))
+	node := &corev1.Node{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "master-01",
+			CreationTimestamp: createdAt,
+			Labels: map[string]string{
+				"node-role.kubernetes.io/control-plane": "",
+				"kubernetes.io/arch":                    "amd64",
+			},
+			Annotations: map[string]string{
+				"node.alpha.kubernetes.io/ttl": "0",
+			},
+		},
+		Spec: corev1.NodeSpec{
+			Unschedulable: true,
+			PodCIDR:       "10.244.0.0/24",
+			PodCIDRs:      []string{"10.244.0.0/24"},
+			ProviderID:    "k3s://master-01",
+			Taints: []corev1.Taint{
+				{Key: "node-role.kubernetes.io/control-plane", Effect: corev1.TaintEffectNoSchedule},
+			},
+		},
+		Status: corev1.NodeStatus{
+			Addresses: []corev1.NodeAddress{
+				{Type: corev1.NodeInternalIP, Address: "192.168.1.10"},
+				{Type: corev1.NodeExternalIP, Address: "1.2.3.4"},
+				{Type: corev1.NodeHostName, Address: "master-01.internal"},
+			},
+			Capacity: corev1.ResourceList{
+				corev1.ResourceCPU:              resource.MustParse("4"),
+				corev1.ResourceMemory:           resource.MustParse("8Gi"),
+				corev1.ResourcePods:             resource.MustParse("110"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("100Gi"),
+			},
+			Allocatable: corev1.ResourceList{
+				corev1.ResourceCPU:              resource.MustParse("3800m"),
+				corev1.ResourceMemory:           resource.MustParse("7Gi"),
+				corev1.ResourcePods:             resource.MustParse("110"),
+				corev1.ResourceEphemeralStorage: resource.MustParse("90Gi"),
+			},
+			NodeInfo: corev1.NodeSystemInfo{
+				OSImage:                 "Ubuntu 24.04.1 LTS",
+				OperatingSystem:         "linux",
+				KernelVersion:           "6.8.0-45-generic",
+				ContainerRuntimeVersion: "containerd://1.7.20",
+				KubeletVersion:          "v1.31.2",
+				KubeProxyVersion:        "v1.31.2", //nolint:staticcheck // SA1019: verify backward-compatible field mapping
+				Architecture:            "amd64",
+				MachineID:               "machine-001",
+				SystemUUID:              "uuid-001",
+				BootID:                  "boot-001",
+			},
+			Conditions: []corev1.NodeCondition{
+				{Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady", Message: "kubelet is posting ready status"},
+				{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse, Reason: "KubeletHasSufficientMemory"},
+			},
+		},
+	}
+	activePod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "api-1", Namespace: "default"},
+		Spec: corev1.PodSpec{
+			NodeName: "master-01",
+			Containers: []corev1.Container{
+				{
+					Name: "api",
+					Resources: corev1.ResourceRequirements{
+						Requests: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("500m"),
+							corev1.ResourceMemory: resource.MustParse("256Mi"),
+						},
+						Limits: corev1.ResourceList{
+							corev1.ResourceCPU:    resource.MustParse("1"),
+							corev1.ResourceMemory: resource.MustParse("512Mi"),
+						},
+					},
+				},
+			},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	finishedPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "job-done", Namespace: "default"},
+		Spec:       corev1.PodSpec{NodeName: "master-01"},
+		Status:     corev1.PodStatus{Phase: corev1.PodSucceeded},
+	}
+
+	client := fake.NewClientset(node, activePod, finishedPod)
+	detail, err := GetNode(context.Background(), client, "master-01")
+	if err != nil {
+		t.Fatalf("GetNode failed: %v", err)
+	}
+	if detail.Name != "master-01" || detail.Status != "Ready" || !detail.Unschedulable {
+		t.Fatalf("unexpected basic status: %+v", detail.NodeSummary)
+	}
+	if detail.InternalIP != "192.168.1.10" || detail.ExternalIP != "1.2.3.4" || detail.Hostname != "master-01.internal" {
+		t.Fatalf("unexpected addresses: internal=%q external=%q host=%q", detail.InternalIP, detail.ExternalIP, detail.Hostname)
+	}
+	if detail.OSImage != "Ubuntu 24.04.1 LTS" || detail.OperatingSystem != "linux" || detail.KernelVersion != "6.8.0-45-generic" {
+		t.Fatalf("unexpected OS/kernel fields: %+v", detail.NodeSummary)
+	}
+	if detail.ContainerRuntime != "containerd://1.7.20" || detail.KubeletVersion != "v1.31.2" || detail.KubeProxyVersion != "v1.31.2" || detail.Architecture != "amd64" {
+		t.Fatalf("unexpected runtime/version fields: %+v", detail.NodeSummary)
+	}
+	if detail.PodCount != 1 || detail.CPURequestedMilli != 500 || detail.CPULimitMilli != 1000 {
+		t.Fatalf("unexpected pod resource aggregation: pods=%d cpuReq=%d cpuLim=%d", detail.PodCount, detail.CPURequestedMilli, detail.CPULimitMilli)
+	}
+	if detail.PodCIDR != "10.244.0.0/24" || detail.ProviderID != "k3s://master-01" || len(detail.Conditions) != 2 {
+		t.Fatalf("unexpected detail fields: cidr=%q provider=%q conds=%d", detail.PodCIDR, detail.ProviderID, len(detail.Conditions))
+	}
+	if !strings.Contains(detail.YAML, "kind: Node") || !strings.Contains(detail.YAML, "name: master-01") {
+		t.Fatalf("unexpected node yaml: %s", detail.YAML)
+	}
+}
+
 func TestListIngressesPVCsAndStorageClasses(t *testing.T) {
 	pathType := networkingv1.PathTypePrefix
 	ingressClass := "nginx"
