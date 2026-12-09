@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Plus, RefreshCw, Search } from 'lucide-react';
+import { Plus, RefreshCw, Search, ShieldAlert } from 'lucide-react';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
@@ -11,10 +12,12 @@ import { useStore } from '@/store/useStore';
 import { can, rbac, type Entry, type Kind, type Page, type RBACUser, type Resource } from '@/api/modules/rbac';
 import { useRemote } from '@/hooks/use-remote';
 import { Empty, ErrorNotice, Modal, PageHeader, Status } from '@/components/rbac/shared';
+import { cn } from '@/lib/utils';
 import { ResetPasswordDialog } from './ResourceDialogs';
 import { RoleClusterScopeDialog } from './RoleClusterScopeDialog';
 import { ResourceActions, type ResourceAction } from './ResourceActions';
 import { ResourcePicker } from './ResourcePicker';
+import { getPermissionTag, groupPermissionsByDomain, isHighRiskPermission } from './permission-meta';
 
 function ResourceConfirmModal({ mode, kind, item, close, saved }: {
   mode: 'delete' | 'status'; kind: Kind; item: Resource; close: () => void; saved: () => void;
@@ -54,14 +57,158 @@ function ResourceConfirmModal({ mode, kind, item, close, saved }: {
   );
 }
 
+function PermissionsCatalog({
+  items, domainFilter, onDomainFilterChange, onAction,
+}: {
+  items: Entry[];
+  domainFilter: string;
+  onDomainFilterChange: (next: string) => void;
+  onAction: (mode: ResourceAction, resource: Resource) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.resolvedLanguage === 'zh-CN';
+  const allGroups = useMemo(() => groupPermissionsByDomain(items), [items]);
+  const highRiskCount = useMemo(() => items.filter((e) => isHighRiskPermission(e.code)).length, [items]);
+  const visibleGroups = useMemo(() => {
+    if (domainFilter === 'all') return allGroups;
+    if (domainFilter === 'high_risk') return groupPermissionsByDomain(items.filter((e) => isHighRiskPermission(e.code)));
+    return allGroups.filter((g) => g.domain.id === domainFilter);
+  }, [allGroups, domainFilter, items]);
+
+  return (
+    <div className="space-y-4 p-4">
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          onClick={() => onDomainFilterChange('all')}
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+            domainFilter === 'all' ? 'border-primary/40 bg-primary/10 text-primary' : 'border-border/70 bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+          )}
+        >
+          <span>{isZh ? '全部模块' : 'All modules'}</span>
+          <span className="font-mono text-[11px] opacity-75">{items.length}</span>
+        </button>
+        {allGroups.map(({ domain, items: groupItems }) => {
+          const Icon = domain.icon;
+          const active = domainFilter === domain.id;
+          return (
+            <button
+              key={domain.id}
+              type="button"
+              onClick={() => onDomainFilterChange(domain.id)}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+                active ? 'border-primary/40 bg-primary/10 text-primary' : 'border-border/70 bg-background text-muted-foreground hover:bg-muted/50 hover:text-foreground',
+              )}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span>{isZh ? domain.zh : domain.en}</span>
+              <span className="font-mono text-[11px] opacity-75">{groupItems.length}</span>
+            </button>
+          );
+        })}
+        {highRiskCount > 0 && (
+          <button
+            type="button"
+            onClick={() => onDomainFilterChange('high_risk')}
+            className={cn(
+              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
+              domainFilter === 'high_risk'
+                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                : 'border-border/70 bg-background text-muted-foreground hover:border-rose-500/30 hover:text-rose-700 dark:hover:text-rose-300',
+            )}
+          >
+            <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+            <span>{isZh ? '高危权限' : 'High risk'}</span>
+            <span className="font-mono text-[11px] opacity-75">{highRiskCount}</span>
+          </button>
+        )}
+      </div>
+
+      <div className="space-y-4">
+        {visibleGroups.map(({ domain, items: groupItems }) => {
+          const Icon = domain.icon;
+          return (
+            <section key={domain.id} className="overflow-hidden rounded-lg border bg-card/50">
+              <div className="flex items-center justify-between gap-2 border-b bg-muted/35 px-4 py-2.5">
+                <div className="flex items-center gap-2">
+                  <Icon className="h-4 w-4 shrink-0 text-primary/80" />
+                  <h3 className="text-sm font-medium">{isZh ? domain.zh : domain.en}</h3>
+                  <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[11px] font-normal">
+                    {groupItems.length}
+                  </Badge>
+                </div>
+              </div>
+              <div className="grid gap-3 p-3.5 sm:grid-cols-2 xl:grid-cols-3">
+                {groupItems.map((item) => {
+                  const tag = getPermissionTag(item.code, isZh);
+                  return (
+                    <div
+                      key={item.id}
+                      className={cn(
+                        'flex flex-col justify-between gap-3 rounded-lg border bg-background p-3.5 transition-colors hover:border-border hover:bg-muted/15',
+                        !item.enabled && 'opacity-70',
+                      )}
+                    >
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <Link
+                            className="text-sm font-medium leading-snug text-foreground hover:text-primary hover:underline"
+                            to={`/rbac/permissions/${item.id}`}
+                          >
+                            {item.name}
+                          </Link>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {tag && (
+                              <Badge variant="outline" className={cn('h-5 px-1.5 text-[10px] font-medium leading-none', tag.className)}>
+                                {tag.label}
+                              </Badge>
+                            )}
+                            {item.builtin && (
+                              <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal leading-none">
+                                {t('rbac.builtin')}
+                              </Badge>
+                            )}
+                            {!item.enabled && <Status enabled={false} />}
+                          </div>
+                        </div>
+                        {item.description && (
+                          <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground" title={item.description}>
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 border-t border-border/50 pt-2.5">
+                        <code className="truncate font-mono text-[11px] text-muted-foreground" title={item.code}>
+                          {item.code}
+                        </code>
+                        <div className="shrink-0">
+                          <ResourceActions navigation kind="permissions" item={item} onAction={onAction} />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export default function Resources({ kind }: { kind: Kind }) {
   const { t } = useTranslation();
   const identity = useStore((s) => s.identity);
   const [page, setPage] = useState(1);
-  const [size, setSize] = useState(20);
+  const [size, setSize] = useState(kind === 'permissions' ? 100 : 20);
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [enabled, setEnabled] = useState('');
+  const [domainFilter, setDomainFilter] = useState('all');
   const [roleFilter, setRoleFilter] = useState<Entry>();
   const [choosingRole, setChoosingRole] = useState(false);
   const [dialog, setDialog] = useState<{ mode: ResourceAction; item?: Resource }>();
@@ -70,6 +217,7 @@ export default function Resources({ kind }: { kind: Kind }) {
     role_id: kind === 'users' ? roleFilter?.id : undefined,
   });
   const writable = can(identity, `rbac.${kind}.write`);
+  const total = result.data?.total || 0;
 
   function saved(resource?: Resource) {
     setDialog(resource ? { mode: 'detail', item: resource } : undefined);
@@ -106,8 +254,8 @@ export default function Resources({ kind }: { kind: Kind }) {
             <Button type="button" variant="outline" onClick={() => setChoosingRole(true)}>{roleFilter ? roleFilter.name : t('rbac.filterRole')}</Button>
           )}
           <Button variant="outline" type="submit"><Search className="size-4" />{t('rbac.search')}</Button>
-          {(search || query || enabled || roleFilter) && (
-            <Button type="button" variant="ghost" onClick={() => { setSearch(''); setQuery(''); setEnabled(''); setRoleFilter(undefined); setPage(1); }}>
+          {(search || query || enabled || roleFilter || (kind === 'permissions' && domainFilter !== 'all')) && (
+            <Button type="button" variant="ghost" onClick={() => { setSearch(''); setQuery(''); setEnabled(''); setRoleFilter(undefined); setDomainFilter('all'); setPage(1); }}>
               {t('rbac.clear')}
             </Button>
           )}
@@ -117,6 +265,13 @@ export default function Resources({ kind }: { kind: Kind }) {
           <div className="p-4"><ErrorNotice error={result.error} retry={result.reload} /></div>
         ) : result.loading || !result.data?.items.length ? (
           <Empty loading={result.loading} />
+        ) : kind === 'permissions' ? (
+          <PermissionsCatalog
+            items={result.data.items as Entry[]}
+            domainFilter={domainFilter}
+            onDomainFilterChange={setDomainFilter}
+            onAction={(mode, resource) => setDialog({ mode, item: resource })}
+          />
         ) : (
           <Table className="block lg:table">
             <TableHeader className="hidden lg:table-header-group">
@@ -159,7 +314,9 @@ export default function Resources({ kind }: { kind: Kind }) {
             </TableBody>
           </Table>
         )}
-        <ServerPaginationBar page={page} pageSize={size} total={result.data?.total || 0} onPageChange={setPage} onPageSizeChange={(n) => { setSize(n); setPage(1); }} />
+        {(kind !== 'permissions' || total > size) && (
+          <ServerPaginationBar page={page} pageSize={size} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setSize(n); setPage(1); }} />
+        )}
       </div>
 
       {choosingRole && (

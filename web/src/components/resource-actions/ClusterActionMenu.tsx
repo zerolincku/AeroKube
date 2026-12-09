@@ -9,12 +9,17 @@ export function ClusterActionMenu({
   onViewDetail, onOpenNamespaces, onSync, onEdit, onRotateCredential, onToggleEnabled, onRemove,
 }: {
   cluster: Cluster; canWrite: boolean; canReadNamespaces: boolean; triggerVariant?: 'icon' | 'button';
-  onViewDetail?: (cluster: Cluster) => void; onOpenNamespaces: (cluster: Cluster) => void;
-  onSync: (cluster: Cluster) => void; onEdit: (cluster: Cluster) => void;
+  onViewDetail?: (cluster: Cluster) => void; onOpenNamespaces?: (cluster: Cluster) => void;
+  onSync?: (cluster: Cluster) => void; onEdit: (cluster: Cluster) => void;
   onRotateCredential: (cluster: Cluster) => void; onToggleEnabled: (cluster: Cluster) => void;
   onRemove: (cluster: Cluster) => void;
 }) {
   const { t } = useTranslation();
+  const showNamespaces = Boolean(onOpenNamespaces && canReadNamespaces && cluster.enabled);
+  const showSync = Boolean(onSync && cluster.enabled);
+  const hasTopItems = Boolean(onViewDetail) || showNamespaces || showSync;
+  if (!hasTopItems && !canWrite) return null;
+
   return (
     <ActionMenu
       ariaLabel={t('rbac.moreActions', { name: cluster.name })}
@@ -24,11 +29,11 @@ export function ClusterActionMenu({
       ) : undefined}
     >
       {onViewDetail && <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => onViewDetail(cluster)}>{t('clusters.actions.viewDetail')}</ActionMenuItem>}
-      {canReadNamespaces && cluster.enabled && <ActionMenuItem icon={<FolderGit2 className="h-4 w-4" />} onClick={() => onOpenNamespaces(cluster)}>{t('clusters.actions.openNamespaces')}</ActionMenuItem>}
-      {cluster.enabled && <ActionMenuItem icon={<RefreshCw className="h-4 w-4" />} onClick={() => onSync(cluster)}>{t('clusters.actions.syncNow')}</ActionMenuItem>}
+      {showNamespaces && <ActionMenuItem icon={<FolderGit2 className="h-4 w-4" />} onClick={() => onOpenNamespaces!(cluster)}>{t('clusters.actions.openNamespaces')}</ActionMenuItem>}
+      {showSync && <ActionMenuItem icon={<RefreshCw className="h-4 w-4" />} onClick={() => onSync!(cluster)}>{t('clusters.actions.syncNow')}</ActionMenuItem>}
       {canWrite && (
         <>
-          <ActionMenuSeparator />
+          {hasTopItems && <ActionMenuSeparator />}
           <ActionMenuItem icon={<Pencil className="h-4 w-4" />} onClick={() => onEdit(cluster)}>{t('clusters.actions.editMeta')}</ActionMenuItem>
           <ActionMenuItem icon={<KeyRound className="h-4 w-4" />} onClick={() => onRotateCredential(cluster)}>{t('clusters.actions.rotateCredential')}</ActionMenuItem>
           <ActionMenuItem icon={<Power className="h-4 w-4" />} onClick={() => onToggleEnabled(cluster)}>{t(cluster.enabled ? 'clusters.actions.disable' : 'clusters.actions.enable')}</ActionMenuItem>

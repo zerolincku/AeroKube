@@ -20,6 +20,12 @@ export function ResourceActions({ kind, item, onAction, detail = false, navigati
   const statusLabel = t(item.enabled ? 'rbac.disableAction' : 'rbac.enableAction');
 
   if (navigation) {
+    const hasRoleMembers = kind === 'roles' && can(identity, 'rbac.users.read');
+    const hasRoleScopes = kind === 'roles' && can(identity, 'rbac.roles.read');
+    const hasResetPassword = kind === 'users' && writable;
+    const hasPrimaryOverflow = hasRoleMembers || hasRoleScopes || hasResetPassword;
+    const hasOverflowMenu = hasPrimaryOverflow || canMutateLifecycle;
+
     return (
       <div className="flex items-center justify-end gap-1">
         <Button size="sm" variant="ghost" asChild>
@@ -30,25 +36,26 @@ export function ResourceActions({ kind, item, onAction, detail = false, navigati
             <Link to={`/rbac/${kind}/${item.id}?tab=access`}>{assignLabel}</Link>
           </Button>
         )}
-        <ActionMenu ariaLabel={t('rbac.moreActions', { name: 'username' in item ? item.username : item.name })}>
-          <ActionMenuItem asChild><Link to={`/rbac/${kind}/${item.id}`}>{t('rbac.details')}</Link></ActionMenuItem>
-          {kind === 'roles' && can(identity, 'rbac.users.read') && (
-            <ActionMenuItem asChild><Link to={`/rbac/roles/${item.id}/members`}>{t('rbac.memberManagement')}</Link></ActionMenuItem>
-          )}
-          {kind === 'roles' && can(identity, 'rbac.roles.read') && (
-            <ActionMenuItem onSelect={() => onAction('scopes', item)}>{t('rbac.dataScopes')}</ActionMenuItem>
-          )}
-          {kind === 'users' && writable && (
-            <ActionMenuItem onSelect={() => onAction('password', item)}>{t('rbac.resetPassword')}</ActionMenuItem>
-          )}
-          {canMutateLifecycle && (
-            <>
-              <ActionMenuSeparator />
-              <ActionMenuItem onSelect={() => onAction('status', item)}>{statusLabel}</ActionMenuItem>
-              <ActionMenuItem variant="destructive" onSelect={() => onAction('delete', item)}>{t('rbac.delete')}</ActionMenuItem>
-            </>
-          )}
-        </ActionMenu>
+        {hasOverflowMenu && (
+          <ActionMenu ariaLabel={t('rbac.moreActions', { name: 'username' in item ? item.username : item.name })}>
+            {hasRoleMembers && (
+              <ActionMenuItem asChild><Link to={`/rbac/roles/${item.id}/members`}>{t('rbac.memberManagement')}</Link></ActionMenuItem>
+            )}
+            {hasRoleScopes && (
+              <ActionMenuItem onSelect={() => onAction('scopes', item)}>{t('rbac.dataScopes')}</ActionMenuItem>
+            )}
+            {hasResetPassword && (
+              <ActionMenuItem onSelect={() => onAction('password', item)}>{t('rbac.resetPassword')}</ActionMenuItem>
+            )}
+            {canMutateLifecycle && (
+              <>
+                {hasPrimaryOverflow && <ActionMenuSeparator />}
+                <ActionMenuItem onSelect={() => onAction('status', item)}>{statusLabel}</ActionMenuItem>
+                <ActionMenuItem variant="destructive" onSelect={() => onAction('delete', item)}>{t('rbac.delete')}</ActionMenuItem>
+              </>
+            )}
+          </ActionMenu>
+        )}
       </div>
     );
   }

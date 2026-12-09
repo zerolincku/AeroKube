@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Boxes, ChevronDown, ChevronRight, Eye, KeyRound, Network, Server, Shield, Sparkles, type LucideIcon } from 'lucide-react';
+import { ChevronDown, ChevronRight, Eye } from 'lucide-react';
 import { rbac, type Entry, type Page } from '@/api/modules/rbac';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -9,62 +9,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { Empty, ErrorNotice, Status } from '@/components/rbac/shared';
 import { cn } from '@/lib/utils';
-
-type PermDomain = {
-  id: string;
-  zh: string;
-  en: string;
-  icon: LucideIcon;
-  match: (code: string) => boolean;
-};
-
-const PERM_DOMAINS: PermDomain[] = [
-  { id: 'infra', zh: '容器基础设施', en: 'Container Infrastructure', icon: Server, match: (c) => /^(clusters|namespaces|nodes)\./.test(c) },
-  { id: 'workloads', zh: '工作负载与容器', en: 'Workloads & Pods', icon: Boxes, match: (c) => /^(workloads|pods)\./.test(c) },
-  { id: 'resources', zh: '网络、配置与存储', en: 'Network, Config & Storage', icon: Network, match: (c) => c.startsWith('resources.') },
-  { id: 'ai', zh: 'AI 运维助手', en: 'AI Operations Assistant', icon: Sparkles, match: (c) => c.startsWith('ai.') },
-  { id: 'rbac', zh: '访问控制（RBAC）', en: 'Access Control (RBAC)', icon: Shield, match: (c) => c.startsWith('rbac.') },
-];
-
-const FALLBACK_DOMAIN: PermDomain = { id: 'other', zh: '其他自定义权限', en: 'Custom Permissions', icon: KeyRound, match: () => true };
-
-const HIGH_RISK_CODES = new Set(['nodes.ssh', 'pods.exec', 'resources.secrets.read', 'resources.secrets.write']);
-
-function resolvePermissionDomain(code: string): PermDomain {
-  return PERM_DOMAINS.find((d) => d.match(code)) ?? FALLBACK_DOMAIN;
-}
-
-function getPermissionTag(code: string, isZh: boolean): { label: string; className: string } | null {
-  if (HIGH_RISK_CODES.has(code)) {
-    return {
-      label: isZh ? '高危' : 'High Risk',
-      className: 'border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300',
-    };
-  }
-  if (code.endsWith('.write')) {
-    return {
-      label: isZh ? '管理' : 'Write',
-      className: 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300',
-    };
-  }
-  if (code.endsWith('.read')) {
-    return {
-      label: isZh ? '只读' : 'Read',
-      className: 'border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300',
-    };
-  }
-  if (code.endsWith('.use')) {
-    return {
-      label: isZh ? '使用' : 'Use',
-      className: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
-    };
-  }
-  return null;
-}
-
-function isStandardReadPermission(entry: Entry): boolean {
-  return entry.enabled && entry.code.endsWith('.read') && !HIGH_RISK_CODES.has(entry.code);
-}
+import { getPermissionTag, groupPermissionsByDomain, isStandardReadPermission } from './permission-meta';
 
 export function BindingSelector({ kind, selected, onChange, onReady, disabled = false, unbounded = false }: {
   kind: 'roles' | 'permissions'; selected: Entry[]; onChange: (entries: Entry[]) => void;
@@ -96,29 +41,7 @@ export function BindingSelector({ kind, selected, onChange, onReady, disabled = 
 
   const selectedIDs = useMemo(() => new Set(selected.map((e) => e.id)), [selected]);
 
-  const permGroups = useMemo(() => {
-    if (kind !== 'permissions') return [];
-    const buckets = new Map<string, { domain: PermDomain; items: Entry[] }>();
-    for (const entry of entries) {
-      const domain = resolvePermissionDomain(entry.code);
-      const bucket = buckets.get(domain.id) ?? { domain, items: [] };
-      bucket.items.push(entry);
-      buckets.set(domain.id, bucket);
-    }
-    const order = [...PERM_DOMAINS.map((d) => d.id), FALLBACK_DOMAIN.id];
-    const rank = (code: string) => (code.endsWith('.read') ? 0 : code.endsWith('.use') ? 1 : code.endsWith('.write') ? 2 : 3);
-    return order
-      .map((id) => buckets.get(id))
-      .filter((b): b is { domain: PermDomain; items: Entry[] } => Boolean(b))
-      .map((b) => ({
-        ...b,
-        items: [...b.items].sort((a, c) => {
-          const pa = a.code.split('.').slice(0, -1).join('.');
-          const pc = c.code.split('.').slice(0, -1).join('.');
-          return pa.localeCompare(pc) || rank(a.code) - rank(c.code) || a.code.localeCompare(c.code);
-        }),
-      }));
-  }, [entries, kind]);
+  const permGroups = useMemo(() => (kind === 'permissions' ? groupPermissionsByDomain(entries) : []), [entries, kind]);
 
   function toggle(values: Entry[], checked: boolean) {
     const next = new Map(selected.map((e) => [e.id, e]));
