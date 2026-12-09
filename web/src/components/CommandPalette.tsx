@@ -15,6 +15,8 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedIndex, setSelectedIndex] = useState(0);
   const searchInputRef = useRef<HTMLInputElement>(null);
+  const isComposingRef = useRef(false);
+  const compositionEndAtRef = useRef(0);
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const selectedItemRef = useRef<HTMLButtonElement>(null);
 
@@ -67,7 +69,10 @@ function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
           aria-label={t('sidebar.searchPlaceholder')}
           value={searchQuery}
           onChange={(e) => { setSearchQuery(e.target.value); setSelectedIndex(0); }}
+          onCompositionStart={() => { isComposingRef.current = true; }}
+          onCompositionEnd={() => { isComposingRef.current = false; compositionEndAtRef.current = performance.now(); }}
           onKeyDown={(e) => {
+            if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current || performance.now() - compositionEndAtRef.current < 50) return;
             if (e.key === 'ArrowDown') { e.preventDefault(); setSelectedIndex((p) => (p + 1) % (filtered.length || 1)); }
             if (e.key === 'ArrowUp') { e.preventDefault(); setSelectedIndex((p) => (p - 1 + (filtered.length || 1)) % (filtered.length || 1)); }
             if (e.key === 'Enter' && filtered[activeIdx]) { navigate(filtered[activeIdx].path); onClose(); }

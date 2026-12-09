@@ -180,6 +180,8 @@ export function AiAssistantRoot() {
   const skipNextFetchSessionRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const sendingRef = useRef(false);
+  const isComposingRef = useRef(false);
+  const compositionEndAtRef = useRef(0);
   const subscribedSessionIdRef = useRef<string | null>(null);
   const lastSeqRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
@@ -673,7 +675,15 @@ export function AiAssistantRoot() {
               <div className="rounded-xl border bg-background shadow-xs transition-shadow focus-within:border-primary/50 focus-within:ring-2 focus-within:ring-primary/15">
                 <Textarea
                   ref={inputRef} value={input} onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void handleSend(); } }}
+                  onCompositionStart={() => { isComposingRef.current = true; }}
+                  onCompositionEnd={() => { isComposingRef.current = false; compositionEndAtRef.current = performance.now(); }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229 || isComposingRef.current || performance.now() - compositionEndAtRef.current < 50) return;
+                      e.preventDefault();
+                      void handleSend();
+                    }
+                  }}
                   placeholder={t('ai.inputPlaceholder')}
                   className="min-h-[48px] max-h-36 resize-none border-0 bg-transparent px-3.5 pt-3 pb-1 text-[13.5px] shadow-none focus-visible:ring-0"
                   rows={2}
