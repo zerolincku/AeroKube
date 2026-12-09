@@ -54,6 +54,10 @@ type RBACHandler struct{ service RBACService }
 // NewRBACHandler 创建请求处理器。
 func NewRBACHandler(service RBACService) *RBACHandler { return &RBACHandler{service: service} }
 
+type rbacVersionBody struct {
+	Version int64 `json:"version"`
+}
+
 func rbacJSON[Input any](ctx *gin.Context) (Input, bool) {
 	var input Input
 	invalid := func() (Input, bool) {
@@ -65,50 +69,35 @@ func rbacJSON[Input any](ctx *gin.Context) (Input, bool) {
 	if err != nil || !utf8.Valid(rawBody) {
 		return invalid()
 	}
-	decoder := json.NewDecoder(bytes.NewReader(rawBody))
-	token, err := decoder.Token()
-	if err != nil || token != json.Delim('{') {
+	dec := json.NewDecoder(bytes.NewReader(rawBody))
+	if tok, err := dec.Token(); err != nil || tok != json.Delim('{') {
 		return invalid()
 	}
-	allowed := make(map[string]bool)
-	inputType := reflect.TypeFor[Input]()
-	for index := 0; index < inputType.NumField(); index++ {
-		name, _, _ := strings.Cut(inputType.Field(index).Tag.Get("json"), ",")
+	allowed, t := make(map[string]bool), reflect.TypeFor[Input]()
+	for i := range t.NumField() {
+		name, _, _ := strings.Cut(t.Field(i).Tag.Get("json"), ",")
 		allowed[name] = true
 	}
 	fields := make(map[string]json.RawMessage)
-	for decoder.More() {
-		token, err := decoder.Token()
-		if err != nil {
+	for dec.More() {
+		tok, err := dec.Token()
+		name, ok := tok.(string)
+		if err != nil || !ok || !allowed[name] {
 			return invalid()
 		}
-		name, ok := token.(string)
-		if !ok || !allowed[name] {
-			return invalid()
-		}
-		if _, exists := fields[name]; exists {
+		if _, dup := fields[name]; dup {
 			return invalid()
 		}
 		var raw json.RawMessage
-		if err := decoder.Decode(&raw); err != nil {
-			return invalid()
-		}
-		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		if err := dec.Decode(&raw); err != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
 			return invalid()
 		}
 		fields[name] = raw
 	}
-	if _, err := decoder.Token(); err != nil {
+	if _, err := dec.Token(); err != nil || dec.Decode(new(any)) != io.EOF {
 		return invalid()
 	}
-	if err := decoder.Decode(new(any)); err != io.EOF {
-		return invalid()
-	}
-	payload, err := json.Marshal(fields)
-	if err != nil {
-		return invalid()
-	}
-	if err := json.Unmarshal(payload, &input); err != nil {
+	if payload, err := json.Marshal(fields); err != nil || json.Unmarshal(payload, &input) != nil {
 		return invalid()
 	}
 	return input, true
@@ -126,247 +115,134 @@ func rbacResult(ctx *gin.Context, data any, err error) {
 	response.Success(ctx, data)
 }
 
-func rbacListQuery(ctx *gin.Context) (model.RBACQuery, bool) {
-	var query model.RBACQuery
-	if err := ctx.ShouldBindQuery(&query); err != nil {
-		response.Error(ctx, response.BadRequest("查询参数非法", nil))
-		return query, false
+func rbacGet[Out any](fn func(*gin.Context) (Out, error)) gin.HandlerFunc {
+	return func(c *gin.Context) { res, err := fn(c); rbacResult(c, res, err) }
+}
+
+func rbacQueryRoute[Out any](fn func(*gin.Context, model.RBACQuery) (Out, error)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		var q model.RBACQuery
+		if bindQuery(c, &q, "查询参数非法") {
+			res, err := fn(c, q)
+			rbacResult(c, res, err)
+		}
 	}
-	return query, true
+}
+
+func rbacJSONRoute[In, Out any](fn func(*gin.Context, In) (Out, error)) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if in, ok := rbacJSON[In](c); ok {
+			res, err := fn(c, in)
+			rbacResult(c, res, err)
+		}
+	}
+}
+
+func rbacVersionAction(okKey string, fn func(*gin.Context, int64) error) gin.HandlerFunc {
+	return rbacJSONRoute(func(c *gin.Context, in rbacVersionBody) (gin.H, error) { return gin.H{okKey: true}, fn(c, in.Version) })
 }
 
 // Register 注册公开登录入口及需要认证的管理接口。
-func (handler *RBACHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc) {
-	api.POST("/auth/login", func(ctx *gin.Context) {
-		ctx.Header("Cache-Control", "no-store")
-		input, ok := rbacJSON[model.RBACLogin](ctx)
-		if !ok {
-			return
+func (h *RBACHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc) {
+	s := h.service
+	api.POST("/auth/login", func(c *gin.Context) {
+		c.Header("Cache-Control", "no-store")
+		if in, ok := rbacJSON[model.RBACLogin](c); ok {
+			res, err := s.Login(c.Request.Context(), in)
+			rbacResult(c, res, err)
 		}
-		result, err := handler.service.Login(ctx.Request.Context(), input)
-		rbacResult(ctx, result, err)
 	})
 	secured := api.Group("", auth)
-	handler.registerSelfService(secured)
-	secured.POST("/auth/logout", func(ctx *gin.Context) {
-		parts := strings.Fields(ctx.GetHeader("Authorization"))
+	secured.PATCH("/auth/profile", rbacJSONRoute(func(c *gin.Context, in model.RBACProfileInput) (model.RBACUser, error) {
+		return s.Profile(c.Request.Context(), in)
+	}))
+	secured.GET("/auth/sessions", rbacGet(func(c *gin.Context) ([]model.RBACSessionInfo, error) { return s.Sessions(c.Request.Context(), "") }))
+	secured.DELETE("/auth/sessions", func(c *gin.Context) {
+		rbacResult(c, gin.H{"revoked": true}, s.RevokeOwnSession(c.Request.Context(), ""))
+	})
+	secured.DELETE("/auth/sessions/:session_id", func(c *gin.Context) {
+		rbacResult(c, gin.H{"revoked": true}, s.RevokeOwnSession(c.Request.Context(), c.Param("session_id")))
+	})
+	secured.POST("/auth/logout", func(c *gin.Context) {
+		parts := strings.Fields(c.GetHeader("Authorization"))
 		if len(parts) < 2 {
-			response.Error(ctx, response.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要 Bearer 身份凭证", nil))
+			response.Error(c, response.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要 Bearer 身份凭证", nil))
 			return
 		}
-		rbacResult(ctx, gin.H{"logged_out": true}, handler.service.Logout(ctx.Request.Context(), parts[1]))
+		rbacResult(c, gin.H{"logged_out": true}, s.Logout(c.Request.Context(), parts[1]))
 	})
-	secured.GET("/auth/me", func(ctx *gin.Context) {
-		result, err := handler.service.Me(ctx.Request.Context())
-		rbacResult(ctx, result, err)
-	})
-	secured.PUT("/auth/password", func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACPasswordInput](ctx)
-		if !ok {
-			return
-		}
-		rbacResult(ctx, gin.H{"changed": true, "reauthenticate": true}, handler.service.Password(ctx.Request.Context(), "", input, true))
-	})
+	secured.GET("/auth/me", rbacGet(func(c *gin.Context) (model.RBACIdentity, error) { return s.Me(c.Request.Context()) }))
+	secured.PUT("/auth/password", rbacJSONRoute(func(c *gin.Context, in model.RBACPasswordInput) (gin.H, error) {
+		return gin.H{"changed": true, "reauthenticate": true}, s.Password(c.Request.Context(), "", in, true)
+	}))
+
 	rbac := secured.Group("/rbac")
-	handler.registerUsers(rbac)
+	u := rbac.Group("/users")
+	u.GET("", rbacQueryRoute(func(c *gin.Context, q model.RBACQuery) (model.RBACPage[model.RBACUser], error) {
+		return s.Users(c.Request.Context(), q)
+	}))
+	u.GET("/:id", rbacGet(func(c *gin.Context) (model.RBACUser, error) { return s.User(c.Request.Context(), c.Param("id")) }))
+	u.POST("", rbacJSONRoute(func(c *gin.Context, in model.RBACUserInput) (model.RBACUser, error) {
+		return s.CreateUser(c.Request.Context(), in)
+	}))
+	u.PUT("/:id", rbacJSONRoute(func(c *gin.Context, in model.RBACUserInput) (model.RBACUser, error) {
+		return s.UpdateUser(c.Request.Context(), c.Param("id"), in)
+	}))
+	u.PATCH("/:id", rbacJSONRoute(func(c *gin.Context, in model.RBACUserPatch) (model.RBACUser, error) {
+		return s.PatchUser(c.Request.Context(), c.Param("id"), in)
+	}))
+	u.DELETE("/:id", rbacVersionAction("deleted", func(c *gin.Context, v int64) error { return s.DeleteUser(c.Request.Context(), c.Param("id"), v) }))
+	u.GET("/:id/login-state", rbacGet(func(c *gin.Context) (model.RBACLoginState, error) {
+		return s.LoginState(c.Request.Context(), c.Param("id"))
+	}))
+	u.POST("/:id/unlock", rbacVersionAction("unlocked", func(c *gin.Context, v int64) error { return s.UnlockUser(c.Request.Context(), c.Param("id"), v) }))
+	u.GET("/:id/sessions", rbacGet(func(c *gin.Context) ([]model.RBACSessionInfo, error) {
+		return s.Sessions(c.Request.Context(), c.Param("id"))
+	}))
+	u.DELETE("/:id/sessions", rbacVersionAction("revoked", func(c *gin.Context, v int64) error {
+		return s.RevokeUserSessions(c.Request.Context(), c.Param("id"), v)
+	}))
+	u.GET("/:id/permissions", rbacGet(func(c *gin.Context) ([]string, error) { return s.UserPermissions(c.Request.Context(), c.Param("id")) }))
+	u.PUT("/:id/password", rbacJSONRoute(func(c *gin.Context, in model.RBACPasswordInput) (gin.H, error) {
+		return gin.H{"changed": true}, s.Password(c.Request.Context(), c.Param("id"), in, false)
+	}))
+
 	for _, kind := range []string{"roles", "permissions"} {
-		handler.registerEntries(rbac, kind)
+		k, g := kind, rbac.Group("/"+kind)
+		g.GET("", rbacQueryRoute(func(c *gin.Context, q model.RBACQuery) (model.RBACPage[model.RBACEntry], error) {
+			return s.Entries(c.Request.Context(), k, q)
+		}))
+		g.GET("/:id", rbacGet(func(c *gin.Context) (model.RBACEntry, error) { return s.Entry(c.Request.Context(), k, c.Param("id")) }))
+		save := rbacJSONRoute(func(c *gin.Context, in model.RBACEntryInput) (model.RBACEntry, error) {
+			return s.SaveEntry(c.Request.Context(), k, c.Param("id"), in)
+		})
+		g.POST("", save)
+		g.PUT("/:id", save)
+		g.PATCH("/:id", rbacJSONRoute(func(c *gin.Context, in model.RBACEntryPatch) (model.RBACEntry, error) {
+			return s.PatchEntry(c.Request.Context(), k, c.Param("id"), in)
+		}))
+		g.DELETE("/:id", rbacVersionAction("deleted", func(c *gin.Context, v int64) error { return s.DeleteEntry(c.Request.Context(), k, c.Param("id"), v) }))
+		if k == "roles" {
+			g.GET("/:id/users", rbacQueryRoute(func(c *gin.Context, q model.RBACQuery) (model.RBACPage[model.RBACUser], error) {
+				return s.RoleUsers(c.Request.Context(), c.Param("id"), q)
+			}))
+		}
 	}
-	handler.registerBindings(rbac, "users", "roles")
-	handler.registerBindings(rbac, "roles", "permissions")
+	for _, pair := range [][2]string{{"users", "roles"}, {"roles", "permissions"}} {
+		k, path := pair[0], "/"+pair[0]+"/:id/"+pair[1]
+		rbac.GET(path, rbacGet(func(c *gin.Context) ([]model.RBACEntry, error) {
+			return s.Bindings(c.Request.Context(), k, c.Param("id"))
+		}))
+		rbac.PUT(path, rbacJSONRoute(func(c *gin.Context, in model.RBACBindingInput) (gin.H, error) {
+			return gin.H{"updated": true, "version": in.Version + 1}, s.ReplaceBindings(c.Request.Context(), k, c.Param("id"), in)
+		}))
+	}
 	for _, method := range []string{http.MethodPost, http.MethodDelete} {
-		rbac.Handle(method, "/roles/:id/users", func(ctx *gin.Context) {
-			input, ok := rbacJSON[model.RBACMemberInput](ctx)
-			if !ok {
-				return
-			}
-			err := handler.service.ChangeRoleMembers(
-				ctx.Request.Context(), ctx.Param("id"), input, ctx.Request.Method == http.MethodPost,
-			)
-			rbacResult(ctx, gin.H{"updated": true}, err)
-		})
+		rbac.Handle(method, "/roles/:id/users", rbacJSONRoute(func(c *gin.Context, in model.RBACMemberInput) (gin.H, error) {
+			return gin.H{"updated": true}, s.ChangeRoleMembers(c.Request.Context(), c.Param("id"), in, c.Request.Method == http.MethodPost)
+		}))
 	}
-	rbac.GET("/audit-logs", func(ctx *gin.Context) {
-		query, ok := rbacListQuery(ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.Audits(ctx.Request.Context(), query)
-		rbacResult(ctx, result, err)
-	})
-}
-
-func (handler *RBACHandler) registerUsers(rbac *gin.RouterGroup) {
-	group := rbac.Group("/users")
-	group.PATCH("/:id", func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACUserPatch](ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.PatchUser(ctx.Request.Context(), ctx.Param("id"), input)
-		rbacResult(ctx, result, err)
-	})
-	group.GET("/:id/login-state", func(ctx *gin.Context) {
-		result, err := handler.service.LoginState(ctx.Request.Context(), ctx.Param("id"))
-		rbacResult(ctx, result, err)
-	})
-	group.POST("/:id/unlock", func(ctx *gin.Context) {
-		input, ok := rbacJSON[struct {
-			Version int64 `json:"version"`
-		}](ctx)
-		if !ok {
-			return
-		}
-		rbacResult(ctx, gin.H{"unlocked": true}, handler.service.UnlockUser(ctx.Request.Context(), ctx.Param("id"), input.Version))
-	})
-	group.GET("/:id/sessions", func(ctx *gin.Context) {
-		result, err := handler.service.Sessions(ctx.Request.Context(), ctx.Param("id"))
-		rbacResult(ctx, result, err)
-	})
-	group.GET("/:id/permissions", func(ctx *gin.Context) {
-		result, err := handler.service.UserPermissions(ctx.Request.Context(), ctx.Param("id"))
-		rbacResult(ctx, result, err)
-	})
-	group.DELETE("/:id/sessions", func(ctx *gin.Context) {
-		input, ok := rbacJSON[struct {
-			Version int64 `json:"version"`
-		}](ctx)
-		if !ok {
-			return
-		}
-		rbacResult(ctx, gin.H{"revoked": true}, handler.service.RevokeUserSessions(ctx.Request.Context(), ctx.Param("id"), input.Version))
-	})
-	group.GET("", func(ctx *gin.Context) {
-		query, ok := rbacListQuery(ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.Users(ctx.Request.Context(), query)
-		rbacResult(ctx, result, err)
-	})
-	group.GET("/:id", func(ctx *gin.Context) {
-		result, err := handler.service.User(ctx.Request.Context(), ctx.Param("id"))
-		rbacResult(ctx, result, err)
-	})
-	group.POST("", func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACUserInput](ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.CreateUser(ctx.Request.Context(), input)
-		rbacResult(ctx, result, err)
-	})
-	group.PUT("/:id", func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACUserInput](ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.UpdateUser(ctx.Request.Context(), ctx.Param("id"), input)
-		rbacResult(ctx, result, err)
-	})
-	group.DELETE("/:id", func(ctx *gin.Context) {
-		input, ok := rbacJSON[struct {
-			Version int64 `json:"version"`
-		}](ctx)
-		if !ok {
-			return
-		}
-		rbacResult(ctx, gin.H{"deleted": true}, handler.service.DeleteUser(ctx.Request.Context(), ctx.Param("id"), input.Version))
-	})
-	group.PUT("/:id/password", func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACPasswordInput](ctx)
-		if !ok {
-			return
-		}
-		rbacResult(ctx, gin.H{"changed": true}, handler.service.Password(ctx.Request.Context(), ctx.Param("id"), input, false))
-	})
-}
-
-func (handler *RBACHandler) registerEntries(rbac *gin.RouterGroup, kind string) {
-	group := rbac.Group("/" + kind)
-	group.PATCH("/:id", func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACEntryPatch](ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.PatchEntry(ctx.Request.Context(), kind, ctx.Param("id"), input)
-		rbacResult(ctx, result, err)
-	})
-	if kind == "roles" {
-		group.GET("/:id/users", func(ctx *gin.Context) {
-			query, ok := rbacListQuery(ctx)
-			if !ok {
-				return
-			}
-			result, err := handler.service.RoleUsers(ctx.Request.Context(), ctx.Param("id"), query)
-			rbacResult(ctx, result, err)
-		})
-	}
-	group.GET("", func(ctx *gin.Context) {
-		query, ok := rbacListQuery(ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.Entries(ctx.Request.Context(), kind, query)
-		rbacResult(ctx, result, err)
-	})
-	group.GET("/:id", func(ctx *gin.Context) {
-		result, err := handler.service.Entry(ctx.Request.Context(), kind, ctx.Param("id"))
-		rbacResult(ctx, result, err)
-	})
-	save := func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACEntryInput](ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.SaveEntry(ctx.Request.Context(), kind, ctx.Param("id"), input)
-		rbacResult(ctx, result, err)
-	}
-	group.POST("", save)
-	group.PUT("/:id", save)
-	group.DELETE("/:id", func(ctx *gin.Context) {
-		input, ok := rbacJSON[struct {
-			Version int64 `json:"version"`
-		}](ctx)
-		if !ok {
-			return
-		}
-		rbacResult(ctx, gin.H{"deleted": true}, handler.service.DeleteEntry(ctx.Request.Context(), kind, ctx.Param("id"), input.Version))
-	})
-}
-
-func (handler *RBACHandler) registerSelfService(secured *gin.RouterGroup) {
-	secured.PATCH("/auth/profile", func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACProfileInput](ctx)
-		if !ok {
-			return
-		}
-		result, err := handler.service.Profile(ctx.Request.Context(), input)
-		rbacResult(ctx, result, err)
-	})
-	secured.GET("/auth/sessions", func(ctx *gin.Context) {
-		result, err := handler.service.Sessions(ctx.Request.Context(), "")
-		rbacResult(ctx, result, err)
-	})
-	secured.DELETE("/auth/sessions", func(ctx *gin.Context) {
-		rbacResult(ctx, gin.H{"revoked": true}, handler.service.RevokeOwnSession(ctx.Request.Context(), ""))
-	})
-	secured.DELETE("/auth/sessions/:session_id", func(ctx *gin.Context) {
-		rbacResult(ctx, gin.H{"revoked": true}, handler.service.RevokeOwnSession(ctx.Request.Context(), ctx.Param("session_id")))
-	})
-}
-
-func (handler *RBACHandler) registerBindings(rbac *gin.RouterGroup, kind, target string) {
-	path := "/" + kind + "/:id/" + target
-	rbac.GET(path, func(ctx *gin.Context) {
-		result, err := handler.service.Bindings(ctx.Request.Context(), kind, ctx.Param("id"))
-		rbacResult(ctx, result, err)
-	})
-	rbac.PUT(path, func(ctx *gin.Context) {
-		input, ok := rbacJSON[model.RBACBindingInput](ctx)
-		if !ok {
-			return
-		}
-		rbacResult(ctx, gin.H{"updated": true, "version": input.Version + 1}, handler.service.ReplaceBindings(ctx.Request.Context(), kind, ctx.Param("id"), input))
-	})
+	rbac.GET("/audit-logs", rbacQueryRoute(func(c *gin.Context, q model.RBACQuery) (model.RBACPage[model.RBACAudit], error) {
+		return s.Audits(c.Request.Context(), q)
+	}))
 }

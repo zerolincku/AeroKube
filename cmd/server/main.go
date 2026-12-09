@@ -14,11 +14,15 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 
 	"aero-kube/internal/app"
 	"aero-kube/internal/config"
 	"aero-kube/internal/database"
 	"aero-kube/internal/logger"
+	"aero-kube/internal/model"
+	"aero-kube/internal/repository"
+	"aero-kube/internal/service"
 )
 
 var (
@@ -30,15 +34,12 @@ var (
 	BuildTime = "unknown"
 )
 
-func main() {
-	os.Exit(run(os.Args, os.Stdout, os.Stderr))
-}
+func main() { os.Exit(run(os.Args, os.Stdout, os.Stderr)) }
 
-func run(args []string, stdout io.Writer, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	usage := func() {
 		_, _ = fmt.Fprintf(stdout, "Usage:\n  %s start [-c <config_path>]\n  %s bootstrap-admin [-c <config_path>] [-username admin]\n  %s version [-v|--version]\n  %s -h|--help|help\n", args[0], args[0], args[0], args[0])
 	}
-
 	if len(args) > 1 && (args[1] == "-h" || args[1] == "--help" || args[1] == "help") {
 		usage()
 		return 0
@@ -47,17 +48,15 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 		usage()
 		return 2
 	}
-
-	if args[1] == "version" || args[1] == "-v" || args[1] == "--version" {
+	switch args[1] {
+	case "version", "-v", "--version":
 		_, _ = fmt.Fprintf(stdout, "Version:    %s\nGit Commit: %s\nBuild Time: %s\nGo Version: %s\nOS/Arch:    %s/%s\n",
 			Version, Commit, BuildTime, runtime.Version(), runtime.GOOS, runtime.GOARCH)
 		return 0
-	}
-
-	if args[1] != "start" {
-		if args[1] == "bootstrap-admin" {
-			return runBootstrap(args[2:], stdout, stderr)
-		}
+	case "bootstrap-admin":
+		return runBootstrap(args[2:], stdout, stderr)
+	case "start":
+	default:
 		usage()
 		return 2
 	}
@@ -92,38 +91,30 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "init logger failed: %v\n", err)
 		return 1
 	}
-
 	pool, err := database.OpenPool(context.Background(), cfg.Database)
 	if err != nil {
 		slog.Error("open database failed", "err", err)
 		return 1
 	}
 	defer pool.Close()
-
 	bgPool, err := database.OpenBackgroundPool(context.Background(), cfg.Database)
 	if err != nil {
 		slog.Error("open background database failed", "err", err)
 		return 1
 	}
 	defer bgPool.Close()
-
 	if err := database.RunMigrations(cfg.Database.MigrationsDir, cfg.Database.DSN); err != nil {
 		slog.Error("run migrations failed", "err", err)
 		return 1
 	}
-
 	application, err := app.New(context.Background(), cfg, pool, bgPool)
 	if err != nil {
 		slog.Error("wire application failed", "err", err)
 		return 1
 	}
 	defer application.Close()
-	server := &http.Server{
-		Addr:              cfg.Server.Addr,
-		Handler:           application.Router(),
-		ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout,
-	}
 
+	server := &http.Server{Addr: cfg.Server.Addr, Handler: application.Router(), ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout}
 	errCh := make(chan error, 1)
 	go func() {
 		slog.Info("server started", "addr", cfg.Server.Addr)
@@ -131,11 +122,9 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 			errCh <- err
 		}
 	}()
-
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	defer signal.Stop(quit)
-
 	select {
 	case sig := <-quit:
 		slog.Info("received shutdown signal", "signal", sig.String())
@@ -143,7 +132,6 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 		slog.Error("server failed", "err", err)
 		return 1
 	}
-
 	ctx, cancel := context.WithTimeout(context.Background(), cfg.Server.ShutdownTimeout)
 	defer cancel()
 	if err := server.Shutdown(ctx); err != nil {
@@ -151,5 +139,51 @@ func run(args []string, stdout io.Writer, stderr io.Writer) int {
 		return 1
 	}
 	slog.Info("server stopped gracefully")
+	return 0
+}
+
+func runBootstrap(args []string, stdout, stderr io.Writer) int {
+	flags := flag.NewFlagSet("bootstrap-admin", flag.ContinueOnError)
+	flags.SetOutput(stderr)
+	var configPath, username string
+	flags.StringVar(&configPath, "c", "", "config path")
+	flags.StringVar(&username, "username", "admin", "initial administrator username")
+	if err := flags.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if flags.NArg() != 0 {
+		return 2
+	}
+	password := os.Getenv("APP_BOOTSTRAP_PASSWORD")
+	if password == "" {
+		_, _ = fmt.Fprintln(stderr, "APP_BOOTSTRAP_PASSWORD is required; no default password is provided")
+		return 2
+	}
+	cfg, err := config.Load(configPath)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "load config: %v\n", err)
+		return 1
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	pool, err := database.OpenPool(ctx, cfg.Database)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "open database: %v\n", err)
+		return 1
+	}
+	defer pool.Close()
+	if err := database.RunMigrations(cfg.Database.MigrationsDir, cfg.Database.DSN); err != nil {
+		_, _ = fmt.Fprintf(stderr, "migrate: %v\n", err)
+		return 1
+	}
+	user, err := service.NewRBACService(repository.NewRBACRepository(pool)).Bootstrap(ctx, model.RBACUserInput{Username: username, DisplayName: "Administrator", Password: password})
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "bootstrap: %v\n", err)
+		return 1
+	}
+	_, _ = fmt.Fprintf(stdout, "Administrator created: %s (%s)\n", user.Username, user.ID)
 	return 0
 }

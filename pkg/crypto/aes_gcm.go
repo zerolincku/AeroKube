@@ -22,20 +22,22 @@ var (
 )
 
 // Cipher 封装 AES-256-GCM AEAD 加解密器。
-type Cipher struct {
-	aead cipher.AEAD
-}
+type Cipher struct{ aead cipher.AEAD }
 
-// NewCipher 根据给定密钥文本构造 AES-256-GCM 加解密器。
-// 支持 64 字符 Hex、解码后为 32 字节的 Base64，或任意非空口令（通过 SHA-256 派生为 32 字节密钥）。
+// NewCipher 根据给定密钥文本构造 AES-256-GCM 加解密器（支持 64 字符 Hex、32 字节 Base64 或口令 SHA-256 派生）。
 func NewCipher(rawKey string) (*Cipher, error) {
-	trimmed := strings.TrimSpace(rawKey)
-	if trimmed == "" {
+	s := strings.TrimSpace(rawKey)
+	if s == "" {
 		return nil, ErrEmptyKey
 	}
-
-	keyBytes := parseOrDeriveKey(trimmed)
-	block, err := aes.NewCipher(keyBytes)
+	sum := sha256.Sum256([]byte(s))
+	key := sum[:]
+	if b, err := hex.DecodeString(s); len(s) == 64 && err == nil && len(b) == 32 {
+		key = b
+	} else if b, err := base64.StdEncoding.DecodeString(s); err == nil && len(b) == 32 {
+		key = b
+	}
+	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("create aes cipher: %w", err)
 	}
@@ -44,19 +46,6 @@ func NewCipher(rawKey string) (*Cipher, error) {
 		return nil, fmt.Errorf("create gcm: %w", err)
 	}
 	return &Cipher{aead: aead}, nil
-}
-
-func parseOrDeriveKey(trimmed string) []byte {
-	if len(trimmed) == 64 {
-		if decoded, err := hex.DecodeString(trimmed); err == nil && len(decoded) == 32 {
-			return decoded
-		}
-	}
-	if decoded, err := base64.StdEncoding.DecodeString(trimmed); err == nil && len(decoded) == 32 {
-		return decoded
-	}
-	sum := sha256.Sum256([]byte(trimmed))
-	return sum[:]
 }
 
 // Encrypt 使用随机 12 字节 Nonce 加密明文，返回 [nonce || ciphertext || tag]。
@@ -76,13 +65,11 @@ func (c *Cipher) Decrypt(ciphertext []byte) ([]byte, error) {
 	if c == nil || c.aead == nil {
 		return nil, ErrEmptyKey
 	}
-	nonceSize := c.aead.NonceSize()
-	if len(ciphertext) < nonceSize+c.aead.Overhead() {
+	n := c.aead.NonceSize()
+	if len(ciphertext) < n+c.aead.Overhead() {
 		return nil, ErrCiphertextTooShort
 	}
-	nonce := ciphertext[:nonceSize]
-	sealed := ciphertext[nonceSize:]
-	plain, err := c.aead.Open(nil, nonce, sealed, nil)
+	plain, err := c.aead.Open(nil, ciphertext[:n], ciphertext[n:], nil)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt ciphertext: %w", err)
 	}

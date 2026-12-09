@@ -107,91 +107,65 @@ type LogConfig struct {
 	Level string `mapstructure:"level"`
 }
 
+var defaultConfigValues = map[string]any{
+	"server.addr": ":8080", "server.mode": "debug", "server.read_header_timeout": "5s",
+	"server.shutdown_timeout": "10s", "server.trusted_proxies": []string{},
+	"database.dsn": "", "database.migrations_dir": "db/migrations",
+	"database.max_open_conns": 20, "database.min_open_conns": 2,
+	"database.background_max_open_conns": 10, "database.background_min_open_conns": 2,
+	"database.max_conn_lifetime": "1h", "database.max_conn_idle_time": "30m",
+	"cache.provider": "pg", "cache.cleanup_interval": "1m",
+	"cache.redis.addr": "localhost:56379", "cache.redis.db": 0, "cache.redis.key_prefix": "aero-kube:",
+	"queue.provider": "pg", "queue.default_queue": "default", "queue.visibility_timeout": "30s",
+	"queue.rabbitmq.url": "amqp://guest:guest@localhost:55672/", "queue.rabbitmq.exchange": "app.events",
+	"lock.default_ttl": "30s", "log.level": "info", "auth.session_ttl": "12h", "auth.max_sessions": 10,
+	"cluster.encryption_key": "", "cluster.sync_interval": "30s", "cluster.request_timeout": "10s",
+	"cluster.idle_cluster_ttl": "30m", "cluster.max_cached_clusters": 64,
+	"ai.encryption_key": "", "ai.shared_secret": "",
+}
+
+var envBindings = [][2]string{
+	{"database.dsn", "APP_DATABASE_DSN"},
+	{"cluster.encryption_key", "APP_CLUSTER_ENCRYPTION_KEY"},
+	{"ai.encryption_key", "APP_AI_ENCRYPTION_KEY"},
+	{"ai.shared_secret", "APP_AI_SHARED_SECRET"},
+}
+
 // Load 从配置文件和环境变量加载配置。
-// 支持显式传入配置文件路径；未传入时优先读取环境变量 APP_CONFIG_PATH，其次默认使用当前目录的 config.yaml。
-// 若显式指定的文件不存在则直接报错，仅在未显式指定且默认 config.yaml 缺省时静默降级为默认值。
 func Load(configPaths ...string) (*Config, error) {
 	v := viper.New()
-	targetFile := "config.yaml"
-	explicit := false
+	targetFile, explicit := "config.yaml", false
 	if len(configPaths) > 0 && strings.TrimSpace(configPaths[0]) != "" {
-		targetFile = strings.TrimSpace(configPaths[0])
-		explicit = true
+		targetFile, explicit = strings.TrimSpace(configPaths[0]), true
 	} else if envPath := strings.TrimSpace(os.Getenv("APP_CONFIG_PATH")); envPath != "" {
-		targetFile = envPath
-		explicit = true
+		targetFile, explicit = envPath, true
 	}
-
 	if explicit {
 		if _, err := os.Stat(targetFile); err != nil {
 			return nil, fmt.Errorf("config file not found: %w", err)
 		}
 	}
-
-	if strings.HasSuffix(targetFile, ".yaml") || strings.HasSuffix(targetFile, ".yml") ||
-		strings.HasSuffix(targetFile, ".yaml.example") || strings.HasSuffix(targetFile, ".yml.example") {
-		v.SetConfigType("yaml")
+	for _, suf := range []string{".yaml", ".yml", ".yaml.example", ".yml.example"} {
+		if strings.HasSuffix(targetFile, suf) {
+			v.SetConfigType("yaml")
+			break
+		}
 	}
-
 	v.SetConfigFile(targetFile)
 	v.SetEnvPrefix("APP")
 	v.SetEnvKeyReplacer(strings.NewReplacer(".", "_"))
 	v.AutomaticEnv()
-
-	v.SetDefault("server.addr", ":8080")
-	v.SetDefault("server.mode", "debug")
-	v.SetDefault("server.read_header_timeout", "5s")
-	v.SetDefault("server.shutdown_timeout", "10s")
-	v.SetDefault("server.trusted_proxies", []string{})
-	v.SetDefault("database.dsn", "")
-	v.SetDefault("database.migrations_dir", "db/migrations")
-	v.SetDefault("database.max_open_conns", 20)
-	v.SetDefault("database.min_open_conns", 2)
-	v.SetDefault("database.background_max_open_conns", 10)
-	v.SetDefault("database.background_min_open_conns", 2)
-	v.SetDefault("database.max_conn_lifetime", "1h")
-	v.SetDefault("database.max_conn_idle_time", "30m")
-	v.SetDefault("cache.provider", "pg")
-	v.SetDefault("cache.cleanup_interval", "1m")
-	v.SetDefault("cache.redis.addr", "localhost:56379")
-	v.SetDefault("cache.redis.db", 0)
-	v.SetDefault("cache.redis.key_prefix", "aero-kube:")
-	v.SetDefault("queue.provider", "pg")
-	v.SetDefault("queue.default_queue", "default")
-	v.SetDefault("queue.visibility_timeout", "30s")
-	v.SetDefault("queue.rabbitmq.url", "amqp://guest:guest@localhost:55672/")
-	v.SetDefault("queue.rabbitmq.exchange", "app.events")
-	v.SetDefault("lock.default_ttl", "30s")
-	v.SetDefault("log.level", "info")
-	v.SetDefault("auth.session_ttl", "12h")
-	v.SetDefault("auth.max_sessions", 10)
-	v.SetDefault("cluster.encryption_key", "")
-	v.SetDefault("cluster.sync_interval", "30s")
-	v.SetDefault("cluster.request_timeout", "10s")
-	v.SetDefault("cluster.idle_cluster_ttl", "30m")
-	v.SetDefault("cluster.max_cached_clusters", 64)
-	v.SetDefault("ai.encryption_key", "")
-	v.SetDefault("ai.shared_secret", "")
-
-	if err := v.BindEnv("database.dsn", "APP_DATABASE_DSN"); err != nil {
-		return nil, fmt.Errorf("bind env failed: %w", err)
+	for k, val := range defaultConfigValues {
+		v.SetDefault(k, val)
 	}
-	if err := v.BindEnv("cluster.encryption_key", "APP_CLUSTER_ENCRYPTION_KEY"); err != nil {
-		return nil, fmt.Errorf("bind env failed: %w", err)
-	}
-	if err := v.BindEnv("ai.encryption_key", "APP_AI_ENCRYPTION_KEY"); err != nil {
-		return nil, fmt.Errorf("bind env failed: %w", err)
-	}
-	if err := v.BindEnv("ai.shared_secret", "APP_AI_SHARED_SECRET"); err != nil {
-		return nil, fmt.Errorf("bind env failed: %w", err)
-	}
-
-	if err := v.ReadInConfig(); err != nil {
-		if explicit {
-			return nil, fmt.Errorf("read config failed: %w", err)
+	for _, pair := range envBindings {
+		if err := v.BindEnv(pair[0], pair[1]); err != nil {
+			return nil, fmt.Errorf("bind env failed: %w", err)
 		}
+	}
+	if err := v.ReadInConfig(); err != nil {
 		var notFound viper.ConfigFileNotFoundError
-		if !errors.As(err, &notFound) && !os.IsNotExist(err) {
+		if explicit || (!errors.As(err, &notFound) && !os.IsNotExist(err)) {
 			return nil, fmt.Errorf("read config failed: %w", err)
 		}
 	}
@@ -205,17 +179,14 @@ func Load(configPaths ...string) (*Config, error) {
 	cfg.Database.BackgroundMinOpenConns = int32(v.GetInt("database.background_min_open_conns"))
 	cfg.Cache.Provider = v.GetString("cache.provider")
 	cfg.Cache.CleanupInterval = v.GetDuration("cache.cleanup_interval")
-	cfg.Cache.Redis.Addr = v.GetString("cache.redis.addr")
-	cfg.Cache.Redis.Username = v.GetString("cache.redis.username")
-	cfg.Cache.Redis.Password = v.GetString("cache.redis.password")
-	cfg.Cache.Redis.DB = v.GetInt("cache.redis.db")
-	cfg.Cache.Redis.KeyPrefix = v.GetString("cache.redis.key_prefix")
+	cfg.Cache.Redis = RedisConfig{
+		Addr: v.GetString("cache.redis.addr"), Username: v.GetString("cache.redis.username"),
+		Password: v.GetString("cache.redis.password"), DB: v.GetInt("cache.redis.db"), KeyPrefix: v.GetString("cache.redis.key_prefix"),
+	}
 	cfg.Queue.Provider = v.GetString("queue.provider")
 	cfg.Queue.DefaultQueue = v.GetString("queue.default_queue")
 	cfg.Queue.VisibilityTimeout = v.GetDuration("queue.visibility_timeout")
-	cfg.Queue.RabbitMQ.URL = v.GetString("queue.rabbitmq.url")
-	cfg.Queue.RabbitMQ.Exchange = v.GetString("queue.rabbitmq.exchange")
-
+	cfg.Queue.RabbitMQ = RabbitMQConfig{URL: v.GetString("queue.rabbitmq.url"), Exchange: v.GetString("queue.rabbitmq.exchange")}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -224,89 +195,40 @@ func Load(configPaths ...string) (*Config, error) {
 
 // Validate 校验配置是否满足应用启动要求。
 func (c Config) Validate() error {
-	if c.Auth.SessionTTL != 0 && (c.Auth.SessionTTL < 5*time.Minute || c.Auth.SessionTTL > 30*24*time.Hour) {
-		return fmt.Errorf("auth.session_ttl must be between 5m and 720h")
+	checks := []struct {
+		bad bool
+		msg string
+	}{
+		{c.Auth.SessionTTL != 0 && (c.Auth.SessionTTL < 5*time.Minute || c.Auth.SessionTTL > 30*24*time.Hour), "auth.session_ttl must be between 5m and 720h"},
+		{c.Auth.MaxSessions < 0 || c.Auth.MaxSessions > 100, "auth.max_sessions must be between 1 and 100, or 0 for default"},
+		{strings.TrimSpace(c.Server.Addr) == "", "server.addr is required"},
+		{!slices.Contains([]string{"debug", "release", "test"}, c.Server.Mode), "server.mode is invalid: " + c.Server.Mode},
+		{c.Server.ReadHeaderTimeout <= 0, "server.read_header_timeout must be greater than 0"},
+		{c.Server.ShutdownTimeout <= 0, "server.shutdown_timeout must be greater than 0"},
+		{strings.TrimSpace(c.Database.DSN) == "", "database.dsn is required"},
+		{strings.TrimSpace(c.Database.MigrationsDir) == "", "database.migrations_dir is required"},
+		{c.Database.MaxOpenConns <= 0, "database.max_open_conns must be greater than 0"},
+		{c.Database.MinOpenConns < 0 || c.Database.MinOpenConns > c.Database.MaxOpenConns, "database.min_open_conns must be between 0 and max_open_conns"},
+		{c.Database.BackgroundMaxOpenConns <= 0, "database.background_max_open_conns must be greater than 0"},
+		{c.Database.BackgroundMinOpenConns < 0 || c.Database.BackgroundMinOpenConns > c.Database.BackgroundMaxOpenConns, "database.background_min_open_conns must be between 0 and background_max_open_conns"},
+		{c.Database.MaxConnLifetime <= 0, "database.max_conn_lifetime must be greater than 0"},
+		{c.Database.MaxConnIdleTime <= 0, "database.max_conn_idle_time must be greater than 0"},
+		{c.Cache.CleanupInterval <= 0, "cache.cleanup_interval must be greater than 0"},
+		{!slices.Contains([]string{"pg", "redis"}, c.Cache.Provider), "cache.provider is invalid: " + c.Cache.Provider},
+		{c.Cache.Provider == "redis" && strings.TrimSpace(c.Cache.Redis.Addr) == "", "cache.redis.addr is required when cache.provider=redis"},
+		{!slices.Contains([]string{"pg", "rabbitmq"}, c.Queue.Provider), "queue.provider is invalid: " + c.Queue.Provider},
+		{strings.TrimSpace(c.Queue.DefaultQueue) == "", "queue.default_queue is required"},
+		{c.Queue.VisibilityTimeout <= 0, "queue.visibility_timeout must be greater than 0"},
+		{c.Queue.Provider == "rabbitmq" && strings.TrimSpace(c.Queue.RabbitMQ.URL) == "", "queue.rabbitmq.url is required when queue.provider=rabbitmq"},
+		{c.Lock.DefaultTTL <= 0, "lock.default_ttl must be greater than 0"},
+		{c.Cluster.SyncInterval < 0, "cluster.sync_interval must not be negative"},
+		{c.Cluster.RequestTimeout < 0, "cluster.request_timeout must not be negative"},
+		{c.Server.Mode == "release" && strings.TrimSpace(c.Cluster.EncryptionKey) == "", "cluster.encryption_key is required when server.mode=release"},
 	}
-	if c.Auth.MaxSessions < 0 || c.Auth.MaxSessions > 100 {
-		return fmt.Errorf("auth.max_sessions must be between 1 and 100, or 0 for default")
-	}
-	if strings.TrimSpace(c.Server.Addr) == "" {
-		return fmt.Errorf("server.addr is required")
-	}
-	switch c.Server.Mode {
-	case "debug", "release", "test":
-	default:
-		return fmt.Errorf("server.mode is invalid: %s", c.Server.Mode)
-	}
-	if c.Server.ReadHeaderTimeout <= 0 {
-		return fmt.Errorf("server.read_header_timeout must be greater than 0")
-	}
-	if c.Server.ShutdownTimeout <= 0 {
-		return fmt.Errorf("server.shutdown_timeout must be greater than 0")
-	}
-	if strings.TrimSpace(c.Database.DSN) == "" {
-		return fmt.Errorf("database.dsn is required")
-	}
-	if strings.TrimSpace(c.Database.MigrationsDir) == "" {
-		return fmt.Errorf("database.migrations_dir is required")
-	}
-	if c.Database.MaxOpenConns <= 0 {
-		return fmt.Errorf("database.max_open_conns must be greater than 0")
-	}
-	if c.Database.MinOpenConns < 0 || c.Database.MinOpenConns > c.Database.MaxOpenConns {
-		return fmt.Errorf("database.min_open_conns must be between 0 and max_open_conns")
-	}
-	if c.Database.BackgroundMaxOpenConns <= 0 {
-		return fmt.Errorf("database.background_max_open_conns must be greater than 0")
-	}
-	if c.Database.BackgroundMinOpenConns < 0 || c.Database.BackgroundMinOpenConns > c.Database.BackgroundMaxOpenConns {
-		return fmt.Errorf("database.background_min_open_conns must be between 0 and background_max_open_conns")
-	}
-	if c.Database.MaxConnLifetime <= 0 {
-		return fmt.Errorf("database.max_conn_lifetime must be greater than 0")
-	}
-	if c.Database.MaxConnIdleTime <= 0 {
-		return fmt.Errorf("database.max_conn_idle_time must be greater than 0")
-	}
-	if c.Cache.CleanupInterval <= 0 {
-		return fmt.Errorf("cache.cleanup_interval must be greater than 0")
-	}
-	if err := validateProvider("cache.provider", c.Cache.Provider, "pg", "redis"); err != nil {
-		return err
-	}
-	if c.Cache.Provider == "redis" && strings.TrimSpace(c.Cache.Redis.Addr) == "" {
-		return fmt.Errorf("cache.redis.addr is required when cache.provider=redis")
-	}
-	if err := validateProvider("queue.provider", c.Queue.Provider, "pg", "rabbitmq"); err != nil {
-		return err
-	}
-	if strings.TrimSpace(c.Queue.DefaultQueue) == "" {
-		return fmt.Errorf("queue.default_queue is required")
-	}
-	if c.Queue.VisibilityTimeout <= 0 {
-		return fmt.Errorf("queue.visibility_timeout must be greater than 0")
-	}
-	if c.Queue.Provider == "rabbitmq" && strings.TrimSpace(c.Queue.RabbitMQ.URL) == "" {
-		return fmt.Errorf("queue.rabbitmq.url is required when queue.provider=rabbitmq")
-	}
-	if c.Lock.DefaultTTL <= 0 {
-		return fmt.Errorf("lock.default_ttl must be greater than 0")
-	}
-	if c.Cluster.SyncInterval < 0 {
-		return fmt.Errorf("cluster.sync_interval must not be negative")
-	}
-	if c.Cluster.RequestTimeout < 0 {
-		return fmt.Errorf("cluster.request_timeout must not be negative")
-	}
-	if c.Server.Mode == "release" && strings.TrimSpace(c.Cluster.EncryptionKey) == "" {
-		return fmt.Errorf("cluster.encryption_key is required when server.mode=release")
+	for _, chk := range checks {
+		if chk.bad {
+			return errors.New(chk.msg)
+		}
 	}
 	return nil
-}
-
-func validateProvider(name string, got string, allowed ...string) error {
-	if slices.Contains(allowed, got) {
-		return nil
-	}
-	return fmt.Errorf("%s is invalid: %s", name, got)
 }

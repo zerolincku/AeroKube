@@ -6,1071 +6,679 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	networkingv1 "k8s.io/api/networking/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 )
 
-// TopologyNode 表示资源关系拓扑图中的单个 Kubernetes 对象节点。
-type TopologyNode struct {
-	ID         string `json:"id"`
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
-	Namespace  string `json:"namespace,omitempty"`
-	Status     string `json:"status"` // healthy | warning | error | neutral
-	Subtitle   string `json:"subtitle,omitempty"`
-	Layer      int    `json:"layer"` // <0=Upstream Owner/CRD, 0=Ingress, 1=Service, 2=Workload, 3=Controller(RS/Job), 4=Pod, 5=Dependencies
-	CRDName    string `json:"crd_name,omitempty"`
-	CRDVersion string `json:"crd_version,omitempty"`
-}
+const (
+	maxCRDTopoClusterScopedListLimit  int64 = 500
+	maxCRDTopoClusterScopedTotalItems int   = 10000
+	maxCRDTopoPods                    int   = 20
+)
 
-// TopologyEdge 表示拓扑图中两个资源之间的有向依赖关系。
-type TopologyEdge struct {
-	Source string `json:"source"`
-	Target string `json:"target"`
-	Label  string `json:"label,omitempty"`
-}
-
-// WorkloadTopology 汇总以指定工作负载为中心的上游流量入口、下属实例与下游配置/存储/节点依赖。
-type WorkloadTopology struct {
-	RootID string         `json:"root_id"`
-	Nodes  []TopologyNode `json:"nodes"`
-	Edges  []TopologyEdge `json:"edges"`
-}
-
-type topologyGraphBuilder struct {
-	nodeMap map[string]TopologyNode
-	edgeSet map[string]TopologyEdge
-}
-
-func newTopologyGraphBuilder() *topologyGraphBuilder {
-	return &topologyGraphBuilder{
-		nodeMap: make(map[string]TopologyNode),
-		edgeSet: make(map[string]TopologyEdge),
+var (
+	workloadPodTopoStatus = map[string]string{"running": "healthy", "succeeded": "healthy", "pending": "warning", "containercreating": "warning", "terminating": "warning", "init": "warning"}
+	crdPodTopoStatus      = map[corev1.PodPhase]string{corev1.PodFailed: "error", corev1.PodPending: "warning", corev1.PodSucceeded: "neutral"}
+	workloadPrewarmMap    = map[WorkloadKind][]CacheResource{
+		WorkloadKindDeployments:  {CacheResourcePods, CacheResourceServices, CacheResourceIngresses, CacheResourceDeployments, CacheResourceReplicaSets},
+		WorkloadKindStatefulSets: {CacheResourcePods, CacheResourceServices, CacheResourceIngresses, CacheResourceStatefulSets},
+		WorkloadKindDaemonSets:   {CacheResourcePods, CacheResourceServices, CacheResourceIngresses, CacheResourceDaemonSets},
+		WorkloadKindJobs:         {CacheResourcePods, CacheResourceServices, CacheResourceIngresses, CacheResourceJobs},
+		WorkloadKindCronJobs:     {CacheResourcePods, CacheResourceServices, CacheResourceIngresses, CacheResourceCronJobs, CacheResourceJobs},
 	}
-}
+)
 
-func topoNodeID(kind, namespace, name string) string {
-	if namespace == "" {
-		return fmt.Sprintf("%s/%s", kind, name)
+type (
+	// TopologyNode 表示资源关系拓扑图中的单个 Kubernetes 对象节点。
+	TopologyNode struct {
+		ID         string `json:"id"`
+		Kind       string `json:"kind"`
+		Name       string `json:"name"`
+		Namespace  string `json:"namespace,omitempty"`
+		Status     string `json:"status"`
+		Subtitle   string `json:"subtitle,omitempty"`
+		Layer      int    `json:"layer"`
+		CRDName    string `json:"crd_name,omitempty"`
+		CRDVersion string `json:"crd_version,omitempty"`
 	}
-	return fmt.Sprintf("%s/%s/%s", kind, namespace, name)
-}
+	// TopologyEdge 表示拓扑图中两个资源之间的有向依赖关系。
+	TopologyEdge struct {
+		Source string `json:"source"`
+		Target string `json:"target"`
+		Label  string `json:"label,omitempty"`
+	}
+	// WorkloadTopology 汇总以指定工作负载为中心的多层资源关系拓扑图。
+	WorkloadTopology struct {
+		RootID string         `json:"root_id"`
+		Nodes  []TopologyNode `json:"nodes"`
+		Edges  []TopologyEdge `json:"edges"`
+	}
+	topologyGraphBuilder struct {
+		nodeMap map[string]TopologyNode
+		edgeSet map[string]TopologyEdge
+	}
+	topoReader struct {
+		client      kubernetes.Interface
+		cache       *ClusterCache
+		mu          sync.Mutex
+		prewarmDone map[CacheResource]bool
+	}
+	k8sListPtr[L any] interface {
+		*L
+		runtime.Object
+		metav1.ListInterface
+	}
+	metaObjPtr[T any] interface {
+		*T
+		metav1.Object
+	}
+)
 
-func (b *topologyGraphBuilder) addNode(n TopologyNode) {
-	if n.ID == "" {
-		n.ID = topoNodeID(n.Kind, n.Namespace, n.Name)
-	}
-	if _, exists := b.nodeMap[n.ID]; !exists {
+func newTopoGraph() *topologyGraphBuilder {
+	return &topologyGraphBuilder{make(map[string]TopologyNode), make(map[string]TopologyEdge)}
+}
+func topoNodeID(kind, ns, name string) string {
+	return cond(ns == "", kind+"/"+name, kind+"/"+ns+"/"+name)
+}
+func (b *topologyGraphBuilder) addNode(n TopologyNode) string {
+	n.ID = cmp.Or(n.ID, topoNodeID(n.Kind, n.Namespace, n.Name))
+	if _, ok := b.nodeMap[n.ID]; !ok {
 		b.nodeMap[n.ID] = n
 	}
+	return n.ID
 }
-
-func (b *topologyGraphBuilder) addEdge(source, target, label string) {
-	if source == "" || target == "" || source == target {
-		return
-	}
-	key := source + "->" + target + ":" + label
-	if _, exists := b.edgeSet[key]; !exists {
-		b.edgeSet[key] = TopologyEdge{Source: source, Target: target, Label: label}
+func (b *topologyGraphBuilder) add(kind, ns, name, status, sub string, layer int) string {
+	return b.addNode(TopologyNode{Kind: kind, Name: name, Namespace: ns, Status: status, Subtitle: sub, Layer: layer})
+}
+func (b *topologyGraphBuilder) addEdge(src, dst, label string) {
+	if src != "" && dst != "" && src != dst {
+		if key := src + "->" + dst + ":" + label; b.edgeSet[key] == (TopologyEdge{}) {
+			b.edgeSet[key] = TopologyEdge{src, dst, label}
+		}
 	}
 }
-
 func (b *topologyGraphBuilder) build(rootID string) WorkloadTopology {
-	nodes := make([]TopologyNode, 0, len(b.nodeMap))
+	nodes, edges := make([]TopologyNode, 0, len(b.nodeMap)), make([]TopologyEdge, 0, len(b.edgeSet))
 	for _, n := range b.nodeMap {
 		nodes = append(nodes, n)
 	}
-	slices.SortFunc(nodes, func(a, c TopologyNode) int {
-		if v := cmp.Compare(a.Layer, c.Layer); v != 0 {
-			return v
-		}
-		if v := cmp.Compare(a.Kind, c.Kind); v != 0 {
-			return v
-		}
-		return cmp.Compare(a.Name, c.Name)
-	})
-
-	edges := make([]TopologyEdge, 0, len(b.edgeSet))
 	for _, e := range b.edgeSet {
 		edges = append(edges, e)
 	}
+	slices.SortFunc(nodes, func(a, c TopologyNode) int {
+		return cmp.Or(cmp.Compare(a.Layer, c.Layer), cmp.Compare(a.Kind, c.Kind), cmp.Compare(a.Name, c.Name))
+	})
 	slices.SortFunc(edges, func(a, c TopologyEdge) int {
-		if v := cmp.Compare(a.Source, c.Source); v != 0 {
-			return v
-		}
-		if v := cmp.Compare(a.Target, c.Target); v != 0 {
-			return v
-		}
-		return cmp.Compare(a.Label, c.Label)
+		return cmp.Or(cmp.Compare(a.Source, c.Source), cmp.Compare(a.Target, c.Target), cmp.Compare(a.Label, c.Label))
 	})
-
-	return WorkloadTopology{
-		RootID: rootID,
-		Nodes:  nodes,
-		Edges:  edges,
-	}
+	return WorkloadTopology{rootID, nodes, edges}
 }
-
-// GetWorkloadTopology 构建以指定工作负载为中心的多层资源关系拓扑图。
-func GetWorkloadTopology(
-	ctx context.Context,
-	client kubernetes.Interface,
-	namespace string,
-	kind WorkloadKind,
-	name string,
-	dynClients ...dynamic.Interface,
-) (WorkloadTopology, error) {
-	return GetWorkloadTopologyWithCache(ctx, client, nil, namespace, kind, name, dynClients...)
+func newTopoReader(c kubernetes.Interface, cc *ClusterCache) *topoReader {
+	return &topoReader{client: c, cache: cc, prewarmDone: make(map[CacheResource]bool)}
 }
-
-// GetWorkloadTopologyWithCache 优先通过 Per-Cluster Informer 缓存构建工作负载关系拓扑，未就绪资源自动回落 APIServer。
-func GetWorkloadTopologyWithCache(
-	ctx context.Context,
-	client kubernetes.Interface,
-	clusterCache *ClusterCache,
-	namespace string,
-	kind WorkloadKind,
-	name string,
-	dynClients ...dynamic.Interface,
-) (WorkloadTopology, error) {
-	if err := ValidateNamespaceName(namespace); err != nil {
-		return WorkloadTopology{}, err
+func (r *topoReader) prewarm(ctx context.Context, resources ...CacheResource) {
+	if r == nil || r.cache == nil || len(resources) == 0 {
+		return
 	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return WorkloadTopology{}, fmt.Errorf("workload name is required")
+	r.mu.Lock()
+	for _, res := range resources {
+		r.prewarmDone[res] = true
 	}
-
-	var dynClient dynamic.Interface
-	if len(dynClients) > 0 {
-		dynClient = dynClients[0]
-	}
-
-	reader := newTopoReader(client, clusterCache)
-	if clusterCache != nil {
-		prewarmResources := []CacheResource{CacheResourcePods, CacheResourceServices, CacheResourceIngresses}
-		switch kind {
-		case WorkloadKindDeployments:
-			prewarmResources = append(prewarmResources, CacheResourceDeployments, CacheResourceReplicaSets)
-		case WorkloadKindStatefulSets:
-			prewarmResources = append(prewarmResources, CacheResourceStatefulSets)
-		case WorkloadKindDaemonSets:
-			prewarmResources = append(prewarmResources, CacheResourceDaemonSets)
-		case WorkloadKindJobs:
-			prewarmResources = append(prewarmResources, CacheResourceJobs)
-		case WorkloadKindCronJobs:
-			prewarmResources = append(prewarmResources, CacheResourceCronJobs, CacheResourceJobs)
-		}
-		reader.prewarm(ctx, prewarmResources...)
-	}
-
-	g := newTopologyGraphBuilder()
-	var (
-		rootID         string
-		rootUID        types.UID
-		rootOwners     []metav1.OwnerReference
-		podTemplate    *corev1.PodTemplateSpec
-		controllerUIDs = make(map[types.UID]string) // UID -> nodeID
-	)
-
-	switch kind {
-	case WorkloadKindDeployments:
-		dep, err := reader.getDeployment(ctx, namespace, name)
-		if err != nil {
-			return WorkloadTopology{}, err
-		}
-		desired := int32(1)
-		if dep.Spec.Replicas != nil {
-			desired = *dep.Spec.Replicas
-		}
-		status := "healthy"
-		if desired == 0 {
-			status = "neutral"
-		} else if dep.Status.ReadyReplicas < desired {
-			status = "warning"
-		}
-		rootID = topoNodeID("Deployment", namespace, dep.Name)
-		rootUID = dep.UID
-		rootOwners = dep.OwnerReferences
-		podTemplate = &dep.Spec.Template
-		g.addNode(TopologyNode{
-			ID:        rootID,
-			Kind:      "Deployment",
-			Name:      dep.Name,
-			Namespace: namespace,
-			Status:    status,
-			Subtitle:  fmt.Sprintf("%d/%d Ready", dep.Status.ReadyReplicas, desired),
-			Layer:     2,
-		})
-
-		if rsList, rsErr := reader.listReplicaSets(ctx, namespace, false); rsErr == nil {
-			for _, rs := range rsList {
-				if !isOwnedBy(rs.OwnerReferences, rootUID) {
-					continue
-				}
-				rsDesired := int32(0)
-				if rs.Spec.Replicas != nil {
-					rsDesired = *rs.Spec.Replicas
-				}
-				// 仅展示活跃 ReplicaSet，避免几十个历史 0 副本 RS 撑爆拓扑图
-				if rsDesired == 0 && rs.Status.Replicas == 0 {
-					continue
-				}
-				rsID := topoNodeID("ReplicaSet", namespace, rs.Name)
-				rsStatus := "healthy"
-				if rs.Status.ReadyReplicas < rsDesired {
-					rsStatus = "warning"
-				}
-				g.addNode(TopologyNode{
-					ID:        rsID,
-					Kind:      "ReplicaSet",
-					Name:      rs.Name,
-					Namespace: namespace,
-					Status:    rsStatus,
-					Subtitle:  fmt.Sprintf("%d/%d Ready", rs.Status.ReadyReplicas, rsDesired),
-					Layer:     3,
-				})
-				g.addEdge(rootID, rsID, "manages")
-				controllerUIDs[rs.UID] = rsID
-			}
-		}
-
-	case WorkloadKindStatefulSets:
-		sts, err := reader.getStatefulSet(ctx, namespace, name)
-		if err != nil {
-			return WorkloadTopology{}, err
-		}
-		desired := int32(1)
-		if sts.Spec.Replicas != nil {
-			desired = *sts.Spec.Replicas
-		}
-		status := "healthy"
-		if desired == 0 {
-			status = "neutral"
-		} else if sts.Status.ReadyReplicas < desired {
-			status = "warning"
-		}
-		rootID = topoNodeID("StatefulSet", namespace, sts.Name)
-		rootUID = sts.UID
-		rootOwners = sts.OwnerReferences
-		podTemplate = &sts.Spec.Template
-		g.addNode(TopologyNode{
-			ID:        rootID,
-			Kind:      "StatefulSet",
-			Name:      sts.Name,
-			Namespace: namespace,
-			Status:    status,
-			Subtitle:  fmt.Sprintf("%d/%d Ready", sts.Status.ReadyReplicas, desired),
-			Layer:     2,
-		})
-		controllerUIDs[rootUID] = rootID
-
-	case WorkloadKindDaemonSets:
-		ds, err := reader.getDaemonSet(ctx, namespace, name)
-		if err != nil {
-			return WorkloadTopology{}, err
-		}
-		status := "healthy"
-		if ds.Status.NumberReady < ds.Status.DesiredNumberScheduled {
-			status = "warning"
-		}
-		rootID = topoNodeID("DaemonSet", namespace, ds.Name)
-		rootUID = ds.UID
-		rootOwners = ds.OwnerReferences
-		podTemplate = &ds.Spec.Template
-		g.addNode(TopologyNode{
-			ID:        rootID,
-			Kind:      "DaemonSet",
-			Name:      ds.Name,
-			Namespace: namespace,
-			Status:    status,
-			Subtitle:  fmt.Sprintf("%d/%d Ready", ds.Status.NumberReady, ds.Status.DesiredNumberScheduled),
-			Layer:     2,
-		})
-		controllerUIDs[rootUID] = rootID
-
-	case WorkloadKindJobs:
-		job, err := reader.getJob(ctx, namespace, name)
-		if err != nil {
-			return WorkloadTopology{}, err
-		}
-		status := "healthy"
-		if job.Status.Failed > 0 && job.Status.Succeeded == 0 {
-			status = "error"
-		} else if job.Status.Active > 0 {
-			status = "warning"
-		}
-		rootID = topoNodeID("Job", namespace, job.Name)
-		rootUID = job.UID
-		rootOwners = job.OwnerReferences
-		podTemplate = &job.Spec.Template
-		g.addNode(TopologyNode{
-			ID:        rootID,
-			Kind:      "Job",
-			Name:      job.Name,
-			Namespace: namespace,
-			Status:    status,
-			Subtitle:  fmt.Sprintf("Succeeded %d / Active %d", job.Status.Succeeded, job.Status.Active),
-			Layer:     2,
-		})
-		controllerUIDs[rootUID] = rootID
-
-	case WorkloadKindCronJobs:
-		cj, err := reader.getCronJob(ctx, namespace, name)
-		if err != nil {
-			return WorkloadTopology{}, err
-		}
-		status := "healthy"
-		if cj.Spec.Suspend != nil && *cj.Spec.Suspend {
-			status = "neutral"
-		}
-		rootID = topoNodeID("CronJob", namespace, cj.Name)
-		rootUID = cj.UID
-		rootOwners = cj.OwnerReferences
-		podTemplate = &cj.Spec.JobTemplate.Spec.Template
-		g.addNode(TopologyNode{
-			ID:        rootID,
-			Kind:      "CronJob",
-			Name:      cj.Name,
-			Namespace: namespace,
-			Status:    status,
-			Subtitle:  cj.Spec.Schedule,
-			Layer:     2,
-		})
-		if jobList, jErr := reader.listJobs(ctx, namespace, false); jErr == nil {
-			ownedJobs := make([]int, 0)
-			for i, job := range jobList {
-				if isOwnedBy(job.OwnerReferences, rootUID) {
-					ownedJobs = append(ownedJobs, i)
-				}
-			}
-			slices.SortFunc(ownedJobs, func(i, j int) int {
-				return jobList[j].CreationTimestamp.Compare(jobList[i].CreationTimestamp.Time)
-			})
-			if len(ownedJobs) > 5 {
-				ownedJobs = ownedJobs[:5]
-			}
-			for _, idx := range ownedJobs {
-				job := jobList[idx]
-				jID := topoNodeID("Job", namespace, job.Name)
-				jStatus := "healthy"
-				if job.Status.Failed > 0 && job.Status.Succeeded == 0 {
-					jStatus = "error"
-				} else if job.Status.Active > 0 {
-					jStatus = "warning"
-				}
-				g.addNode(TopologyNode{
-					ID:        jID,
-					Kind:      "Job",
-					Name:      job.Name,
-					Namespace: namespace,
-					Status:    jStatus,
-					Subtitle:  fmt.Sprintf("Succeeded %d", job.Status.Succeeded),
-					Layer:     3,
-				})
-				g.addEdge(rootID, jID, "manages")
-				controllerUIDs[job.UID] = jID
-			}
-		}
-	default:
-		return WorkloadTopology{}, fmt.Errorf("unsupported workload kind: %s", kind)
-	}
-
-	// 收集下属 Pods（Layer 4）以及 Pod 调度到的 Node（Layer 5）
-	matchedPods := make([]*corev1.Pod, 0)
-	if podList, pErr := reader.listPods(ctx, namespace, false); pErr == nil {
-		for _, pod := range podList {
-			ownerNodeID := ""
-			for _, ref := range pod.OwnerReferences {
-				if id, ok := controllerUIDs[ref.UID]; ok {
-					ownerNodeID = id
-					break
-				}
-			}
-			if ownerNodeID == "" {
-				continue
-			}
-			matchedPods = append(matchedPods, pod)
-			if len(matchedPods) > 20 {
-				continue
-			}
-			pID := topoNodeID("Pod", namespace, pod.Name)
-			dispStatus := computePodDisplayStatus(pod)
-			var pStatus string
-			switch strings.ToLower(dispStatus) {
-			case "running", "succeeded":
-				pStatus = "healthy"
-			case "pending", "containercreating", "terminating", "init":
-				pStatus = "warning"
-			default:
-				pStatus = "error"
-			}
-			subtitle := dispStatus
-			if pod.Status.PodIP != "" {
-				subtitle = fmt.Sprintf("%s · %s", dispStatus, pod.Status.PodIP)
-			}
-			g.addNode(TopologyNode{
-				ID:        pID,
-				Kind:      "Pod",
-				Name:      pod.Name,
-				Namespace: namespace,
-				Status:    pStatus,
-				Subtitle:  subtitle,
-				Layer:     4,
-			})
-			g.addEdge(ownerNodeID, pID, "manages")
-
-			if pod.Spec.NodeName != "" {
-				nID := topoNodeID("Node", "", pod.Spec.NodeName)
-				g.addNode(TopologyNode{
-					ID:       nID,
-					Kind:     "Node",
-					Name:     pod.Spec.NodeName,
-					Status:   "neutral",
-					Subtitle: pod.Status.HostIP,
-					Layer:    5,
-				})
-				g.addEdge(pID, nID, "scheduled")
-			}
-		}
-	}
-
-	// 收集上游 Service（Layer 1）与 Ingress（Layer 0）
-	matchedServices := make(map[string]string) // serviceName -> nodeID
-	if svcList, sErr := reader.listServices(ctx, namespace, false); sErr == nil {
-		for _, svc := range svcList {
-			if len(svc.Spec.Selector) == 0 {
-				continue
-			}
-			sel := labels.SelectorFromSet(svc.Spec.Selector)
-			matched := false
-			if podTemplate != nil && len(podTemplate.Labels) > 0 && sel.Matches(labels.Set(podTemplate.Labels)) {
-				matched = true
-			}
-			if !matched {
-				for _, pod := range matchedPods {
-					if sel.Matches(labels.Set(pod.Labels)) {
-						matched = true
-						break
-					}
-				}
-			}
-			if !matched {
-				continue
-			}
-			sID := topoNodeID("Service", namespace, svc.Name)
-			subtitle := string(svc.Spec.Type)
-			if svc.Spec.ClusterIP != "" && svc.Spec.ClusterIP != "None" {
-				subtitle = fmt.Sprintf("%s · %s", svc.Spec.Type, svc.Spec.ClusterIP)
-			}
-			g.addNode(TopologyNode{
-				ID:        sID,
-				Kind:      "Service",
-				Name:      svc.Name,
-				Namespace: namespace,
-				Status:    "healthy",
-				Subtitle:  subtitle,
-				Layer:     1,
-			})
-			g.addEdge(sID, rootID, "selects")
-			matchedServices[svc.Name] = sID
-		}
-	}
-
-	if len(matchedServices) > 0 {
-		if ingList, iErr := reader.listIngresses(ctx, namespace, false); iErr == nil {
-			for _, ing := range ingList {
-				linkedSvcs := make(map[string]struct{})
-				if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
-					if _, ok := matchedServices[ing.Spec.DefaultBackend.Service.Name]; ok {
-						linkedSvcs[ing.Spec.DefaultBackend.Service.Name] = struct{}{}
-					}
-				}
-				hosts := make([]string, 0, len(ing.Spec.Rules))
-				for _, rule := range ing.Spec.Rules {
-					if rule.Host != "" {
-						hosts = append(hosts, rule.Host)
-					}
-					if rule.HTTP == nil {
-						continue
-					}
-					for _, path := range rule.HTTP.Paths {
-						if path.Backend.Service != nil {
-							if _, ok := matchedServices[path.Backend.Service.Name]; ok {
-								linkedSvcs[path.Backend.Service.Name] = struct{}{}
-							}
-						}
-					}
-				}
-				if len(linkedSvcs) == 0 {
-					continue
-				}
-				ingID := topoNodeID("Ingress", namespace, ing.Name)
-				g.addNode(TopologyNode{
-					ID:        ingID,
-					Kind:      "Ingress",
-					Name:      ing.Name,
-					Namespace: namespace,
-					Status:    "healthy",
-					Subtitle:  strings.Join(hosts, ", "),
-					Layer:     0,
-				})
-				for svcName := range linkedSvcs {
-					g.addEdge(ingID, matchedServices[svcName], "routes")
-				}
-			}
-		}
-	}
-
-	// 追溯上游 CRD / OwnerReferences（Layer -1, -2, ...）
-	if len(rootOwners) > 0 {
-		attachUpstreamOwners(ctx, client, dynClient, g, namespace, rootID, rootOwners, -1, 4, map[string]bool{rootID: true})
-	}
-
-	// 收集下游配置与存储依赖（ConfigMap / Secret / PVC，Layer 5）
-	if podTemplate != nil {
-		attachPodSpecDependencies(g, rootID, namespace, &podTemplate.Spec)
-	}
-
-	return g.build(rootID), nil
+	r.mu.Unlock()
+	_ = r.cache.EnsureSynced(ctx, resources...)
 }
-
-// GetPodTopology 构建以指定 Pod 为中心的多层资源关系拓扑图（上游 CRD/OwnerReferences、Ingress/Service、归属控制器链与下游 Node/ConfigMap/Secret/PVC）。
-func GetPodTopology(
-	ctx context.Context,
-	client kubernetes.Interface,
-	namespace string,
-	name string,
-	dynClients ...dynamic.Interface,
-) (WorkloadTopology, error) {
-	return GetPodTopologyWithCache(ctx, client, nil, namespace, name, dynClients...)
+func (r *topoReader) canReadCache(ctx context.Context, ns string, res CacheResource) bool {
+	if r == nil || r.cache == nil || r.cache.isStale(ns, res) {
+		return false
+	}
+	if r.cache.hasSynced(res) {
+		return true
+	}
+	r.mu.Lock()
+	tried := r.prewarmDone[res]
+	r.prewarmDone[res] = true
+	r.mu.Unlock()
+	return !tried && r.cache.EnsureSynced(ctx, res) == nil
 }
-
-// GetPodTopologyWithCache 优先通过 Per-Cluster Informer 缓存构建 Pod 关系拓扑，未就绪资源自动回落 APIServer。
-func GetPodTopologyWithCache(
-	ctx context.Context,
-	client kubernetes.Interface,
-	clusterCache *ClusterCache,
-	namespace string,
-	name string,
-	dynClients ...dynamic.Interface,
-) (WorkloadTopology, error) {
-	if err := ValidateNamespaceName(namespace); err != nil {
-		return WorkloadTopology{}, err
-	}
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return WorkloadTopology{}, fmt.Errorf("pod name is required")
-	}
-
-	var dynClient dynamic.Interface
-	if len(dynClients) > 0 {
-		dynClient = dynClients[0]
-	}
-
-	reader := newTopoReader(client, clusterCache)
-	if clusterCache != nil {
-		reader.prewarm(ctx, CacheResourcePods, CacheResourceServices, CacheResourceIngresses)
-	}
-
-	pod, err := reader.getPod(ctx, namespace, name)
-	if err != nil {
-		return WorkloadTopology{}, err
-	}
-
-	g := newTopologyGraphBuilder()
-	rootID := topoNodeID("Pod", namespace, pod.Name)
-	visitedOwners := map[string]bool{rootID: true}
-	dispStatus := computePodDisplayStatus(pod)
-	var pStatus string
-	switch strings.ToLower(dispStatus) {
-	case "running", "succeeded":
-		pStatus = "healthy"
-	case "pending", "containercreating", "terminating", "init":
-		pStatus = "warning"
-	default:
-		pStatus = "error"
-	}
-	subtitle := dispStatus
-	if pod.Status.PodIP != "" {
-		subtitle = fmt.Sprintf("%s · %s", dispStatus, pod.Status.PodIP)
-	}
-	g.addNode(TopologyNode{
-		ID:        rootID,
-		Kind:      "Pod",
-		Name:      pod.Name,
-		Namespace: namespace,
-		Status:    pStatus,
-		Subtitle:  subtitle,
-		Layer:     4,
-	})
-
-	// 向上追溯 OwnerReferences（Layer 2 / Layer 3）
-	for _, ref := range pod.OwnerReferences {
-		switch ref.Kind {
-		case "ReplicaSet":
-			rsID := topoNodeID("ReplicaSet", namespace, ref.Name)
-			rsStatus := "neutral"
-			rsSubtitle := ""
-			var rsOwners []metav1.OwnerReference
-			if rs, rsErr := reader.getReplicaSet(ctx, namespace, ref.Name); rsErr == nil {
-				rsDesired := int32(0)
-				if rs.Spec.Replicas != nil {
-					rsDesired = *rs.Spec.Replicas
-				}
-				rsStatus = "healthy"
-				if rs.Status.ReadyReplicas < rsDesired {
-					rsStatus = "warning"
-				}
-				rsSubtitle = fmt.Sprintf("%d/%d Ready", rs.Status.ReadyReplicas, rsDesired)
-				rsOwners = rs.OwnerReferences
-			}
-			g.addNode(TopologyNode{
-				ID:        rsID,
-				Kind:      "ReplicaSet",
-				Name:      ref.Name,
-				Namespace: namespace,
-				Status:    rsStatus,
-				Subtitle:  rsSubtitle,
-				Layer:     3,
-			})
-			g.addEdge(rsID, rootID, "manages")
-
-			for _, up := range rsOwners {
-				if up.Kind == "Deployment" {
-					depID := topoNodeID("Deployment", namespace, up.Name)
-					depStatus := "neutral"
-					depSubtitle := ""
-					var depOwners []metav1.OwnerReference
-					if dep, depErr := reader.getDeployment(ctx, namespace, up.Name); depErr == nil {
-						desired := int32(1)
-						if dep.Spec.Replicas != nil {
-							desired = *dep.Spec.Replicas
-						}
-						depStatus = "healthy"
-						if desired == 0 {
-							depStatus = "neutral"
-						} else if dep.Status.ReadyReplicas < desired {
-							depStatus = "warning"
-						}
-						depSubtitle = fmt.Sprintf("%d/%d Ready", dep.Status.ReadyReplicas, desired)
-						depOwners = dep.OwnerReferences
-					}
-					g.addNode(TopologyNode{
-						ID:        depID,
-						Kind:      "Deployment",
-						Name:      up.Name,
-						Namespace: namespace,
-						Status:    depStatus,
-						Subtitle:  depSubtitle,
-						Layer:     2,
-					})
-					g.addEdge(depID, rsID, "manages")
-					visitedOwners[depID] = true
-					if len(depOwners) > 0 {
-						attachUpstreamOwners(ctx, client, dynClient, g, namespace, depID, depOwners, -1, 4, visitedOwners)
-					}
-				} else {
-					attachUpstreamOwners(ctx, client, dynClient, g, namespace, rsID, []metav1.OwnerReference{up}, 2, 4, visitedOwners)
-				}
-			}
-
-		case "Job":
-			jID := topoNodeID("Job", namespace, ref.Name)
-			jStatus := "neutral"
-			jSubtitle := ""
-			var jobOwners []metav1.OwnerReference
-			if job, jErr := reader.getJob(ctx, namespace, ref.Name); jErr == nil {
-				jStatus = "healthy"
-				if job.Status.Failed > 0 && job.Status.Succeeded == 0 {
-					jStatus = "error"
-				} else if job.Status.Active > 0 {
-					jStatus = "warning"
-				}
-				jSubtitle = fmt.Sprintf("Succeeded %d / Active %d", job.Status.Succeeded, job.Status.Active)
-				jobOwners = job.OwnerReferences
-			}
-			jLayer := 2
-			if len(jobOwners) > 0 {
-				jLayer = 3
-			}
-			g.addNode(TopologyNode{
-				ID:        jID,
-				Kind:      "Job",
-				Name:      ref.Name,
-				Namespace: namespace,
-				Status:    jStatus,
-				Subtitle:  jSubtitle,
-				Layer:     jLayer,
-			})
-			g.addEdge(jID, rootID, "manages")
-
-			for _, up := range jobOwners {
-				if up.Kind == "CronJob" {
-					cjID := topoNodeID("CronJob", namespace, up.Name)
-					cjStatus := "neutral"
-					cjSubtitle := ""
-					var cjOwners []metav1.OwnerReference
-					if cj, cjErr := reader.getCronJob(ctx, namespace, up.Name); cjErr == nil {
-						cjStatus = "healthy"
-						if cj.Spec.Suspend != nil && *cj.Spec.Suspend {
-							cjStatus = "neutral"
-						}
-						cjSubtitle = cj.Spec.Schedule
-						cjOwners = cj.OwnerReferences
-					}
-					g.addNode(TopologyNode{
-						ID:        cjID,
-						Kind:      "CronJob",
-						Name:      up.Name,
-						Namespace: namespace,
-						Status:    cjStatus,
-						Subtitle:  cjSubtitle,
-						Layer:     2,
-					})
-					g.addEdge(cjID, jID, "manages")
-					visitedOwners[cjID] = true
-					if len(cjOwners) > 0 {
-						attachUpstreamOwners(ctx, client, dynClient, g, namespace, cjID, cjOwners, -1, 4, visitedOwners)
-					}
-				} else {
-					attachUpstreamOwners(ctx, client, dynClient, g, namespace, jID, []metav1.OwnerReference{up}, 2, 4, visitedOwners)
-				}
-			}
-
-		case "StatefulSet":
-			stsID := topoNodeID("StatefulSet", namespace, ref.Name)
-			stsStatus := "neutral"
-			stsSubtitle := ""
-			var stsOwners []metav1.OwnerReference
-			if sts, stsErr := reader.getStatefulSet(ctx, namespace, ref.Name); stsErr == nil {
-				desired := int32(1)
-				if sts.Spec.Replicas != nil {
-					desired = *sts.Spec.Replicas
-				}
-				stsStatus = "healthy"
-				if desired == 0 {
-					stsStatus = "neutral"
-				} else if sts.Status.ReadyReplicas < desired {
-					stsStatus = "warning"
-				}
-				stsSubtitle = fmt.Sprintf("%d/%d Ready", sts.Status.ReadyReplicas, desired)
-				stsOwners = sts.OwnerReferences
-			}
-			g.addNode(TopologyNode{
-				ID:        stsID,
-				Kind:      "StatefulSet",
-				Name:      ref.Name,
-				Namespace: namespace,
-				Status:    stsStatus,
-				Subtitle:  stsSubtitle,
-				Layer:     2,
-			})
-			g.addEdge(stsID, rootID, "manages")
-			visitedOwners[stsID] = true
-			if len(stsOwners) > 0 {
-				attachUpstreamOwners(ctx, client, dynClient, g, namespace, stsID, stsOwners, -1, 4, visitedOwners)
-			}
-
-		case "DaemonSet":
-			dsID := topoNodeID("DaemonSet", namespace, ref.Name)
-			dsStatus := "neutral"
-			dsSubtitle := ""
-			var dsOwners []metav1.OwnerReference
-			if ds, dsErr := reader.getDaemonSet(ctx, namespace, ref.Name); dsErr == nil {
-				dsStatus = "healthy"
-				if ds.Status.NumberReady < ds.Status.DesiredNumberScheduled {
-					dsStatus = "warning"
-				}
-				dsSubtitle = fmt.Sprintf("%d/%d Ready", ds.Status.NumberReady, ds.Status.DesiredNumberScheduled)
-				dsOwners = ds.OwnerReferences
-			}
-			g.addNode(TopologyNode{
-				ID:        dsID,
-				Kind:      "DaemonSet",
-				Name:      ref.Name,
-				Namespace: namespace,
-				Status:    dsStatus,
-				Subtitle:  dsSubtitle,
-				Layer:     2,
-			})
-			g.addEdge(dsID, rootID, "manages")
-			visitedOwners[dsID] = true
-			if len(dsOwners) > 0 {
-				attachUpstreamOwners(ctx, client, dynClient, g, namespace, dsID, dsOwners, -1, 4, visitedOwners)
-			}
-
-		default:
-			attachUpstreamOwners(ctx, client, dynClient, g, namespace, rootID, []metav1.OwnerReference{ref}, 2, 4, visitedOwners)
+func topoGet[T any](ctx context.Context, r *topoReader, res CacheResource, ns, name string, g k8sGetter[T]) (*T, error) {
+	if r.canReadCache(ctx, ns, res) {
+		if obj, ok := getFromCache[T](r.cache, res, ns, name); ok {
+			return obj, nil
 		}
 	}
-
-	// 调度到的节点（Layer 5）
+	return g.Get(ctx, name, metav1.GetOptions{})
+}
+func topoList[T, L any, PL k8sListPtr[L]](ctx context.Context, r *topoReader, res CacheResource, ns string, cs bool, lister k8sLister[L]) ([]*T, error) {
+	if res != "" && r.canReadCache(ctx, ns, res) {
+		if items, err := listFromCache[T](r.cache, res, ns, labels.Everything()); err == nil {
+			return items, nil
+		}
+	}
+	var all []*T
+	for token := ""; len(all) < maxCRDTopoClusterScopedTotalItems; {
+		list, err := lister.List(ctx, metav1.ListOptions{Continue: token, ResourceVersion: cond(token == "", "0", ""), Limit: cond(cs, maxCRDTopoClusterScopedListLimit, 0)})
+		if err != nil {
+			return all, err
+		}
+		objs, _ := apimeta.ExtractList(PL(list))
+		for _, o := range objs {
+			if typed, ok := any(o).(*T); ok {
+				all = append(all, typed)
+			}
+		}
+		next := PL(list).GetContinue()
+		if !cs || next == "" || len(objs) == 0 {
+			break
+		}
+		token = next
+	}
+	return all[:min(len(all), maxCRDTopoClusterScopedTotalItems)], nil
+}
+func topoTask[T, L any, PL k8sListPtr[L]](ctx context.Context, r *topoReader, res CacheResource, ns string, cs bool, lister k8sLister[L], dst *[]*T) func() {
+	return func() { *dst, _ = topoList[T, L, PL](ctx, r, res, ns, cs, lister) }
+}
+func topoReplicaNode(g *topologyGraphBuilder, kind, ns, name string, ready, desired int32, zeroNeutral bool, layer int) string {
+	return g.add(kind, ns, name, cond(zeroNeutral && desired == 0, "neutral", cond(ready < desired, "warning", "healthy")), fmt.Sprintf("%d/%d Ready", ready, desired), layer)
+}
+func topoJobStatus(j *batchv1.Job) string {
+	return cond(j.Status.Failed > 0 && j.Status.Succeeded == 0, "error", cond(j.Status.Active > 0, "warning", "healthy"))
+}
+func topoAddObj(g *topologyGraphBuilder, obj any) string {
+	switch o := obj.(type) {
+	case *appsv1.Deployment:
+		return topoReplicaNode(g, "Deployment", o.Namespace, o.Name, o.Status.ReadyReplicas, derefOr(o.Spec.Replicas, 1), true, 2)
+	case *appsv1.StatefulSet:
+		return topoReplicaNode(g, "StatefulSet", o.Namespace, o.Name, o.Status.ReadyReplicas, derefOr(o.Spec.Replicas, 1), true, 2)
+	case *appsv1.DaemonSet:
+		return topoReplicaNode(g, "DaemonSet", o.Namespace, o.Name, o.Status.NumberReady, o.Status.DesiredNumberScheduled, false, 2)
+	case *appsv1.ReplicaSet:
+		return topoReplicaNode(g, "ReplicaSet", o.Namespace, o.Name, o.Status.ReadyReplicas, derefOr(o.Spec.Replicas, 0), false, 3)
+	case *batchv1.Job:
+		return g.add("Job", o.Namespace, o.Name, topoJobStatus(o), fmt.Sprintf("Succeeded %d / Active %d", o.Status.Succeeded, o.Status.Active), 2)
+	case *batchv1.CronJob:
+		return g.add("CronJob", o.Namespace, o.Name, cond(ptrTrue(o.Spec.Suspend), "neutral", "healthy"), o.Spec.Schedule, 2)
+	case *corev1.ConfigMap:
+		return g.add("ConfigMap", o.Namespace, o.Name, "neutral", "", 5)
+	case *corev1.Secret:
+		return g.add("Secret", o.Namespace, o.Name, "neutral", "", 5)
+	case *corev1.PersistentVolumeClaim:
+		return g.add("PVC", o.Namespace, o.Name, "neutral", "", 5)
+	}
+	return ""
+}
+func topoServiceNode(g *topologyGraphBuilder, svc *corev1.Service, layer int) string {
+	return g.add("Service", svc.Namespace, svc.Name, "healthy", cond(svc.Spec.ClusterIP != "" && svc.Spec.ClusterIP != "None", fmt.Sprintf("%s · %s", svc.Spec.Type, svc.Spec.ClusterIP), string(svc.Spec.Type)), layer)
+}
+func topoPodStatusWorkload(_ *corev1.Pod, disp string) string {
+	return cmp.Or(workloadPodTopoStatus[strings.ToLower(disp)], "error")
+}
+func topoAddPodAndNode(g *topologyGraphBuilder, pod *corev1.Pod, statusFn func(*corev1.Pod, string) string) string {
+	disp := computePodDisplayStatus(pod)
+	pID := g.add("Pod", pod.Namespace, pod.Name, statusFn(pod, disp), cond(pod.Status.PodIP != "", fmt.Sprintf("%s · %s", disp, pod.Status.PodIP), disp), 4)
 	if pod.Spec.NodeName != "" {
-		nID := topoNodeID("Node", "", pod.Spec.NodeName)
-		g.addNode(TopologyNode{
-			ID:       nID,
-			Kind:     "Node",
-			Name:     pod.Spec.NodeName,
-			Status:   "neutral",
-			Subtitle: pod.Status.HostIP,
-			Layer:    5,
-		})
-		g.addEdge(rootID, nID, "scheduled")
+		g.addEdge(pID, g.add("Node", "", pod.Spec.NodeName, "neutral", pod.Status.HostIP, 5), "scheduled")
 	}
-
-	// 收集上游 Service（Layer 1）与 Ingress（Layer 0）
+	return pID
+}
+func topoAttachReplicaSets(g *topologyGraphBuilder, rsList []*appsv1.ReplicaSet, parentOf func(*appsv1.ReplicaSet) string, ownerUIDs map[types.UID]string) {
+	for _, rs := range rsList {
+		if parentID := parentOf(rs); parentID != "" && (derefOr(rs.Spec.Replicas, 0) != 0 || rs.Status.Replicas != 0) {
+			rsID := topoAddObj(g, rs)
+			g.addEdge(parentID, rsID, "manages")
+			ownerUIDs[rs.UID] = rsID
+		}
+	}
+}
+func topoAttachPods(g *topologyGraphBuilder, podList []*corev1.Pod, ownerUIDs map[types.UID]string, statusFn func(*corev1.Pod, string) string, stopAtLimit, withDeps bool) []*corev1.Pod {
+	var matched []*corev1.Pod
+	for _, pod := range podList {
+		if stopAtLimit && len(matched) >= maxCRDTopoPods {
+			break
+		}
+		if ownerID := findOwnerNodeID(pod.OwnerReferences, ownerUIDs); ownerID != "" {
+			matched = append(matched, pod)
+			if len(matched) <= maxCRDTopoPods {
+				pID := topoAddPodAndNode(g, pod, statusFn)
+				g.addEdge(ownerID, pID, "manages")
+				if withDeps {
+					attachPodSpecDependencies(g, pID, pod.Namespace, &pod.Spec)
+				}
+			}
+		}
+	}
+	return matched
+}
+func topoAttachIngresses(g *topologyGraphBuilder, ingList []*networkingv1.Ingress, matchedServices map[string]string, svcKey func(ingNS, svcName string) string, ownedFallbackRootID string, isOwned func(*networkingv1.Ingress) bool) {
+	for _, ing := range ingList {
+		owned, linked, hosts := isOwned != nil && isOwned(ing), make(map[string]bool), make([]string, 0, len(ing.Spec.Rules))
+		addSvc := func(svc *networkingv1.IngressServiceBackend) {
+			if svc != nil {
+				if k := svcKey(ing.Namespace, svc.Name); matchedServices[k] != "" {
+					linked[k] = true
+				}
+			}
+		}
+		if ing.Spec.DefaultBackend != nil {
+			addSvc(ing.Spec.DefaultBackend.Service)
+		}
+		for _, rule := range ing.Spec.Rules {
+			if rule.Host != "" {
+				hosts = append(hosts, rule.Host)
+			}
+			if rule.HTTP != nil {
+				for _, p := range rule.HTTP.Paths {
+					addSvc(p.Backend.Service)
+				}
+			}
+		}
+		if owned || len(linked) > 0 {
+			ingID := g.add("Ingress", ing.Namespace, ing.Name, "healthy", strings.Join(hosts, ", "), 0)
+			if owned && len(linked) == 0 && ownedFallbackRootID != "" {
+				g.addEdge(ingID, ownedFallbackRootID, "routes")
+			}
+			for k := range linked {
+				g.addEdge(ingID, matchedServices[k], "routes")
+			}
+		}
+	}
+}
+func topoAttachServicesAndIngresses(ctx context.Context, r *topoReader, g *topologyGraphBuilder, ns, rootID string, matchSvc func(labels.Selector) bool) {
 	matchedServices := make(map[string]string)
-	if len(pod.Labels) > 0 {
-		if svcList, sErr := reader.listServices(ctx, namespace, false); sErr == nil {
-			for _, svc := range svcList {
-				if len(svc.Spec.Selector) == 0 {
-					continue
-				}
-				if !labels.SelectorFromSet(svc.Spec.Selector).Matches(labels.Set(pod.Labels)) {
-					continue
-				}
-				sID := topoNodeID("Service", namespace, svc.Name)
-				svcSub := string(svc.Spec.Type)
-				if svc.Spec.ClusterIP != "" && svc.Spec.ClusterIP != "None" {
-					svcSub = fmt.Sprintf("%s · %s", svc.Spec.Type, svc.Spec.ClusterIP)
-				}
-				g.addNode(TopologyNode{
-					ID:        sID,
-					Kind:      "Service",
-					Name:      svc.Name,
-					Namespace: namespace,
-					Status:    "healthy",
-					Subtitle:  svcSub,
-					Layer:     1,
-				})
+	if svcList, err := topoList[corev1.Service](ctx, r, CacheResourceServices, ns, false, r.client.CoreV1().Services(ns)); err == nil {
+		for _, svc := range svcList {
+			if len(svc.Spec.Selector) > 0 && matchSvc(labels.SelectorFromSet(svc.Spec.Selector)) {
+				sID := topoServiceNode(g, svc, 1)
 				g.addEdge(sID, rootID, "selects")
 				matchedServices[svc.Name] = sID
 			}
 		}
 	}
-
 	if len(matchedServices) > 0 {
-		if ingList, iErr := reader.listIngresses(ctx, namespace, false); iErr == nil {
-			for _, ing := range ingList {
-				linkedSvcs := make(map[string]struct{})
-				if ing.Spec.DefaultBackend != nil && ing.Spec.DefaultBackend.Service != nil {
-					if _, ok := matchedServices[ing.Spec.DefaultBackend.Service.Name]; ok {
-						linkedSvcs[ing.Spec.DefaultBackend.Service.Name] = struct{}{}
-					}
-				}
-				hosts := make([]string, 0, len(ing.Spec.Rules))
-				for _, rule := range ing.Spec.Rules {
-					if rule.Host != "" {
-						hosts = append(hosts, rule.Host)
-					}
-					if rule.HTTP == nil {
-						continue
-					}
-					for _, path := range rule.HTTP.Paths {
-						if path.Backend.Service != nil {
-							if _, ok := matchedServices[path.Backend.Service.Name]; ok {
-								linkedSvcs[path.Backend.Service.Name] = struct{}{}
-							}
-						}
-					}
-				}
-				if len(linkedSvcs) == 0 {
-					continue
-				}
-				ingID := topoNodeID("Ingress", namespace, ing.Name)
-				g.addNode(TopologyNode{
-					ID:        ingID,
-					Kind:      "Ingress",
-					Name:      ing.Name,
-					Namespace: namespace,
-					Status:    "healthy",
-					Subtitle:  strings.Join(hosts, ", "),
-					Layer:     0,
-				})
-				for svcName := range linkedSvcs {
-					g.addEdge(ingID, matchedServices[svcName], "routes")
+		if ingList, err := topoList[networkingv1.Ingress](ctx, r, CacheResourceIngresses, ns, false, r.client.NetworkingV1().Ingresses(ns)); err == nil {
+			topoAttachIngresses(g, ingList, matchedServices, func(_, svcName string) string { return svcName }, "", nil)
+		}
+	}
+}
+func firstDynClient(dynClients []dynamic.Interface) dynamic.Interface {
+	if len(dynClients) > 0 {
+		return dynClients[0]
+	}
+	return nil
+}
+func topoLoadRoot[T any, PT metaObjPtr[T]](ctx context.Context, r *topoReader, g *topologyGraphBuilder, res CacheResource, ns, name string, getter k8sGetter[T], uids map[types.UID]string, tplOf func(PT) *corev1.PodTemplateSpec) (PT, string, []metav1.OwnerReference, *corev1.PodTemplateSpec, error) {
+	obj, err := topoGet(ctx, r, res, ns, name, getter)
+	if err != nil {
+		return nil, "", nil, nil, err
+	}
+	pt := PT(obj)
+	id := topoAddObj(g, obj)
+	if uids != nil {
+		uids[pt.GetUID()] = id
+	}
+	return pt, id, pt.GetOwnerReferences(), tplOf(pt), nil
+}
+
+// GetWorkloadTopology 构建以指定工作负载为中心的多层资源关系拓扑图。
+func GetWorkloadTopology(ctx context.Context, c kubernetes.Interface, ns string, kind WorkloadKind, name string, dynClients ...dynamic.Interface) (WorkloadTopology, error) {
+	return GetWorkloadTopologyWithCache(ctx, c, nil, ns, kind, name, dynClients...)
+}
+
+// GetWorkloadTopologyWithCache 优先通过 Per-Cluster Informer 缓存构建工作负载关系拓扑。
+func GetWorkloadTopologyWithCache(ctx context.Context, c kubernetes.Interface, cc *ClusterCache, ns string, kind WorkloadKind, name string, dynClients ...dynamic.Interface) (WorkloadTopology, error) {
+	if err := ValidateNamespaceName(ns); err != nil {
+		return WorkloadTopology{}, err
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		return WorkloadTopology{}, fmt.Errorf("workload name is required")
+	}
+	r, g, controllerUIDs := newTopoReader(c, cc), newTopoGraph(), make(map[types.UID]string)
+	r.prewarm(ctx, workloadPrewarmMap[kind]...)
+	var rootID string
+	var rootOwners []metav1.OwnerReference
+	var podTemplate *corev1.PodTemplateSpec
+	var err error
+	switch kind {
+	case WorkloadKindDeployments:
+		var dep *appsv1.Deployment
+		if dep, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceDeployments, ns, name, c.AppsV1().Deployments(ns), nil, func(o *appsv1.Deployment) *corev1.PodTemplateSpec { return &o.Spec.Template }); err == nil {
+			if rsList, rErr := topoList[appsv1.ReplicaSet](ctx, r, CacheResourceReplicaSets, ns, false, c.AppsV1().ReplicaSets(ns)); rErr == nil {
+				topoAttachReplicaSets(g, rsList, func(rs *appsv1.ReplicaSet) string {
+					return cond(isOwnedByCR(rs.OwnerReferences, dep.UID, "", ""), rootID, "")
+				}, controllerUIDs)
+			}
+		}
+	case WorkloadKindStatefulSets:
+		_, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceStatefulSets, ns, name, c.AppsV1().StatefulSets(ns), controllerUIDs, func(o *appsv1.StatefulSet) *corev1.PodTemplateSpec { return &o.Spec.Template })
+	case WorkloadKindDaemonSets:
+		_, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceDaemonSets, ns, name, c.AppsV1().DaemonSets(ns), controllerUIDs, func(o *appsv1.DaemonSet) *corev1.PodTemplateSpec { return &o.Spec.Template })
+	case WorkloadKindJobs:
+		_, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceJobs, ns, name, c.BatchV1().Jobs(ns), controllerUIDs, func(o *batchv1.Job) *corev1.PodTemplateSpec { return &o.Spec.Template })
+	case WorkloadKindCronJobs:
+		var cj *batchv1.CronJob
+		if cj, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceCronJobs, ns, name, c.BatchV1().CronJobs(ns), nil, func(o *batchv1.CronJob) *corev1.PodTemplateSpec { return &o.Spec.JobTemplate.Spec.Template }); err == nil {
+			if jobList, jErr := topoList[batchv1.Job](ctx, r, CacheResourceJobs, ns, false, c.BatchV1().Jobs(ns)); jErr == nil {
+				owned := slices.DeleteFunc(slices.Clone(jobList), func(j *batchv1.Job) bool { return !isOwnedByCR(j.OwnerReferences, cj.UID, "", "") })
+				slices.SortFunc(owned, func(a, b *batchv1.Job) int { return b.CreationTimestamp.Compare(a.CreationTimestamp.Time) })
+				for _, job := range owned[:min(len(owned), 5)] {
+					jID := g.add("Job", job.Namespace, job.Name, topoJobStatus(job), fmt.Sprintf("Succeeded %d", job.Status.Succeeded), 3)
+					g.addEdge(rootID, jID, "manages")
+					controllerUIDs[job.UID] = jID
 				}
 			}
 		}
+	default:
+		return WorkloadTopology{}, fmt.Errorf("unsupported workload kind: %s", kind)
 	}
-
-	// 下游 ConfigMap / Secret / PVC 依赖（Layer 5）
-	attachPodSpecDependencies(g, rootID, namespace, &pod.Spec)
-
+	if err != nil {
+		return WorkloadTopology{}, err
+	}
+	var matchedPods []*corev1.Pod
+	if podList, pErr := topoList[corev1.Pod](ctx, r, CacheResourcePods, ns, false, c.CoreV1().Pods(ns)); pErr == nil {
+		matchedPods = topoAttachPods(g, podList, controllerUIDs, topoPodStatusWorkload, false, false)
+	}
+	topoAttachServicesAndIngresses(ctx, r, g, ns, rootID, func(sel labels.Selector) bool {
+		return (podTemplate != nil && len(podTemplate.Labels) > 0 && sel.Matches(labels.Set(podTemplate.Labels))) || slices.ContainsFunc(matchedPods, func(p *corev1.Pod) bool { return sel.Matches(labels.Set(p.Labels)) })
+	})
+	attachUpstreamOwners(ctx, c, firstDynClient(dynClients), g, ns, rootID, rootOwners, -1, 4, map[string]bool{rootID: true})
+	if podTemplate != nil {
+		attachPodSpecDependencies(g, rootID, ns, &podTemplate.Spec)
+	}
 	return g.build(rootID), nil
 }
 
-func isOwnedBy(refs []metav1.OwnerReference, uid types.UID) bool {
-	for _, ref := range refs {
-		if ref.UID == uid {
-			return true
-		}
+// GetPodTopology 构建以指定 Pod 为中心的多层资源关系拓扑图。
+func GetPodTopology(ctx context.Context, c kubernetes.Interface, ns, name string, dynClients ...dynamic.Interface) (WorkloadTopology, error) {
+	return GetPodTopologyWithCache(ctx, c, nil, ns, name, dynClients...)
+}
+func fetchTopoObj[T any, PT metaObjPtr[T]](ctx context.Context, r *topoReader, g *topologyGraphBuilder, res CacheResource, kind, ns, name string, fallbackLayer int, getter k8sGetter[T]) (string, []metav1.OwnerReference) {
+	if obj, err := topoGet(ctx, r, res, ns, name, getter); err == nil {
+		return topoAddObj(g, obj), PT(obj).GetOwnerReferences()
 	}
-	return false
+	return g.add(kind, ns, name, "neutral", "", fallbackLayer), nil
+}
+func linkTopoOwner[T any, PT metaObjPtr[T]](ctx context.Context, r *topoReader, c kubernetes.Interface, dyn dynamic.Interface, g *topologyGraphBuilder, res CacheResource, kind, ns, name, childID string, getter k8sGetter[T], visited map[string]bool) {
+	id, owners := fetchTopoObj[T, PT](ctx, r, g, res, kind, ns, name, 2, getter)
+	g.addEdge(id, childID, "manages")
+	visited[id] = true
+	attachUpstreamOwners(ctx, c, dyn, g, ns, id, owners, -1, 4, visited)
 }
 
-// attachUpstreamOwners 沿 OwnerReferences 向上递归追溯上游资源（如 CRD LLMInferenceService / InferenceService / Rollout 等）。
-// 当提供 dynClient 且集群 Discovery 可解析该资源时，自动补全其真实状态并继续向上追溯多层 OwnerReferences；
-// 若无动态客户端或无权读取对应 CRD，则平滑降级为展示 OwnerReference 中的 Kind/Name/APIVersion。
-func attachUpstreamOwners(
-	ctx context.Context,
-	client kubernetes.Interface,
-	dynClient dynamic.Interface,
-	g *topologyGraphBuilder,
-	namespace string,
-	childID string,
-	refs []metav1.OwnerReference,
-	layer int,
-	remainingDepth int,
-	visited map[string]bool,
-) {
-	if remainingDepth <= 0 || len(refs) == 0 {
+// GetPodTopologyWithCache 优先通过 Per-Cluster Informer 缓存构建 Pod 关系拓扑。
+func GetPodTopologyWithCache(ctx context.Context, c kubernetes.Interface, cc *ClusterCache, ns, name string, dynClients ...dynamic.Interface) (WorkloadTopology, error) {
+	if err := ValidateNamespaceName(ns); err != nil {
+		return WorkloadTopology{}, err
+	}
+	if name = strings.TrimSpace(name); name == "" {
+		return WorkloadTopology{}, fmt.Errorf("pod name is required")
+	}
+	dyn, r := firstDynClient(dynClients), newTopoReader(c, cc)
+	r.prewarm(ctx, CacheResourcePods, CacheResourceServices, CacheResourceIngresses)
+	pod, err := topoGet(ctx, r, CacheResourcePods, ns, name, c.CoreV1().Pods(ns))
+	if err != nil {
+		return WorkloadTopology{}, err
+	}
+	g := newTopoGraph()
+	rootID := topoAddPodAndNode(g, pod, topoPodStatusWorkload)
+	visited := map[string]bool{rootID: true}
+	linkOwners := func(childID string, owners []metav1.OwnerReference, parentKind string, onMatch func(string)) {
+		for _, up := range owners {
+			if up.Kind == parentKind {
+				onMatch(up.Name)
+			} else {
+				attachUpstreamOwners(ctx, c, dyn, g, ns, childID, []metav1.OwnerReference{up}, 2, 4, visited)
+			}
+		}
+	}
+	for _, ref := range pod.OwnerReferences {
+		switch ref.Kind {
+		case "ReplicaSet":
+			rsID, rsOwners := fetchTopoObj[appsv1.ReplicaSet](ctx, r, g, CacheResourceReplicaSets, "ReplicaSet", ns, ref.Name, 3, c.AppsV1().ReplicaSets(ns))
+			g.addEdge(rsID, rootID, "manages")
+			linkOwners(rsID, rsOwners, "Deployment", func(up string) {
+				linkTopoOwner[appsv1.Deployment](ctx, r, c, dyn, g, CacheResourceDeployments, "Deployment", ns, up, rsID, c.AppsV1().Deployments(ns), visited)
+			})
+		case "Job":
+			jID, jobOwners := fetchTopoObj[batchv1.Job](ctx, r, g, CacheResourceJobs, "Job", ns, ref.Name, 2, c.BatchV1().Jobs(ns))
+			if len(jobOwners) > 0 {
+				n := g.nodeMap[jID]
+				n.Layer = 3
+				g.nodeMap[jID] = n
+			}
+			g.addEdge(jID, rootID, "manages")
+			linkOwners(jID, jobOwners, "CronJob", func(up string) {
+				linkTopoOwner[batchv1.CronJob](ctx, r, c, dyn, g, CacheResourceCronJobs, "CronJob", ns, up, jID, c.BatchV1().CronJobs(ns), visited)
+			})
+		case "StatefulSet":
+			linkTopoOwner[appsv1.StatefulSet](ctx, r, c, dyn, g, CacheResourceStatefulSets, "StatefulSet", ns, ref.Name, rootID, c.AppsV1().StatefulSets(ns), visited)
+		case "DaemonSet":
+			linkTopoOwner[appsv1.DaemonSet](ctx, r, c, dyn, g, CacheResourceDaemonSets, "DaemonSet", ns, ref.Name, rootID, c.AppsV1().DaemonSets(ns), visited)
+		default:
+			attachUpstreamOwners(ctx, c, dyn, g, ns, rootID, []metav1.OwnerReference{ref}, 2, 4, visited)
+		}
+	}
+	if len(pod.Labels) > 0 {
+		topoAttachServicesAndIngresses(ctx, r, g, ns, rootID, func(sel labels.Selector) bool { return sel.Matches(labels.Set(pod.Labels)) })
+	}
+	attachPodSpecDependencies(g, rootID, ns, &pod.Spec)
+	return g.build(rootID), nil
+}
+
+// GetCustomObjectTopology 构建以指定 CRD CustomObject 为中心的多层资源关系拓扑图。
+func GetCustomObjectTopology(ctx context.Context, c kubernetes.Interface, dyn dynamic.Interface, crd CRDSummary, ver, ns, name string) (WorkloadTopology, error) {
+	return GetCustomObjectTopologyWithCache(ctx, c, nil, dyn, crd, ver, ns, name)
+}
+
+// GetCustomObjectTopologyWithCache 优先使用 Per-Cluster Informer 缓存构建 CRD CR 关系拓扑。
+func GetCustomObjectTopologyWithCache(ctx context.Context, c kubernetes.Interface, cc *ClusterCache, dyn dynamic.Interface, crd CRDSummary, ver, ns, name string) (WorkloadTopology, error) {
+	if name = strings.TrimSpace(name); name == "" {
+		return WorkloadTopology{}, fmt.Errorf("custom object name is required")
+	}
+	cr, err := resolveCRDClient(dyn, crd, ver, ns, false)
+	return flatMapErr(cr, err, func(cr crdClient) (WorkloadTopology, error) {
+		obj, err := cr.ri.Get(ctx, name, metav1.GetOptions{})
+		return mapErr(obj, err, func(obj *uObj) WorkloadTopology {
+			g, crKind, crNS, crUID, crName, crStatusRaw := newTopoGraph(), cmp.Or(obj.GetKind(), crd.Kind), obj.GetNamespace(), obj.GetUID(), obj.GetName(), extractCustomObjectStatus(obj)
+			rootID := g.addNode(TopologyNode{Kind: crKind, Name: crName, Namespace: crNS, Status: crTopologyStatus(crStatusRaw), Subtitle: cond(crStatusRaw != "", fmt.Sprintf("%s · %s", crStatusRaw, obj.GetAPIVersion()), obj.GetAPIVersion()), Layer: 1, CRDName: crd.Name, CRDVersion: cr.gvr.Version})
+			attachUpstreamOwners(ctx, c, dyn, g, crNS, rootID, obj.GetOwnerReferences(), 0, 4, map[string]bool{rootID: true})
+			cs, queryNS, r := crNS == "", cond(crNS == "", metav1.NamespaceAll, crNS), newTopoReader(c, cc)
+			if cc != nil {
+				prewarm := []CacheResource{CacheResourceDeployments, CacheResourceStatefulSets, CacheResourceDaemonSets, CacheResourceCronJobs, CacheResourceReplicaSets, CacheResourceJobs, CacheResourcePods, CacheResourceServices, CacheResourceIngresses, CacheResourcePVCs}
+				r.prewarm(ctx, cond(cs, prewarm, append(prewarm, CacheResourceConfigMaps))...)
+			}
+			var (
+				depList []*appsv1.Deployment
+				stsList []*appsv1.StatefulSet
+				dsList  []*appsv1.DaemonSet
+				cjList  []*batchv1.CronJob
+				rsList  []*appsv1.ReplicaSet
+				jobList []*batchv1.Job
+				podList []*corev1.Pod
+				svcList []*corev1.Service
+				ingList []*networkingv1.Ingress
+				cmList  []*corev1.ConfigMap
+				secList []*corev1.Secret
+				pvcList []*corev1.PersistentVolumeClaim
+			)
+			tasks := []func(){
+				topoTask(ctx, r, CacheResourceDeployments, queryNS, cs, c.AppsV1().Deployments(queryNS), &depList), topoTask(ctx, r, CacheResourceStatefulSets, queryNS, cs, c.AppsV1().StatefulSets(queryNS), &stsList),
+				topoTask(ctx, r, CacheResourceDaemonSets, queryNS, cs, c.AppsV1().DaemonSets(queryNS), &dsList), topoTask(ctx, r, CacheResourceCronJobs, queryNS, cs, c.BatchV1().CronJobs(queryNS), &cjList),
+				topoTask(ctx, r, CacheResourceReplicaSets, queryNS, cs, c.AppsV1().ReplicaSets(queryNS), &rsList), topoTask(ctx, r, CacheResourceJobs, queryNS, cs, c.BatchV1().Jobs(queryNS), &jobList),
+				topoTask(ctx, r, CacheResourcePods, queryNS, cs, c.CoreV1().Pods(queryNS), &podList), topoTask(ctx, r, CacheResourceServices, queryNS, cs, c.CoreV1().Services(queryNS), &svcList),
+				topoTask(ctx, r, CacheResourceIngresses, queryNS, cs, c.NetworkingV1().Ingresses(queryNS), &ingList), topoTask(ctx, r, CacheResourcePVCs, queryNS, cs, c.CoreV1().PersistentVolumeClaims(queryNS), &pvcList),
+			}
+			if !cs {
+				tasks = append(tasks, topoTask(ctx, r, CacheResourceConfigMaps, queryNS, false, c.CoreV1().ConfigMaps(queryNS), &cmList), topoTask(ctx, r, "", queryNS, false, c.CoreV1().Secrets(queryNS), &secList))
+			}
+			runParallel(tasks...)
+			ownedByCR := func(refs []metav1.OwnerReference) bool { return isOwnedByCR(refs, crUID, crKind, crName) }
+			depUIDs, cjUIDs, podOwnerUIDs := map[types.UID]string{}, map[types.UID]string{}, map[types.UID]string{crUID: rootID}
+			addOwnedTopo(g, rootID, depList, ownedByCR, depUIDs)
+			addOwnedTopo(g, rootID, stsList, ownedByCR, podOwnerUIDs)
+			addOwnedTopo(g, rootID, dsList, ownedByCR, podOwnerUIDs)
+			addOwnedTopo(g, rootID, cjList, ownedByCR, cjUIDs)
+			topoAttachReplicaSets(g, rsList, func(rs *appsv1.ReplicaSet) string {
+				return cond(ownedByCR(rs.OwnerReferences), rootID, findOwnerNodeID(rs.OwnerReferences, depUIDs))
+			}, podOwnerUIDs)
+			for _, job := range jobList {
+				owned := ownedByCR(job.OwnerReferences)
+				if parentID := cond(owned, rootID, findOwnerNodeID(job.OwnerReferences, cjUIDs)); parentID != "" {
+					jID := g.add("Job", job.Namespace, job.Name, topoJobStatus(job), fmt.Sprintf("Active %d · Succeeded %d", job.Status.Active, job.Status.Succeeded), cond(owned, 2, 3))
+					g.addEdge(parentID, jID, "owns")
+					podOwnerUIDs[job.UID] = jID
+				}
+			}
+			matchedPods := topoAttachPods(g, podList, podOwnerUIDs, func(p *corev1.Pod, disp string) string {
+				return cond(p.Status.Phase == corev1.PodRunning, cond(disp != "Running", "warning", "healthy"), cmp.Or(crdPodTopoStatus[p.Status.Phase], "healthy"))
+			}, true, true)
+			matchedServices := make(map[string]string)
+			for _, svc := range svcList {
+				owned, selPodIDs := ownedByCR(svc.OwnerReferences), []string(nil)
+				if len(svc.Spec.Selector) > 0 {
+					sel := labels.SelectorFromSet(svc.Spec.Selector)
+					for _, p := range matchedPods {
+						if p.Namespace == svc.Namespace && sel.Matches(labels.Set(p.Labels)) {
+							selPodIDs = append(selPodIDs, topoNodeID("Pod", p.Namespace, p.Name))
+						}
+					}
+				}
+				if owned || len(selPodIDs) > 0 {
+					sID := topoServiceNode(g, svc, 2)
+					if owned {
+						g.addEdge(rootID, sID, "owns")
+					}
+					for _, pid := range selPodIDs {
+						g.addEdge(sID, pid, "selects")
+					}
+					matchedServices[svc.Namespace+"/"+svc.Name] = sID
+				}
+			}
+			topoAttachIngresses(g, ingList, matchedServices, func(ns, svcName string) string { return ns + "/" + svcName }, rootID, func(ing *networkingv1.Ingress) bool { return ownedByCR(ing.OwnerReferences) })
+			addOwnedTopo(g, rootID, cmList, ownedByCR, nil)
+			addOwnedTopo(g, rootID, secList, ownedByCR, nil)
+			addOwnedTopo(g, rootID, pvcList, ownedByCR, nil)
+			return g.build(rootID)
+		})
+	})
+}
+func addOwnedTopo[T metav1.Object](g *topologyGraphBuilder, rootID string, items []T, isOwned func([]metav1.OwnerReference) bool, uidMap map[types.UID]string) {
+	for _, item := range items {
+		if isOwned(item.GetOwnerReferences()) {
+			id := topoAddObj(g, item)
+			g.addEdge(rootID, id, "owns")
+			if uidMap != nil {
+				uidMap[item.GetUID()] = id
+			}
+		}
+	}
+}
+func isOwnedByCR(refs []metav1.OwnerReference, crUID types.UID, crKind, crName string) bool {
+	return slices.ContainsFunc(refs, func(ref metav1.OwnerReference) bool {
+		return cond(crUID != "", ref.UID == crUID, ref.Kind == crKind && ref.Name == crName)
+	})
+}
+func findOwnerNodeID(refs []metav1.OwnerReference, ownerMap map[types.UID]string) string {
+	for _, ref := range refs {
+		if id := ownerMap[ref.UID]; id != "" {
+			return id
+		}
+	}
+	return ""
+}
+func crTopologyStatus(raw string) string {
+	s := strings.ToLower(strings.TrimSpace(raw))
+	has := func(keys ...string) bool {
+		return slices.ContainsFunc(keys, func(k string) bool { return strings.Contains(s, k) })
+	}
+	return cond(s == "", "neutral", cond(has("ready", "running", "active", "bound", "succeeded"), "healthy", cond(has("fail", "error", "unavail", "crash"), "error", "warning")))
+}
+func attachUpstreamOwners(ctx context.Context, c kubernetes.Interface, dyn dynamic.Interface, g *topologyGraphBuilder, ns, childID string, refs []metav1.OwnerReference, layer, remainingDepth int, visited map[string]bool) {
+	if remainingDepth <= 0 {
 		return
 	}
 	for _, ref := range refs {
-		ownerKind := strings.TrimSpace(ref.Kind)
-		ownerName := strings.TrimSpace(ref.Name)
+		ownerKind, ownerName := strings.TrimSpace(ref.Kind), strings.TrimSpace(ref.Name)
 		if ownerKind == "" || ownerName == "" {
 			continue
 		}
-		ownerNS := namespace
-		ownerStatus := "neutral"
-		ownerSubtitle := strings.TrimSpace(ref.APIVersion)
-		ownerCRDName := ""
-		ownerCRDVersion := ""
+		ownerNS, ownerStatus, ownerSub, ownerCRDName, ownerCRDVer := ns, "neutral", strings.TrimSpace(ref.APIVersion), "", ""
 		var nextOwners []metav1.OwnerReference
-
-		if dynClient != nil && client != nil && ref.APIVersion != "" {
-			if gvr, namespaced, ok := resolveOwnerGVR(client, ref.APIVersion, ownerKind); ok {
-				if gvr.Group != "" {
-					ownerCRDName = gvr.Resource + "." + gvr.Group
-					ownerCRDVersion = gvr.Version
-				}
-				var resClient dynamic.ResourceInterface
-				if namespaced && namespace != "" {
-					resClient = dynClient.Resource(gvr).Namespace(namespace)
-				} else {
-					ownerNS = ""
-					resClient = dynClient.Resource(gvr)
-				}
-				if obj, err := resClient.Get(ctx, ownerName, metav1.GetOptions{}); err == nil {
-					if rawStatus := extractCustomObjectStatus(obj); rawStatus != "" {
-						ownerStatus = crTopologyStatus(rawStatus)
-						ownerSubtitle = fmt.Sprintf("%s · %s", rawStatus, ref.APIVersion)
+		if dyn != nil && c != nil && ref.APIVersion != "" {
+			if gv, err := schema.ParseGroupVersion(ref.APIVersion); err == nil {
+				if resList, err := c.Discovery().ServerResourcesForGroupVersion(ref.APIVersion); err == nil && resList != nil {
+					if i := slices.IndexFunc(resList.APIResources, func(r metav1.APIResource) bool { return r.Kind == ownerKind && !strings.Contains(r.Name, "/") }); i >= 0 {
+						r := resList.APIResources[i]
+						gvr := gv.WithResource(r.Name)
+						if gvr.Group != "" {
+							ownerCRDName, ownerCRDVer = gvr.Resource+"."+gvr.Group, gvr.Version
+						}
+						var rc dynamic.ResourceInterface = dyn.Resource(gvr)
+						if r.Namespaced && ns != "" {
+							rc = dyn.Resource(gvr).Namespace(ns)
+						} else {
+							ownerNS = ""
+						}
+						if obj, err := rc.Get(ctx, ownerName, metav1.GetOptions{}); err == nil {
+							if rawStatus := extractCustomObjectStatus(obj); rawStatus != "" {
+								ownerStatus, ownerSub = crTopologyStatus(rawStatus), fmt.Sprintf("%s · %s", rawStatus, ref.APIVersion)
+							}
+							nextOwners = obj.GetOwnerReferences()
+						}
 					}
-					nextOwners = obj.GetOwnerReferences()
 				}
 			}
 		}
-
-		ownerID := topoNodeID(ownerKind, ownerNS, ownerName)
-		g.addNode(TopologyNode{
-			ID:         ownerID,
-			Kind:       ownerKind,
-			Name:       ownerName,
-			Namespace:  ownerNS,
-			Status:     ownerStatus,
-			Subtitle:   ownerSubtitle,
-			Layer:      layer,
-			CRDName:    ownerCRDName,
-			CRDVersion: ownerCRDVersion,
-		})
+		ownerID := g.addNode(TopologyNode{Kind: ownerKind, Name: ownerName, Namespace: ownerNS, Status: ownerStatus, Subtitle: ownerSub, Layer: layer, CRDName: ownerCRDName, CRDVersion: ownerCRDVer})
 		g.addEdge(ownerID, childID, "owns")
-
-		if visited[ownerID] {
-			continue
-		}
-		visited[ownerID] = true
-		if len(nextOwners) > 0 {
-			nextLayer := layer - 1
-			if layer >= 0 {
-				nextLayer = -1
-			}
-			attachUpstreamOwners(ctx, client, dynClient, g, namespace, ownerID, nextOwners, nextLayer, remainingDepth-1, visited)
+		if !visited[ownerID] {
+			visited[ownerID] = true
+			attachUpstreamOwners(ctx, c, dyn, g, ns, ownerID, nextOwners, min(layer-1, -1), remainingDepth-1, visited)
 		}
 	}
 }
-
-func resolveOwnerGVR(client kubernetes.Interface, apiVersion, kind string) (schema.GroupVersionResource, bool, bool) {
-	gv, err := schema.ParseGroupVersion(apiVersion)
-	if err != nil {
-		return schema.GroupVersionResource{}, false, false
+func optName[T any](p *T, fn func(*T) string) string {
+	if p == nil {
+		return ""
 	}
-	resList, err := client.Discovery().ServerResourcesForGroupVersion(apiVersion)
-	if err != nil || resList == nil {
-		return schema.GroupVersionResource{}, false, false
-	}
-	for _, r := range resList.APIResources {
-		if r.Kind == kind && !strings.Contains(r.Name, "/") {
-			return gv.WithResource(r.Name), r.Namespaced, true
-		}
-	}
-	return schema.GroupVersionResource{}, false, false
+	return fn(p)
 }
-
-func attachPodSpecDependencies(g *topologyGraphBuilder, sourceID, namespace string, spec *corev1.PodSpec) {
+func attachPodSpecDependencies(g *topologyGraphBuilder, sourceID, ns string, spec *corev1.PodSpec) {
 	if spec == nil {
 		return
 	}
 	addDep := func(kind, depName, edgeLabel string) {
-		depName = strings.TrimSpace(depName)
-		if depName == "" {
-			return
+		if depName = strings.TrimSpace(depName); depName != "" {
+			g.addEdge(sourceID, g.add(kind, ns, depName, "neutral", "", 5), edgeLabel)
 		}
-		id := topoNodeID(kind, namespace, depName)
-		g.addNode(TopologyNode{
-			ID:        id,
-			Kind:      kind,
-			Name:      depName,
-			Namespace: namespace,
-			Status:    "neutral",
-			Layer:     5,
-		})
-		g.addEdge(sourceID, id, edgeLabel)
 	}
-
-	for _, vol := range spec.Volumes {
-		if vol.ConfigMap != nil {
-			addDep("ConfigMap", vol.ConfigMap.Name, "mounts")
-		}
-		if vol.Secret != nil {
-			addDep("Secret", vol.Secret.SecretName, "mounts")
-		}
-		if vol.PersistentVolumeClaim != nil {
-			addDep("PVC", vol.PersistentVolumeClaim.ClaimName, "mounts")
-		}
+	for _, v := range spec.Volumes {
+		addDep("ConfigMap", optName(v.ConfigMap, func(x *corev1.ConfigMapVolumeSource) string { return x.Name }), "mounts")
+		addDep("Secret", optName(v.Secret, func(x *corev1.SecretVolumeSource) string { return x.SecretName }), "mounts")
+		addDep("PVC", optName(v.PersistentVolumeClaim, func(x *corev1.PersistentVolumeClaimVolumeSource) string { return x.ClaimName }), "mounts")
 	}
 	for _, ips := range spec.ImagePullSecrets {
 		addDep("Secret", ips.Name, "pullSecret")
 	}
-	allContainers := make([]corev1.Container, 0, len(spec.InitContainers)+len(spec.Containers))
-	allContainers = append(allContainers, spec.InitContainers...)
-	allContainers = append(allContainers, spec.Containers...)
-	for _, c := range allContainers {
+	for _, c := range slices.Concat(spec.InitContainers, spec.Containers) {
 		for _, ef := range c.EnvFrom {
-			if ef.ConfigMapRef != nil {
-				addDep("ConfigMap", ef.ConfigMapRef.Name, "env")
-			}
-			if ef.SecretRef != nil {
-				addDep("Secret", ef.SecretRef.Name, "env")
-			}
+			addDep("ConfigMap", optName(ef.ConfigMapRef, func(x *corev1.ConfigMapEnvSource) string { return x.Name }), "env")
+			addDep("Secret", optName(ef.SecretRef, func(x *corev1.SecretEnvSource) string { return x.Name }), "env")
 		}
-		for _, env := range c.Env {
-			if env.ValueFrom == nil {
-				continue
-			}
-			if env.ValueFrom.ConfigMapKeyRef != nil {
-				addDep("ConfigMap", env.ValueFrom.ConfigMapKeyRef.Name, "env")
-			}
-			if env.ValueFrom.SecretKeyRef != nil {
-				addDep("Secret", env.ValueFrom.SecretKeyRef.Name, "env")
+		for _, e := range c.Env {
+			if vf := e.ValueFrom; vf != nil {
+				addDep("ConfigMap", optName(vf.ConfigMapKeyRef, func(x *corev1.ConfigMapKeySelector) string { return x.Name }), "env")
+				addDep("Secret", optName(vf.SecretKeyRef, func(x *corev1.SecretKeySelector) string { return x.Name }), "env")
 			}
 		}
 	}

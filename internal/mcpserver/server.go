@@ -22,7 +22,7 @@ const (
 	protocolVersion = "2025-03-26"
 	serverName      = "aero-kube-mcp"
 	serverVersion   = "1.0.0"
-	maxMCPBodyBytes = 4 << 20 // 4 MiB
+	maxMCPBodyBytes = 4 << 20
 )
 
 // Authorizer 抽象 MCP 层所需的 RBAC 身份与权限校验接口。
@@ -49,12 +49,10 @@ type ClusterService interface {
 	GetNodeSSHProfile(ctx context.Context, clusterID, nodeName string) (model.NodeSSHProfile, error)
 	ListNodeSSHFiles(ctx context.Context, clusterID, nodeName, dirPath string) (model.RemoteFileListResult, error)
 	ExecNodeSSHCommand(ctx context.Context, clusterID, nodeName, command string, timeoutSeconds int) (model.RemoteCommandResult, error)
-
 	ListNamespaces(ctx context.Context, clusterID string, query model.NamespaceQuery) (model.RBACPage[model.ClusterNamespace], error)
 	GetNamespace(ctx context.Context, clusterID string, name string) (model.ClusterNamespaceDetail, error)
 	CreateNamespace(ctx context.Context, clusterID string, input model.NamespaceCreateInput) (model.ClusterNamespaceDetail, error)
 	UpdateNamespaceQuota(ctx context.Context, clusterID string, name string, input model.NamespaceQuotaConfig) (model.ClusterNamespaceDetail, error)
-
 	ListWorkloads(ctx context.Context, clusterID, namespace, kind string, query model.ResourceListQuery) (model.RBACPage[model.WorkloadItem], error)
 	GetWorkload(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadDetail, error)
 	GetWorkloadTopology(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadTopology, error)
@@ -65,7 +63,6 @@ type ClusterService interface {
 	TriggerCronJob(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadItem, error)
 	RollbackDeployment(ctx context.Context, clusterID, namespace, name string, input model.WorkloadRollbackInput) (model.WorkloadItem, error)
 	DeleteWorkload(ctx context.Context, clusterID, namespace, kind, name string) error
-
 	ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error)
 	GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error)
 	GetPodTopology(ctx context.Context, clusterID, namespace, podName string) (model.WorkloadTopology, error)
@@ -75,7 +72,6 @@ type ClusterService interface {
 	ListPodFiles(ctx context.Context, clusterID, namespace, podName, container, dirPath string) (model.RemoteFileListResult, error)
 	ExecPodCommand(ctx context.Context, clusterID, namespace, podName, container, command string, timeoutSeconds int) (model.RemoteCommandResult, error)
 	ListEvents(ctx context.Context, clusterID, namespace string, query model.EventQuery) (model.RBACPage[model.K8sEventItem], error)
-
 	ListServices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceItem], error)
 	GetService(ctx context.Context, clusterID, namespace, name string) (model.ServiceDetail, error)
 	DeleteService(ctx context.Context, clusterID, namespace, name string) error
@@ -105,13 +101,11 @@ type ClusterService interface {
 	ListHTTPRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HTTPRouteItem], error)
 	GetHTTPRoute(ctx context.Context, clusterID, namespace, name string) (model.HTTPRouteDetail, error)
 	DeleteHTTPRoute(ctx context.Context, clusterID, namespace, name string) error
-
 	ListCRDs(ctx context.Context, clusterID string, query model.CRDQuery) (model.RBACPage[model.CRDItem], error)
 	ListCustomObjects(ctx context.Context, clusterID, crdName string, query model.CustomObjectQuery) (model.RBACPage[model.CustomObjectItem], error)
 	GetCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.CustomObjectDetail, error)
 	GetCustomObjectTopology(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.WorkloadTopology, error)
 	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
-
 	ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error)
 }
 
@@ -137,11 +131,7 @@ type Server struct {
 
 // New 创建并初始化注册全量平台运维工具的 MCP Server。
 func New(auth Authorizer, clusters ClusterService) *Server {
-	s := &Server{
-		auth:     auth,
-		clusters: clusters,
-		toolMap:  make(map[string]toolDefinition),
-	}
+	s := &Server{auth: auth, clusters: clusters, toolMap: make(map[string]toolDefinition)}
 	s.registerDefaultTools()
 	return s
 }
@@ -174,50 +164,48 @@ func (s *Server) CallTool(ctx context.Context, name string, args map[string]any)
 		return "", true, fmt.Errorf("marshal tool args: %w", err)
 	}
 	res := s.callTool(ctx, name, rawArgs)
-	var sb strings.Builder
+	var parts []string
 	for _, item := range res.Content {
 		if item.Text != "" {
-			if sb.Len() > 0 {
-				sb.WriteByte('\n')
-			}
-			sb.WriteString(item.Text)
+			parts = append(parts, item.Text)
 		}
 	}
-	return sb.String(), res.IsError, nil
+	return strings.Join(parts, "\n"), res.IsError, nil
 }
 
-type rpcRequest struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params,omitempty"`
-}
+type (
+	rpcRequest struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id,omitempty"`
+		Method  string          `json:"method"`
+		Params  json.RawMessage `json:"params,omitempty"`
+	}
+	rpcError struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+	}
+	rpcResponse struct {
+		JSONRPC string          `json:"jsonrpc"`
+		ID      json.RawMessage `json:"id,omitempty"`
+		Result  any             `json:"result,omitempty"`
+		Error   *rpcError       `json:"error,omitempty"`
+	}
+	callToolParams struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+	}
+	toolContent struct {
+		Type string `json:"type"`
+		Text string `json:"text"`
+	}
+	callToolResult struct {
+		Content []toolContent `json:"content"`
+		IsError bool          `json:"isError,omitempty"`
+	}
+)
 
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
-}
-
-type rpcResponse struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id,omitempty"`
-	Result  any             `json:"result,omitempty"`
-	Error   *rpcError       `json:"error,omitempty"`
-}
-
-type callToolParams struct {
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
-}
-
-type toolContent struct {
-	Type string `json:"type"`
-	Text string `json:"text"`
-}
-
-type callToolResult struct {
-	Content []toolContent `json:"content"`
-	IsError bool          `json:"isError,omitempty"`
+func writeRPC(c *gin.Context, status int, id json.RawMessage, result any, err *rpcError) {
+	c.JSON(status, rpcResponse{JSONRPC: "2.0", ID: id, Result: result, Error: err})
 }
 
 func (s *Server) handleHTTP(c *gin.Context) {
@@ -226,131 +214,73 @@ func (s *Server) handleHTTP(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	case http.MethodGet:
-		// Streamable HTTP 规范允许无 SSE 会话时返回 405 Method Not Allowed。
 		c.Status(http.StatusMethodNotAllowed)
 		return
 	}
-
 	body, err := io.ReadAll(io.LimitReader(c.Request.Body, maxMCPBodyBytes+1))
 	if err != nil {
-		c.JSON(http.StatusBadRequest, rpcResponse{
-			JSONRPC: "2.0",
-			Error:   &rpcError{Code: -32700, Message: "读取请求体失败"},
-		})
+		writeRPC(c, http.StatusBadRequest, nil, nil, &rpcError{Code: -32700, Message: "读取请求体失败"})
 		return
 	}
 	if len(body) > maxMCPBodyBytes {
-		c.JSON(http.StatusRequestEntityTooLarge, rpcResponse{
-			JSONRPC: "2.0",
-			Error:   &rpcError{Code: -32600, Message: "请求体超过大小限制"},
-		})
+		writeRPC(c, http.StatusRequestEntityTooLarge, nil, nil, &rpcError{Code: -32600, Message: "请求体超过大小限制"})
 		return
 	}
-
 	var req rpcRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		c.JSON(http.StatusBadRequest, rpcResponse{
-			JSONRPC: "2.0",
-			Error:   &rpcError{Code: -32700, Message: "JSON-RPC 解析失败"},
-		})
+	if json.Unmarshal(body, &req) != nil {
+		writeRPC(c, http.StatusBadRequest, nil, nil, &rpcError{Code: -32700, Message: "JSON-RPC 解析失败"})
 		return
 	}
-	if req.JSONRPC == "" {
-		req.JSONRPC = "2.0"
-	}
-
-	// JSON-RPC Notification（无 id）按规范返回 202 Accepted。
-	if len(req.ID) == 0 || string(req.ID) == "null" {
-		if req.Method == "notifications/initialized" || strings.HasPrefix(req.Method, "notifications/") {
-			c.Status(http.StatusAccepted)
-			return
-		}
+	if (len(req.ID) == 0 || string(req.ID) == "null") && strings.HasPrefix(req.Method, "notifications/") {
+		c.Status(http.StatusAccepted)
+		return
 	}
 
 	ctx := c.Request.Context()
 	switch req.Method {
 	case "initialize":
-		c.JSON(http.StatusOK, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result: map[string]any{
-				"protocolVersion": protocolVersion,
-				"capabilities": map[string]any{
-					"tools": map[string]any{
-						"listChanged": false,
-					},
-				},
-				"serverInfo": map[string]any{
-					"name":    serverName,
-					"version": serverVersion,
-				},
-			},
-		})
+		writeRPC(c, http.StatusOK, req.ID, map[string]any{
+			"protocolVersion": protocolVersion,
+			"capabilities":    map[string]any{"tools": map[string]any{"listChanged": false}},
+			"serverInfo":      map[string]any{"name": serverName, "version": serverVersion},
+		}, nil)
 	case "ping":
-		c.JSON(http.StatusOK, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result:  map[string]any{},
-		})
+		writeRPC(c, http.StatusOK, req.ID, map[string]any{}, nil)
 	case "tools/list":
 		tools, err := s.listAuthorizedTools(ctx)
 		if err != nil {
-			c.JSON(http.StatusOK, rpcResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &rpcError{Code: -32603, Message: err.Error()},
-			})
+			writeRPC(c, http.StatusOK, req.ID, nil, &rpcError{Code: -32603, Message: err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result:  map[string]any{"tools": tools},
-		})
+		writeRPC(c, http.StatusOK, req.ID, map[string]any{"tools": tools}, nil)
 	case "tools/call":
 		var params callToolParams
-		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
-			c.JSON(http.StatusOK, rpcResponse{
-				JSONRPC: "2.0",
-				ID:      req.ID,
-				Error:   &rpcError{Code: -32602, Message: "tools/call 参数非法"},
-			})
+		if json.Unmarshal(req.Params, &params) != nil || strings.TrimSpace(params.Name) == "" {
+			writeRPC(c, http.StatusOK, req.ID, nil, &rpcError{Code: -32602, Message: "tools/call 参数非法"})
 			return
 		}
-		res := s.callTool(ctx, params.Name, params.Arguments)
-		c.JSON(http.StatusOK, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Result:  res,
-		})
+		writeRPC(c, http.StatusOK, req.ID, s.callTool(ctx, params.Name, params.Arguments), nil)
 	default:
-		c.JSON(http.StatusOK, rpcResponse{
-			JSONRPC: "2.0",
-			ID:      req.ID,
-			Error:   &rpcError{Code: -32601, Message: fmt.Sprintf("不支持的方法: %s", req.Method)},
-		})
+		writeRPC(c, http.StatusOK, req.ID, nil, &rpcError{Code: -32601, Message: fmt.Sprintf("不支持的方法: %s", req.Method)})
 	}
 }
 
 func (s *Server) listAuthorizedTools(ctx context.Context) ([]ToolDescriptor, error) {
-	if s.auth == nil {
-		out := make([]ToolDescriptor, 0, len(s.tools))
-		for _, t := range s.tools {
+	var perms []string
+	if s.auth != nil {
+		identity, err := s.auth.Me(ctx)
+		if err != nil {
+			return nil, err
+		}
+		perms = identity.Permissions
+	}
+	out := make([]ToolDescriptor, 0, len(s.tools))
+	for _, t := range s.tools {
+		if s.auth == nil || t.permission == "" || slices.Contains(perms, t.permission) {
 			out = append(out, t.descriptor)
 		}
-		return out, nil
 	}
-	identity, err := s.auth.Me(ctx)
-	if err != nil {
-		return nil, err
-	}
-	allowed := make([]ToolDescriptor, 0, len(s.tools))
-	for _, t := range s.tools {
-		if t.permission == "" || slices.Contains(identity.Permissions, t.permission) {
-			allowed = append(allowed, t.descriptor)
-		}
-	}
-	return allowed, nil
+	return out, nil
 }
 
 func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMessage) callToolResult {
@@ -381,16 +311,11 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	if err != nil {
 		return errorToolResult("序列化工具响应失败: " + err.Error())
 	}
-	return callToolResult{
-		Content: []toolContent{{Type: "text", Text: string(encoded)}},
-	}
+	return callToolResult{Content: []toolContent{{Type: "text", Text: string(encoded)}}}
 }
 
 func errorToolResult(msg string) callToolResult {
-	return callToolResult{
-		Content: []toolContent{{Type: "text", Text: msg}},
-		IsError: true,
-	}
+	return callToolResult{Content: []toolContent{{Type: "text", Text: msg}}, IsError: true}
 }
 
 func formatServiceError(err error) string {

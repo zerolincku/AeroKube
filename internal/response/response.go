@@ -35,7 +35,7 @@ func (e *AppError) Unwrap() error {
 }
 
 // New 创建应用错误。
-func New(status int, code string, message string, cause error) *AppError {
+func New(status int, code, message string, cause error) *AppError {
 	return &AppError{HTTPStatus: status, Code: code, Message: message, Cause: cause}
 }
 
@@ -67,9 +67,7 @@ type ErrorBody struct {
 }
 
 // Success 返回成功响应。
-func Success(c *gin.Context, data any) {
-	c.JSON(http.StatusOK, data)
-}
+func Success(c *gin.Context, data any) { c.JSON(http.StatusOK, data) }
 
 // Error 返回统一错误响应。
 func Error(c *gin.Context, err error) {
@@ -78,15 +76,7 @@ func Error(c *gin.Context, err error) {
 		appErr = Internal("服务器内部错误", err)
 	}
 	if appErr.HTTPStatus >= http.StatusInternalServerError {
-		slog.Error("request failed",
-			"request_id", c.GetString(requestIDKey),
-			"path", c.Request.URL.Path,
-			"err", err,
-		)
+		slog.Error("request failed", "request_id", c.GetString(requestIDKey), "path", c.Request.URL.Path, "err", err)
 	}
-	c.JSON(appErr.HTTPStatus, ErrorBody{
-		Code:      appErr.Code,
-		Message:   appErr.Message,
-		RequestID: c.GetString(requestIDKey),
-	})
+	c.JSON(appErr.HTTPStatus, ErrorBody{Code: appErr.Code, Message: appErr.Message, RequestID: c.GetString(requestIDKey)})
 }

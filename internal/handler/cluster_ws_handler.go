@@ -12,7 +12,6 @@ import (
 	"unicode/utf8"
 
 	"aero-kube/internal/model"
-	"aero-kube/internal/response"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
@@ -32,28 +31,17 @@ func checkWebSocketOrigin(r *http.Request) bool {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil || u.Host == "" {
-		return false
-	}
-	if u.Scheme != "http" && u.Scheme != "https" {
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
 	if strings.EqualFold(u.Host, r.Host) {
 		return true
 	}
-	// Release 模式下严格禁止跨站 localhost/127.0.0.1 来源，仅开发/测试模式放行本地调试前端。
-	if gin.Mode() == gin.ReleaseMode {
-		return false
-	}
 	host := u.Hostname()
-	return host == "localhost" || host == "127.0.0.1"
+	return gin.Mode() != gin.ReleaseMode && (host == "localhost" || host == "127.0.0.1")
 }
 
-var podExecUpgrader = websocket.Upgrader{
-	ReadBufferSize:  4096,
-	WriteBufferSize: 4096,
-	CheckOrigin:     checkWebSocketOrigin,
-}
+var podExecUpgrader = websocket.Upgrader{ReadBufferSize: 4096, WriteBufferSize: 4096, CheckOrigin: checkWebSocketOrigin}
 
 type wsExecInbound struct {
 	Type string `json:"type"`
@@ -63,18 +51,8 @@ type wsExecInbound struct {
 }
 
 type wsSSHAuthFrame struct {
-	Type           string `json:"type"`
-	Host           string `json:"host"`
-	Port           int    `json:"port"`
-	Username       string `json:"username"`
-	AuthType       string `json:"auth_type"`
-	Password       string `json:"password"`
-	PrivateKey     string `json:"private_key"`
-	Passphrase     string `json:"passphrase"`
-	Remember       bool   `json:"remember"`
-	UseSavedSecret bool   `json:"use_saved_secret"`
-	Cols           uint16 `json:"cols"`
-	Rows           uint16 `json:"rows"`
+	Type string `json:"type"`
+	model.NodeSSHInput
 }
 
 type wsExecOutbound struct {
@@ -103,17 +81,11 @@ func (w *wsOutputWriter) Write(p []byte) (int, error) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-
-	var data []byte
+	data := p
 	if len(w.pending) > 0 {
-		data = make([]byte, 0, len(w.pending)+len(p))
-		data = append(data, w.pending...)
-		data = append(data, p...)
+		data = append(append(make([]byte, 0, len(w.pending)+len(p)), w.pending...), p...)
 		w.pending = nil
-	} else {
-		data = p
 	}
-
 	split := len(data)
 	for back := 1; back <= 3 && back <= len(data); back++ {
 		if !utf8.FullRune(data[len(data)-back:]) {
@@ -144,202 +116,150 @@ func (w *wsOutputWriter) Flush() {
 	_ = w.writeFrameLocked(wsExecOutbound{Type: "output", Data: string(remaining)})
 }
 
+func startWSKeepalive(ctx context.Context, cancel context.CancelFunc, conn *websocket.Conn, writeMu *sync.Mutex) func() {
+	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(wsPongWait)) })
+	ticker := time.NewTicker(wsPingInterval)
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				writeMu.Lock()
+				err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
+				writeMu.Unlock()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	return ticker.Stop
+}
+
+func writeWSFrame(conn *websocket.Conn, writeMu *sync.Mutex, kind, data string) error {
+	writeMu.Lock()
+	defer writeMu.Unlock()
+	_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
+	return conn.WriteJSON(wsExecOutbound{Type: kind, Data: data})
+}
+
+func runWSTerminalSession(parentCtx context.Context, conn *websocket.Conn, writeMu *sync.Mutex, run func(context.Context, io.Reader, io.Writer, <-chan model.TerminalSize) error) {
+	sessCtx, cancel := context.WithCancel(parentCtx)
+	defer cancel()
+	conn.SetReadLimit(64 << 10)
+	stdinReader, stdinWriter := io.Pipe()
+	defer func() { _ = stdinReader.Close() }()
+	resizeCh := make(chan model.TerminalSize, 8)
+	outWriter := &wsOutputWriter{mu: writeMu, conn: conn}
+	defer startWSKeepalive(sessCtx, cancel, conn, writeMu)()
+
+	go func() {
+		defer func() { _ = stdinWriter.Close(); close(resizeCh); cancel() }()
+		for {
+			_, raw, err := conn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var msg wsExecInbound
+			if json.Unmarshal(raw, &msg) != nil {
+				_, _ = stdinWriter.Write(raw)
+				continue
+			}
+			switch msg.Type {
+			case "input":
+				if msg.Data != "" {
+					if _, err := stdinWriter.Write([]byte(msg.Data)); err != nil {
+						return
+					}
+				}
+			case "resize":
+				if msg.Cols > 0 && msg.Rows > 0 {
+					select {
+					case resizeCh <- model.TerminalSize{Cols: msg.Cols, Rows: msg.Rows}:
+					default:
+					}
+				}
+			}
+		}
+	}()
+
+	err := run(sessCtx, stdinReader, outWriter, resizeCh)
+	outWriter.Flush()
+	if err != nil && sessCtx.Err() == nil {
+		_ = writeWSFrame(conn, writeMu, "error", err.Error())
+	} else {
+		_ = writeWSFrame(conn, writeMu, "exit", "session closed")
+	}
+}
+
 func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm PermissionGuard) {
-	// 节点 SSH 记忆配置查询与清除（仅返回非敏感元信息，绝不回显密码或私钥）
+	s := h.service
 	clusters.GET("/:clusterId/nodes/:nodeName/ssh/profile", perm("nodes.ssh"), func(ctx *gin.Context) {
-		clusterID, ok := parseClusterUUID(ctx)
-		if !ok {
-			return
+		if cid, node, ok := parseClusterAndParam(ctx, "nodeName", 0, "节点名称不能为空"); ok {
+			res, err := s.GetNodeSSHProfile(ctx.Request.Context(), cid, node)
+			writeResult(ctx, http.StatusOK, res, err)
 		}
-		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
-		if nodeName == "" {
-			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
-			return
-		}
-		res, err := h.service.GetNodeSSHProfile(ctx.Request.Context(), clusterID, nodeName)
-		writeResult(ctx, http.StatusOK, res, err)
 	})
-
 	clusters.DELETE("/:clusterId/nodes/:nodeName/ssh/profile", perm("nodes.ssh"), func(ctx *gin.Context) {
-		clusterID, ok := parseClusterUUID(ctx)
-		if !ok {
-			return
+		if cid, node, ok := parseClusterAndParam(ctx, "nodeName", 0, "节点名称不能为空"); ok {
+			writeDeleted(ctx, s.DeleteNodeSSHProfile(ctx.Request.Context(), cid, node))
 		}
-		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
-		if nodeName == "" {
-			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
-			return
-		}
-		if err := h.service.DeleteNodeSSHProfile(ctx.Request.Context(), clusterID, nodeName); err != nil {
-			response.Error(ctx, err)
-			return
-		}
-		response.Success(ctx, gin.H{"deleted": true})
 	})
-
-	// 节点直连 WebSSH 终端（支持自定义主机 IP 与加密凭证记忆，凭证通过首帧传递不走 URL）
 	clusters.GET("/:clusterId/nodes/:nodeName/ssh", perm("nodes.ssh"), func(ctx *gin.Context) {
-		clusterID, ok := parseClusterUUID(ctx)
+		cid, node, ok := parseClusterAndParam(ctx, "nodeName", 0, "节点名称不能为空")
 		if !ok {
 			return
 		}
-		nodeName := strings.TrimSpace(ctx.Param("nodeName"))
-		if nodeName == "" {
-			response.Error(ctx, response.BadRequest("节点名称不能为空", nil))
-			return
-		}
-
 		conn, err := podExecUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
 		if err != nil {
 			return
 		}
 		defer func() { _ = conn.Close() }()
 		conn.SetReadLimit(256 << 10)
-
-		var writeMu sync.Mutex
-		sendFrame := func(kind, data string) {
-			writeMu.Lock()
-			defer writeMu.Unlock()
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			_ = conn.WriteJSON(wsExecOutbound{Type: kind, Data: data})
-		}
-
-		// 首帧握手容错循环：在 15s 超时内忽略先于 auth 到达的 resize 等控制帧，直到收到 auth 帧
-		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 		var (
-			authFrame   wsSSHAuthFrame
-			pendingCols uint16
-			pendingRows uint16
+			writeMu                  sync.Mutex
+			authFrame                wsSSHAuthFrame
+			pendingCols, pendingRows uint16
 		)
+		_ = conn.SetReadDeadline(time.Now().Add(15 * time.Second))
 		for {
 			_, raw, readErr := conn.ReadMessage()
 			if readErr != nil {
-				sendFrame("error", "等待 SSH 认证参数超时或连接已断开")
+				_ = writeWSFrame(conn, &writeMu, "error", "等待 SSH 认证参数超时或连接已断开")
 				return
 			}
 			var probe wsSSHAuthFrame
-			if err := json.Unmarshal(raw, &probe); err != nil {
-				sendFrame("error", "无效的 SSH 认证握手消息")
+			if json.Unmarshal(raw, &probe) != nil || (probe.Type != "resize" && probe.Type != "auth") {
+				_ = writeWSFrame(conn, &writeMu, "error", "无效的 SSH 认证握手消息")
 				return
 			}
 			if probe.Type == "resize" {
 				if probe.Cols > 0 && probe.Rows > 0 {
-					pendingCols = probe.Cols
-					pendingRows = probe.Rows
+					pendingCols, pendingRows = probe.Cols, probe.Rows
 				}
 				continue
 			}
-			if probe.Type != "auth" {
-				sendFrame("error", "无效的 SSH 认证握手消息")
-				return
-			}
 			authFrame = probe
-			if authFrame.Cols == 0 && pendingCols > 0 {
+			if authFrame.Cols == 0 {
 				authFrame.Cols = pendingCols
 			}
-			if authFrame.Rows == 0 && pendingRows > 0 {
+			if authFrame.Rows == 0 {
 				authFrame.Rows = pendingRows
 			}
 			break
 		}
-
-		sshCtx, cancel := context.WithCancel(ctx.Request.Context())
-		defer cancel()
-		conn.SetReadLimit(64 << 10)
-
-		stdinReader, stdinWriter := io.Pipe()
-		defer func() { _ = stdinReader.Close() }()
-		resizeCh := make(chan model.TerminalSize, 8)
-		outWriter := &wsOutputWriter{mu: &writeMu, conn: conn}
-
-		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		conn.SetPongHandler(func(string) error {
-			return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		runWSTerminalSession(ctx.Request.Context(), conn, &writeMu, func(sessCtx context.Context, stdin io.Reader, out io.Writer, resizeCh <-chan model.TerminalSize) error {
+			return s.SSHNode(sessCtx, cid, node, authFrame.NodeSSHInput, stdin, out, out, resizeCh)
 		})
-
-		pingTicker := time.NewTicker(wsPingInterval)
-		defer pingTicker.Stop()
-		go func() {
-			for {
-				select {
-				case <-sshCtx.Done():
-					return
-				case <-pingTicker.C:
-					writeMu.Lock()
-					err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
-					writeMu.Unlock()
-					if err != nil {
-						cancel()
-						return
-					}
-				}
-			}
-		}()
-
-		go func() {
-			defer func() {
-				_ = stdinWriter.Close()
-				close(resizeCh)
-				cancel()
-			}()
-			for {
-				_, raw, err := conn.ReadMessage()
-				if err != nil {
-					return
-				}
-				var msg wsExecInbound
-				if err := json.Unmarshal(raw, &msg); err != nil {
-					_, _ = stdinWriter.Write(raw)
-					continue
-				}
-				switch msg.Type {
-				case "input":
-					if msg.Data != "" {
-						if _, err := stdinWriter.Write([]byte(msg.Data)); err != nil {
-							return
-						}
-					}
-				case "resize":
-					if msg.Cols > 0 && msg.Rows > 0 {
-						select {
-						case resizeCh <- model.TerminalSize{Cols: msg.Cols, Rows: msg.Rows}:
-						default:
-						}
-					}
-				}
-			}
-		}()
-
-		sshErr := h.service.SSHNode(sshCtx, clusterID, nodeName, model.NodeSSHInput{
-			Host:           authFrame.Host,
-			Port:           authFrame.Port,
-			Username:       authFrame.Username,
-			AuthType:       authFrame.AuthType,
-			Password:       authFrame.Password,
-			PrivateKey:     authFrame.PrivateKey,
-			Passphrase:     authFrame.Passphrase,
-			Remember:       authFrame.Remember,
-			UseSavedSecret: authFrame.UseSavedSecret,
-			Cols:           authFrame.Cols,
-			Rows:           authFrame.Rows,
-		}, stdinReader, outWriter, outWriter, resizeCh)
-
-		outWriter.Flush()
-		if sshErr != nil && sshCtx.Err() == nil {
-			sendFrame("error", sshErr.Error())
-		} else {
-			sendFrame("exit", "session closed")
-		}
 	})
 
 	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/logs/stream", perm("workloads.read"), func(ctx *gin.Context) {
-		clusterID, ns, podName, ok := parseClusterNsResource(ctx, "podName")
-		if !ok {
-			return
-		}
-		var query model.PodLogsQuery
-		if err := ctx.ShouldBindQuery(&query); err != nil {
-			response.Error(ctx, response.BadRequest("日志流查询参数非法", nil))
+		var q model.PodLogsQuery
+		cid, ns, pod, ok := parseClusterNsResource(ctx, "podName")
+		if !ok || !bindQuery(ctx, &q, "日志流查询参数非法") {
 			return
 		}
 		conn, err := podExecUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
@@ -348,151 +268,39 @@ func (h *ClusterHandler) registerWebSocketRoutes(clusters *gin.RouterGroup, perm
 		}
 		defer func() { _ = conn.Close() }()
 		conn.SetReadLimit(4 << 10)
-
 		streamCtx, cancel := context.WithCancel(ctx.Request.Context())
 		defer cancel()
-
 		var writeMu sync.Mutex
-		sendFrame := func(kind, data string) error {
-			writeMu.Lock()
-			defer writeMu.Unlock()
-			_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-			return conn.WriteJSON(wsExecOutbound{Type: kind, Data: data})
-		}
-
-		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		conn.SetPongHandler(func(string) error {
-			return conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		})
-
-		pingTicker := time.NewTicker(wsPingInterval)
-		defer pingTicker.Stop()
-		go func() {
-			for {
-				select {
-				case <-streamCtx.Done():
-					return
-				case <-pingTicker.C:
-					writeMu.Lock()
-					err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
-					writeMu.Unlock()
-					if err != nil {
-						cancel()
-						return
-					}
-				}
-			}
-		}()
-
+		defer startWSKeepalive(streamCtx, cancel, conn, &writeMu)()
 		go func() {
 			defer cancel()
 			for {
-				if _, _, readErr := conn.ReadMessage(); readErr != nil {
+				if _, _, err := conn.ReadMessage(); err != nil {
 					return
 				}
 			}
 		}()
-
-		streamErr := h.service.StreamPodLogs(streamCtx, clusterID, ns, podName, query, func(line string) error {
-			return sendFrame("log", line)
-		})
-		if streamErr != nil && streamCtx.Err() == nil {
-			_ = sendFrame("error", streamErr.Error())
+		if err := s.StreamPodLogs(streamCtx, cid, ns, pod, q, func(line string) error { return writeWSFrame(conn, &writeMu, "log", line) }); err != nil && streamCtx.Err() == nil {
+			_ = writeWSFrame(conn, &writeMu, "error", err.Error())
 		} else {
-			_ = sendFrame("end", "stream closed")
+			_ = writeWSFrame(conn, &writeMu, "end", "stream closed")
 		}
 	})
 
 	clusters.GET("/:clusterId/namespaces/:name/pods/:podName/exec", perm("pods.exec"), func(ctx *gin.Context) {
-		clusterID, ns, podName, ok := parseClusterNsResource(ctx, "podName")
+		cid, ns, pod, ok := parseClusterNsResource(ctx, "podName")
 		if !ok {
 			return
 		}
-		container := strings.TrimSpace(ctx.Query("container"))
-		shell := strings.TrimSpace(ctx.Query("shell"))
 		conn, err := podExecUpgrader.Upgrade(ctx.Writer, ctx.Request, nil)
 		if err != nil {
 			return
 		}
 		defer func() { _ = conn.Close() }()
-		conn.SetReadLimit(64 << 10)
-
-		execCtx, cancel := context.WithCancel(ctx.Request.Context())
-		defer cancel()
-
-		stdinReader, stdinWriter := io.Pipe()
-		defer func() { _ = stdinReader.Close() }()
-		resizeCh := make(chan model.TerminalSize, 8)
 		var writeMu sync.Mutex
-		outWriter := &wsOutputWriter{mu: &writeMu, conn: conn}
-
-		_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
-		conn.SetPongHandler(func(string) error {
-			return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+		container, shell := strings.TrimSpace(ctx.Query("container")), strings.TrimSpace(ctx.Query("shell"))
+		runWSTerminalSession(ctx.Request.Context(), conn, &writeMu, func(sessCtx context.Context, stdin io.Reader, out io.Writer, resizeCh <-chan model.TerminalSize) error {
+			return s.ExecPod(sessCtx, cid, ns, pod, container, shell, stdin, out, nil, resizeCh)
 		})
-
-		pingTicker := time.NewTicker(wsPingInterval)
-		defer pingTicker.Stop()
-		go func() {
-			for {
-				select {
-				case <-execCtx.Done():
-					return
-				case <-pingTicker.C:
-					writeMu.Lock()
-					err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second))
-					writeMu.Unlock()
-					if err != nil {
-						cancel()
-						return
-					}
-				}
-			}
-		}()
-
-		go func() {
-			defer func() {
-				_ = stdinWriter.Close()
-				close(resizeCh)
-				cancel()
-			}()
-			for {
-				_, raw, readErr := conn.ReadMessage()
-				if readErr != nil {
-					return
-				}
-				var msg wsExecInbound
-				if err := json.Unmarshal(raw, &msg); err != nil {
-					_, _ = stdinWriter.Write(raw)
-					continue
-				}
-				switch msg.Type {
-				case "input":
-					if msg.Data != "" {
-						if _, err := stdinWriter.Write([]byte(msg.Data)); err != nil {
-							return
-						}
-					}
-				case "resize":
-					if msg.Cols > 0 && msg.Rows > 0 {
-						select {
-						case resizeCh <- model.TerminalSize{Cols: msg.Cols, Rows: msg.Rows}:
-						default:
-						}
-					}
-				}
-			}
-		}()
-
-		execErr := h.service.ExecPod(execCtx, clusterID, ns, podName, container, shell, stdinReader, outWriter, nil, resizeCh)
-		outWriter.Flush()
-		writeMu.Lock()
-		_ = conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
-		if execErr != nil && execCtx.Err() == nil {
-			_ = conn.WriteJSON(wsExecOutbound{Type: "error", Data: execErr.Error()})
-		} else {
-			_ = conn.WriteJSON(wsExecOutbound{Type: "exit", Data: "session closed"})
-		}
-		writeMu.Unlock()
 	})
 }

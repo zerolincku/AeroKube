@@ -16,14 +16,14 @@ import (
 )
 
 // DefaultAsyncTaskQueue 是平台默认异步运维任务队列名称。
-const DefaultAsyncTaskQueue = "async_tasks"
-
-const taskTerminalPersistTimeout = 5 * time.Second
+const (
+	DefaultAsyncTaskQueue      = "async_tasks"
+	taskTerminalPersistTimeout = 5 * time.Second
+)
 
 var (
 	// ErrTaskStillRunning 表示目标异步任务仍在另一执行节点活跃运行，暂不应确认并删除队列消息。
-	ErrTaskStillRunning = errors.New("async task is still running on another worker")
-
+	ErrTaskStillRunning     = errors.New("async task is still running on another worker")
 	taskHeartbeatInterval   = 30 * time.Second
 	taskStaleRunningTimeout = 2 * time.Minute
 )
@@ -67,15 +67,7 @@ type TaskService struct {
 
 // NewTaskService 创建异步任务编排服务。
 func NewTaskService(store TaskStore, taskQueue queue.TaskQueue, queueName string, executor TaskClusterExecutor) *TaskService {
-	if strings.TrimSpace(queueName) == "" {
-		queueName = DefaultAsyncTaskQueue
-	}
-	return &TaskService{
-		store:     store,
-		queue:     taskQueue,
-		queueName: strings.TrimSpace(queueName),
-		executor:  executor,
-	}
+	return &TaskService{store: store, queue: taskQueue, queueName: firstNonEmpty(queueName, DefaultAsyncTaskQueue), executor: executor}
 }
 
 // QueueName 返回当前异步任务使用的队列名。
@@ -87,31 +79,23 @@ func (s *TaskService) QueueName() string {
 }
 
 func (s *TaskService) resolveScope(ctx context.Context) (UserDataScope, error) {
-	if s == nil || s.executor == nil {
-		return UserDataScope{Unrestricted: true}, nil
+	if s != nil {
+		if r, ok := s.executor.(TaskScopeResolver); ok {
+			return r.ResolveUserDataScope(ctx)
+		}
 	}
-	resolver, ok := s.executor.(TaskScopeResolver)
-	if !ok {
-		return UserDataScope{Unrestricted: true}, nil
-	}
-	return resolver.ResolveUserDataScope(ctx)
+	return UserDataScope{Unrestricted: true}, nil
 }
 
 func canViewTask(actor model.UserContext, scope UserDataScope, task model.AsyncTask) bool {
 	if scope.Unrestricted {
 		return true
 	}
+	isCreator := actor.UserID != "" && task.CreatedBy == actor.UserID
 	if task.ClusterID == "" {
-		return actor.UserID != "" && task.CreatedBy == actor.UserID
+		return isCreator
 	}
-	if !scope.CanReadCluster(task.ClusterID) {
-		return false
-	}
-	// 命名空间受限用户仅允许查看自己创建的异步任务
-	if !scope.CanReadAllNamespaces(task.ClusterID) {
-		return actor.UserID != "" && task.CreatedBy == actor.UserID
-	}
-	return true
+	return scope.CanReadCluster(task.ClusterID) && (scope.CanReadAllNamespaces(task.ClusterID) || isCreator)
 }
 
 func sanitizeTaskForViewer(task model.AsyncTask, actor model.UserContext, scope UserDataScope) model.AsyncTask {
@@ -136,18 +120,12 @@ func (s *TaskService) ListTasks(ctx context.Context, query model.AsyncTaskQuery)
 	if cid := strings.TrimSpace(query.ClusterID); cid != "" && !scope.CanReadCluster(cid) {
 		return paginateItems([]model.AsyncTask{}, query.Page, query.PageSize, 20), nil
 	}
-
 	actor, _ := model.UserFromContext(ctx)
-	type scopedListCapable interface {
-		SupportsScopedList() bool
-	}
-	if capStore, ok := s.store.(scopedListCapable); ok && capStore.SupportsScopedList() {
-		scopedQuery := query
-		scopedQuery.FilterScope = true
-		scopedQuery.ViewerUserID = actor.UserID
-		scopedQuery.AllowedClusterIDs = scope.AllowedReadClusterIDs()
-		scopedQuery.AllowedAllNSClusterIDs = scope.AllowedAllNSClusterIDs()
-		page, err := s.store.List(ctx, scopedQuery)
+	if capStore, ok := s.store.(interface{ SupportsScopedList() bool }); ok && capStore.SupportsScopedList() {
+		scoped := query
+		scoped.FilterScope, scoped.ViewerUserID = true, actor.UserID
+		scoped.AllowedClusterIDs, scoped.AllowedAllNSClusterIDs = scope.AllowedReadClusterIDs(), scope.AllowedAllNSClusterIDs()
+		page, err := s.store.List(ctx, scoped)
 		if err != nil {
 			return model.RBACPage[model.AsyncTask]{}, err
 		}
@@ -156,16 +134,12 @@ func (s *TaskService) ListTasks(ctx context.Context, query model.AsyncTaskQuery)
 		}
 		return page, nil
 	}
-
-	// 内存存储兜底路径：按页步长完整扫描全部记录，去除 500 条硬上限截断并防重防死循环
 	const scanPageSize = 100
-	filtered := make([]model.AsyncTask, 0)
-	seen := make(map[string]struct{})
+	filtered, seen := make([]model.AsyncTask, 0), make(map[string]struct{})
 	for p := 1; ; p++ {
-		batchQuery := query
-		batchQuery.Page = p
-		batchQuery.PageSize = scanPageSize
-		batch, err := s.store.List(ctx, batchQuery)
+		bq := query
+		bq.Page, bq.PageSize = p, scanPageSize
+		batch, err := s.store.List(ctx, bq)
 		if err != nil {
 			return model.RBACPage[model.AsyncTask]{}, err
 		}
@@ -176,10 +150,9 @@ func (s *TaskService) ListTasks(ctx context.Context, query model.AsyncTaskQuery)
 			}
 			seen[item.ID] = struct{}{}
 			added++
-			if !canViewTask(actor, scope, item) {
-				continue
+			if canViewTask(actor, scope, item) {
+				filtered = append(filtered, sanitizeTaskForViewer(item, actor, scope))
 			}
-			filtered = append(filtered, sanitizeTaskForViewer(item, actor, scope))
 		}
 		if added == 0 || len(batch.Items) < scanPageSize || int64(p*scanPageSize) >= batch.Total {
 			break
@@ -211,23 +184,56 @@ func (s *TaskService) GetTask(ctx context.Context, taskID string) (model.AsyncTa
 	return sanitizeTaskForViewer(task, actor, scope), nil
 }
 
-// SubmitNodeDrain 提交异步节点驱逐任务。
-func (s *TaskService) SubmitNodeDrain(ctx context.Context, req model.AsyncNodeDrainRequest) (model.AsyncTask, error) {
-	if strings.TrimSpace(req.ClusterID) == "" || strings.TrimSpace(req.NodeName) == "" {
-		return model.AsyncTask{}, response.BadRequest("集群 ID 与节点名称不能为空", nil)
+func (s *TaskService) submitScopedTask(ctx context.Context, taskType, clusterID, target string, requireWrite bool, req any) (model.AsyncTask, error) {
+	if s == nil || s.store == nil {
+		return model.AsyncTask{}, response.Internal("任务存储未初始化", nil)
 	}
 	scope, err := s.resolveScope(ctx)
 	if err != nil {
 		return model.AsyncTask{}, err
 	}
-	if !scope.CanWriteCluster(req.ClusterID) {
+	if requireWrite && !scope.CanWriteCluster(clusterID) {
 		return model.AsyncTask{}, response.Forbidden("无权对该集群执行集群级写入操作（需具备全命名空间读写数据权限）")
 	}
-	rawPayload, err := json.Marshal(req)
+	if !requireWrite && !scope.CanReadCluster(clusterID) {
+		return model.AsyncTask{}, response.Forbidden("无权访问该集群的数据范围")
+	}
+	payload, err := json.Marshal(req)
 	if err != nil {
 		return model.AsyncTask{}, response.Internal("序列化任务参数失败", err)
 	}
-	return s.submitTask(ctx, model.TaskTypeNodeDrain, req.ClusterID, req.NodeName, rawPayload)
+	operator, _ := model.UserFromContext(ctx)
+	created, err := s.store.Create(ctx, model.AsyncTask{
+		Type: taskType, Status: model.TaskStatusPending, ClusterID: clusterID, Target: target,
+		Payload: payload, CreatedBy: operator.UserID, CreatedByName: operator.Username,
+	})
+	if err != nil {
+		return model.AsyncTask{}, response.Internal("创建异步任务失败", err)
+	}
+	msg := model.AsyncTaskQueueMessage{TaskID: created.ID, Operator: operator}
+	if s.queue != nil {
+		if _, err := s.queue.Enqueue(ctx, s.QueueName(), msg); err != nil {
+			_ = s.markDetached(func(c context.Context) error {
+				return s.store.MarkFailed(c, created.ID, fmt.Sprintf("任务入队失败: %v", err))
+			})
+			return model.AsyncTask{}, response.Internal("异步任务入队失败", err)
+		}
+	} else {
+		go func(m model.AsyncTaskQueueMessage) {
+			if err := s.ExecuteTask(context.Background(), m); err != nil {
+				slog.Warn("async task fallback execution failed", "task_id", m.TaskID, "err", err)
+			}
+		}(msg)
+	}
+	return created, nil
+}
+
+// SubmitNodeDrain 提交异步节点驱逐任务。
+func (s *TaskService) SubmitNodeDrain(ctx context.Context, req model.AsyncNodeDrainRequest) (model.AsyncTask, error) {
+	if strings.TrimSpace(req.ClusterID) == "" || strings.TrimSpace(req.NodeName) == "" {
+		return model.AsyncTask{}, response.BadRequest("集群 ID 与节点名称不能为空", nil)
+	}
+	return s.submitScopedTask(ctx, model.TaskTypeNodeDrain, req.ClusterID, req.NodeName, true, req)
 }
 
 // SubmitApplyYAML 提交异步多文档 YAML 应用任务。
@@ -235,22 +241,7 @@ func (s *TaskService) SubmitApplyYAML(ctx context.Context, req model.AsyncApplyY
 	if strings.TrimSpace(req.ClusterID) == "" || strings.TrimSpace(req.YAML) == "" {
 		return model.AsyncTask{}, response.BadRequest("集群 ID 与 YAML 内容不能为空", nil)
 	}
-	scope, err := s.resolveScope(ctx)
-	if err != nil {
-		return model.AsyncTask{}, err
-	}
-	if !scope.CanReadCluster(req.ClusterID) {
-		return model.AsyncTask{}, response.Forbidden("无权访问该集群的数据范围")
-	}
-	rawPayload, err := json.Marshal(req)
-	if err != nil {
-		return model.AsyncTask{}, response.Internal("序列化任务参数失败", err)
-	}
-	target := strings.TrimSpace(req.DefaultNamespace)
-	if target == "" {
-		target = "cluster-wide"
-	}
-	return s.submitTask(ctx, model.TaskTypeApplyYAML, req.ClusterID, target, rawPayload)
+	return s.submitScopedTask(ctx, model.TaskTypeApplyYAML, req.ClusterID, firstNonEmpty(req.DefaultNamespace, "cluster-wide"), false, req)
 }
 
 // SubmitClusterSync 提交异步集群状态同步任务。
@@ -258,81 +249,21 @@ func (s *TaskService) SubmitClusterSync(ctx context.Context, req model.AsyncClus
 	if strings.TrimSpace(req.ClusterID) == "" {
 		return model.AsyncTask{}, response.BadRequest("集群 ID 不能为空", nil)
 	}
-	scope, err := s.resolveScope(ctx)
-	if err != nil {
-		return model.AsyncTask{}, err
-	}
-	if !scope.CanReadCluster(req.ClusterID) {
-		return model.AsyncTask{}, response.Forbidden("无权访问该集群的数据范围")
-	}
-	rawPayload, err := json.Marshal(req)
-	if err != nil {
-		return model.AsyncTask{}, response.Internal("序列化任务参数失败", err)
-	}
-	return s.submitTask(ctx, model.TaskTypeClusterSync, req.ClusterID, req.ClusterID, rawPayload)
+	return s.submitScopedTask(ctx, model.TaskTypeClusterSync, req.ClusterID, req.ClusterID, false, req)
 }
 
-func (s *TaskService) markFailedDetached(taskID, errMsg string) error {
-	persistCtx, cancel := context.WithTimeout(context.Background(), taskTerminalPersistTimeout)
+func (s *TaskService) markDetached(fn func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(context.Background(), taskTerminalPersistTimeout)
 	defer cancel()
-	return s.store.MarkFailed(persistCtx, taskID, errMsg)
-}
-
-func (s *TaskService) markSucceededDetached(taskID string, result json.RawMessage) error {
-	persistCtx, cancel := context.WithTimeout(context.Background(), taskTerminalPersistTimeout)
-	defer cancel()
-	return s.store.MarkSucceeded(persistCtx, taskID, result)
+	return fn(ctx)
 }
 
 // FailTask 使用独立短超时上下文将指定任务标记为失败（供 Worker 异常恢复调用）。
-func (s *TaskService) FailTask(_ context.Context, taskID string, errMsg string) error {
+func (s *TaskService) FailTask(_ context.Context, taskID, errMsg string) error {
 	if s == nil || s.store == nil || strings.TrimSpace(taskID) == "" {
 		return nil
 	}
-	return s.markFailedDetached(taskID, errMsg)
-}
-
-func (s *TaskService) submitTask(ctx context.Context, taskType, clusterID, target string, payload json.RawMessage) (model.AsyncTask, error) {
-	if s == nil || s.store == nil {
-		return model.AsyncTask{}, response.Internal("任务存储未初始化", nil)
-	}
-	var operator model.UserContext
-	if u, ok := model.UserFromContext(ctx); ok {
-		operator = u
-	}
-
-	created, err := s.store.Create(ctx, model.AsyncTask{
-		Type:          taskType,
-		Status:        model.TaskStatusPending,
-		ClusterID:     clusterID,
-		Target:        target,
-		Payload:       payload,
-		Progress:      0,
-		CreatedBy:     operator.UserID,
-		CreatedByName: operator.Username,
-	})
-	if err != nil {
-		return model.AsyncTask{}, response.Internal("创建异步任务失败", err)
-	}
-
-	msg := model.AsyncTaskQueueMessage{
-		TaskID:   created.ID,
-		Operator: operator,
-	}
-	if s.queue != nil {
-		if _, err := s.queue.Enqueue(ctx, s.QueueName(), msg); err != nil {
-			_ = s.markFailedDetached(created.ID, fmt.Sprintf("任务入队失败: %v", err))
-			return model.AsyncTask{}, response.Internal("异步任务入队失败", err)
-		}
-	} else {
-		// 无外部队列时在后台协程执行，确保单测与轻量环境也能闭环
-		go func(m model.AsyncTaskQueueMessage) {
-			if execErr := s.ExecuteTask(context.Background(), m); execErr != nil {
-				slog.Warn("async task fallback execution failed", "task_id", m.TaskID, "err", execErr)
-			}
-		}(msg)
-	}
-	return created, nil
+	return s.markDetached(func(c context.Context) error { return s.store.MarkFailed(c, taskID, errMsg) })
 }
 
 // ExecuteTask 由后台 Worker 消费队列消息后调用，执行具体异步运维任务并更新状态。
@@ -350,104 +281,80 @@ func (s *TaskService) ExecuteTask(ctx context.Context, msg model.AsyncTaskQueueM
 	if task.Status == model.TaskStatusSucceeded || task.Status == model.TaskStatusFailed {
 		return nil
 	}
-
 	claimed, err := s.store.MarkRunning(ctx, task.ID, 20)
 	if err != nil {
 		return err
 	}
 	if !claimed {
 		reclaimed, handleErr := s.handleUnclaimedTask(ctx, task.ID)
-		if handleErr != nil {
+		if handleErr != nil || !reclaimed {
 			return handleErr
 		}
-		if !reclaimed {
-			return nil
-		}
 	}
+	fail := func(msg string) error { _ = s.FailTask(ctx, task.ID, msg); return nil }
 	if s.executor == nil {
-		_ = s.markFailedDetached(task.ID, "任务执行器未配置")
-		return nil
+		return fail("任务执行器未配置")
 	}
 	if strings.TrimSpace(msg.Operator.UserID) == "" {
-		_ = s.markFailedDetached(task.ID, "缺少有效的任务执行者身份")
-		return nil
+		return fail("缺少有效的任务执行者身份")
 	}
-
 	stopHeartbeat := s.startTaskHeartbeat(ctx, task.ID)
-	execCtx := model.WithUser(ctx, msg.Operator)
+	resObj, execErr := s.dispatchTask(model.WithUser(ctx, msg.Operator), task)
+	stopHeartbeat()
+	if execErr != nil {
+		return fail(execErr.Error())
+	}
+	rawResult, err := json.Marshal(resObj)
+	if err != nil {
+		return fail(fmt.Sprintf("序列化任务结果失败: %v", err))
+	}
+	return s.markDetached(func(c context.Context) error { return s.store.MarkSucceeded(c, task.ID, rawResult) })
+}
 
-	var (
-		resObj  any
-		execErr error
-	)
+func decodeTaskPayload[T any](raw json.RawMessage, label string) (T, error) {
+	var v T
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return v, fmt.Errorf("解析%s参数失败: %w", label, err)
+	}
+	return v, nil
+}
 
+func (s *TaskService) dispatchTask(ctx context.Context, task model.AsyncTask) (any, error) {
 	switch task.Type {
 	case model.TaskTypeNodeDrain:
-		var req model.AsyncNodeDrainRequest
-		if err := json.Unmarshal(task.Payload, &req); err != nil {
-			execErr = fmt.Errorf("解析节点驱逐参数失败: %w", err)
-		} else {
-			drainRes, drainErr := s.executor.DrainNode(execCtx, req.ClusterID, req.NodeName, model.NodeDrainInput{
-				IgnoreDaemonSets:   req.IgnoreDaemonSets,
-				DeleteEmptyDirData: req.DeleteEmptyDirData,
-				Force:              req.Force,
-				GracePeriodSeconds: req.GracePeriodSeconds,
-				TimeoutSeconds:     req.TimeoutSeconds,
-			})
-			if drainErr != nil {
-				execErr = drainErr
-			} else if len(drainRes.FailedPods) > 0 {
-				details := make([]string, 0, len(drainRes.FailedPods))
-				for _, fp := range drainRes.FailedPods {
-					if fp.Namespace != "" {
-						details = append(details, fmt.Sprintf("%s/%s: %s", fp.Namespace, fp.Name, fp.Reason))
-					} else {
-						details = append(details, fmt.Sprintf("%s: %s", fp.Name, fp.Reason))
-					}
-				}
-				execErr = fmt.Errorf("节点驱逐部分 Pod 失败 (%d/%d): %s",
-					len(drainRes.FailedPods),
-					len(drainRes.EvictedPods)+len(drainRes.FailedPods),
-					strings.Join(details, "; "))
-			} else {
-				resObj = drainRes
+		req, err := decodeTaskPayload[model.AsyncNodeDrainRequest](task.Payload, "节点驱逐")
+		if err != nil {
+			return nil, err
+		}
+		res, err := s.executor.DrainNode(ctx, req.ClusterID, req.NodeName, model.NodeDrainInput{
+			IgnoreDaemonSets: req.IgnoreDaemonSets, DeleteEmptyDirData: req.DeleteEmptyDirData,
+			Force: req.Force, GracePeriodSeconds: req.GracePeriodSeconds, TimeoutSeconds: req.TimeoutSeconds,
+		})
+		if err != nil || len(res.FailedPods) == 0 {
+			return res, err
+		}
+		details := mapSlice(res.FailedPods, func(fp model.NodeDrainPodFailure) string {
+			if fp.Namespace != "" {
+				return fmt.Sprintf("%s/%s: %s", fp.Namespace, fp.Name, fp.Reason)
 			}
-		}
+			return fmt.Sprintf("%s: %s", fp.Name, fp.Reason)
+		})
+		return nil, fmt.Errorf("节点驱逐部分 Pod 失败 (%d/%d): %s", len(res.FailedPods), len(res.EvictedPods)+len(res.FailedPods), strings.Join(details, "; "))
 	case model.TaskTypeApplyYAML:
-		var req model.AsyncApplyYAMLRequest
-		if err := json.Unmarshal(task.Payload, &req); err != nil {
-			execErr = fmt.Errorf("解析 Apply YAML 参数失败: %w", err)
-		} else {
-			resObj, execErr = s.executor.ApplyClusterYAML(execCtx, req.ClusterID, model.ApplyYAMLInput{
-				YAML:             req.YAML,
-				DefaultNamespace: req.DefaultNamespace,
-				DryRun:           req.DryRun,
-			})
+		req, err := decodeTaskPayload[model.AsyncApplyYAMLRequest](task.Payload, " Apply YAML ")
+		if err != nil {
+			return nil, err
 		}
+		return s.executor.ApplyClusterYAML(ctx, req.ClusterID, model.ApplyYAMLInput{YAML: req.YAML, DefaultNamespace: req.DefaultNamespace, DryRun: req.DryRun})
 	case model.TaskTypeClusterSync:
-		var req model.AsyncClusterSyncRequest
-		if err := json.Unmarshal(task.Payload, &req); err != nil {
-			execErr = fmt.Errorf("解析集群同步参数失败: %w", err)
-		} else {
-			resObj, execErr = s.executor.Sync(execCtx, req.ClusterID)
+		req, err := decodeTaskPayload[model.AsyncClusterSyncRequest](task.Payload, "集群同步")
+		if err != nil {
+			return nil, err
 		}
+		return s.executor.Sync(ctx, req.ClusterID)
 	default:
-		execErr = fmt.Errorf("不支持的任务类型: %s", task.Type)
+		return nil, fmt.Errorf("不支持的任务类型: %s", task.Type)
 	}
-
-	stopHeartbeat()
-
-	if execErr != nil {
-		_ = s.markFailedDetached(task.ID, execErr.Error())
-		return nil
-	}
-
-	rawResult, marshalErr := json.Marshal(resObj)
-	if marshalErr != nil {
-		_ = s.markFailedDetached(task.ID, fmt.Sprintf("序列化任务结果失败: %v", marshalErr))
-		return nil
-	}
-	return s.markSucceededDetached(task.ID, rawResult)
 }
 
 func (s *TaskService) handleUnclaimedTask(ctx context.Context, taskID string) (bool, error) {
@@ -458,43 +365,33 @@ func (s *TaskService) handleUnclaimedTask(ctx context.Context, taskID string) (b
 		}
 		return false, err
 	}
-	switch latest.Status {
-	case model.TaskStatusSucceeded, model.TaskStatusFailed:
-		return false, nil
-	case model.TaskStatusPending:
+	if latest.Status == model.TaskStatusPending {
 		return s.store.MarkRunning(ctx, taskID, 20)
-	case model.TaskStatusRunning:
-		staleBefore := time.Now().Add(-taskStaleRunningTimeout)
-		if latest.UpdatedAt.IsZero() || latest.UpdatedAt.After(staleBefore) {
-			return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
-		}
-		lifecycle, ok := s.store.(TaskLifecycleStore)
-		if !ok {
-			if latest.Type == model.TaskTypeClusterSync {
-				return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
-			}
-			_ = s.markFailedDetached(latest.ID, "工作节点在任务处理期间异常中断，请核实目标资源状态后按需重试")
-			return false, nil
-		}
-		// 幂等型任务（集群同步）支持崩溃后自动接管重跑；有副作用写操作安全置为失败避免重复变更。
-		if latest.Type == model.TaskTypeClusterSync {
-			reclaimed, reclaimErr := lifecycle.ReclaimStaleRunning(ctx, latest.ID, staleBefore, 20)
-			if reclaimErr != nil {
-				return false, reclaimErr
-			}
-			if !reclaimed {
-				return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
-			}
-			return true, nil
-		}
-		_, failErr := lifecycle.FailStaleRunning(ctx, latest.ID, staleBefore, "工作节点在任务处理期间异常中断，为防止重复变更已中止，请核实目标资源状态后按需重试")
-		if failErr != nil {
-			return false, failErr
-		}
-		return false, nil
-	default:
+	}
+	if latest.Status != model.TaskStatusRunning {
 		return false, nil
 	}
+	staleBefore := time.Now().Add(-taskStaleRunningTimeout)
+	if latest.UpdatedAt.IsZero() || latest.UpdatedAt.After(staleBefore) {
+		return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
+	}
+	lifecycle, ok := s.store.(TaskLifecycleStore)
+	if !ok {
+		if latest.Type == model.TaskTypeClusterSync {
+			return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
+		}
+		_ = s.FailTask(ctx, latest.ID, "工作节点在任务处理期间异常中断，请核实目标资源状态后按需重试")
+		return false, nil
+	}
+	if latest.Type == model.TaskTypeClusterSync {
+		reclaimed, err := lifecycle.ReclaimStaleRunning(ctx, latest.ID, staleBefore, 20)
+		if err != nil || reclaimed {
+			return reclaimed, err
+		}
+		return false, fmt.Errorf("%w: %s", ErrTaskStillRunning, taskID)
+	}
+	_, err = lifecycle.FailStaleRunning(ctx, latest.ID, staleBefore, "工作节点在任务处理期间异常中断，为防止重复变更已中止，请核实目标资源状态后按需重试")
+	return false, err
 }
 
 func (s *TaskService) startTaskHeartbeat(ctx context.Context, taskID string) func() {
@@ -519,8 +416,5 @@ func (s *TaskService) startTaskHeartbeat(ctx context.Context, taskID string) fun
 			}
 		}
 	}()
-	return func() {
-		cancel()
-		<-done
-	}
+	return func() { cancel(); <-done }
 }
