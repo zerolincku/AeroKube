@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
   Box, CheckSquare, Clock, Cpu, Database, Eye, FileCode2, Layers,
-  Network, Pause, Play, RotateCw, Scaling, Sparkles, Trash2,
+  Network, Pause, Play, RotateCw, Scaling, Sliders, Sparkles, Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { k8sResourcesApi, type WorkloadItem, type WorkloadKind } from '@/api/modules/k8sResources';
@@ -14,17 +14,18 @@ import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
+import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
-import { WorkloadDetailSheet } from '@/components/resource-actions/WorkloadDetailSheet';
+import { formatDurationBetween, WorkloadDetailSheet } from '@/components/resource-actions/WorkloadDetailSheet';
+import { WorkloadQuickUpdateDialog } from '@/components/resource-actions/WorkloadQuickUpdateDialog';
 import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
 import type { WizardResourceKind } from '@/lib/k8s-resource-wizard';
 import {
-  ConfirmDeleteDialog, K8sDataTable, SearchInput, SelectFilter,
-  TopologyDialog, type K8sColumn,
+  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, OverflowPillList,
+  SearchInput, SelectFilter, TopologyDialog, type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
-import { Badge } from '@/components/ui/badge';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
@@ -51,12 +52,17 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   } = useClusterNamespaceContext();
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 250);
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const [detailTarget, setDetailTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [topologyTarget, setTopologyTarget] = useState<{ name: string; namespace: string } | null>(null);
-  const [logPodTarget, setLogPodTarget] = useState<{ name: string; namespace: string } | null>(null);
+  const [podTarget, setPodTarget] = useState<{ name: string; namespace: string; tab: 'info' | 'logs' } | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<WorkloadItem | null>(null);
@@ -66,21 +72,24 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const [scaleBusy, setScaleBusy] = useState(false);
   const [restartTarget, setRestartTarget] = useState<WorkloadItem | null>(null);
   const [restartBusy, setRestartBusy] = useState(false);
+  const [quickUpdateTarget, setQuickUpdateTarget] = useState<{ name: string; namespace: string } | null>(null);
+  const [cleanupBusy, setCleanupBusy] = useState(false);
 
   const isBatchJob = kind === 'jobs', isCronJob = kind === 'cronjobs';
   const supportsScale = kind === 'deployments' || kind === 'statefulsets';
   const supportsRestart = supportsScale || kind === 'daemonsets';
   const supportsSuspend = isCronJob || isBatchJob || kind === 'deployments';
+  const supportsBatch = canWrite && (supportsRestart || isBatchJob);
 
   const fetchWorkloads = useCallback(async () => {
     if (!selectedClusterId || !selectedNamespace) return { items: [] as WorkloadItem[], total: 0, page: 1, page_size: pageSize };
     return k8sResourcesApi.listWorkloads(selectedClusterId, selectedNamespace, kind, {
-      page, page_size: pageSize, search: search.trim() || undefined, status: statusFilter === 'all' ? undefined : statusFilter,
+      page, page_size: pageSize, search: debouncedSearch.trim() || undefined, status: statusFilter === 'all' ? undefined : statusFilter,
     });
-  }, [selectedClusterId, selectedNamespace, kind, page, pageSize, search, statusFilter]);
+  }, [selectedClusterId, selectedNamespace, kind, page, pageSize, debouncedSearch, statusFilter]);
 
   const { data: workloadPage, loading, error, refetch: loadWorkloads, mutate } = useFetchData(fetchWorkloads, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${search}:${statusFilter}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}`,
   });
 
   const items = workloadPage?.items ?? [];
@@ -103,22 +112,92 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     }
   };
 
+  const handleCleanupJobs = async () => {
+    if (!selectedClusterId || !selectedNamespace) return;
+    setCleanupBusy(true);
+    try {
+      const res = await k8sResourcesApi.cleanupJobs(selectedClusterId, selectedNamespace, { statuses: ['completed', 'failed'] });
+      toast.success(t('workloads.toast.jobsCleaned', { defaultValue: 'Cleaned up {{count}} finished Job(s)', count: res.deleted_count }));
+      setSelectedKeys(new Set());
+      await loadWorkloads();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('common.error'));
+    } finally {
+      setCleanupBusy(false);
+    }
+  };
+
+  const handleBatchRestart = async () => {
+    if (!selectedClusterId || selectedKeys.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const targets = Array.from(selectedKeys).map((k) => {
+        const idx = k.indexOf('/');
+        return { namespace: k.slice(0, idx), name: k.slice(idx + 1) };
+      });
+      const res = await Promise.allSettled(
+        targets.map((x) => k8sResourcesApi.restartWorkload(selectedClusterId, x.namespace, kind, x.name)),
+      );
+      const failed = res.filter((r) => r.status === 'rejected').length;
+      const ok = res.length - failed;
+      if (ok > 0) toast.success(t('workloads.toast.batchRestarted', { defaultValue: 'Restarted {{count}} workload(s)', count: ok }));
+      if (failed > 0) toast.error(t('workloads.toast.batchPartialFailed', { defaultValue: '{{count}} workload(s) failed', count: failed }));
+      setSelectedKeys(new Set());
+      await loadWorkloads();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleBatchDeleteJobs = async () => {
+    if (!selectedClusterId || selectedKeys.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const targets = Array.from(selectedKeys).map((k) => {
+        const idx = k.indexOf('/');
+        return { namespace: k.slice(0, idx), name: k.slice(idx + 1) };
+      });
+      const res = await Promise.allSettled(
+        targets.map((x) => k8sResourcesApi.deleteWorkload(selectedClusterId, x.namespace, 'jobs', x.name)),
+      );
+      const failed = res.filter((r) => r.status === 'rejected').length;
+      const ok = res.length - failed;
+      if (ok > 0) toast.success(t('workloads.toast.batchDeletedJobs', { defaultValue: 'Deleted {{count}} Job(s)', count: ok }));
+      if (failed > 0) toast.error(t('workloads.toast.batchPartialFailed', { defaultValue: '{{count}} workload(s) failed', count: failed }));
+      setSelectedKeys(new Set());
+      await loadWorkloads();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const statusOptions = [
     { value: 'all', label: t('workloads.allStatuses') },
     { value: 'running', label: t('workloads.status.running') },
     ...(isBatchJob
       ? ['completed', 'failed', 'paused', 'pending']
       : isCronJob
-      ? ['paused']
-      : ['updating', 'paused', 'stopped', 'failed']
+        ? ['paused']
+        : kind === 'deployments'
+          ? ['updating', 'paused', 'stopped', 'failed']
+          : ['updating', 'stopped']
     ).map((s) => ({ value: s, label: t(`workloads.status.${s}`) })),
   ];
 
   const columns: K8sColumn<WorkloadItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[19%]', render: (item) => <TruncatedText text={item.name} mono onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', render: (item) => <TruncatedBadge variant="secondary" text={item.namespace} className="font-mono text-[11px] font-normal" /> },
+    {
+      header: t('workloads.columns.name'), headClassName: 'w-[17%]',
+      sortKey: 'name', sortValue: (i) => i.name,
+      render: (item) => <TruncatedText text={item.name} mono onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })} className="font-medium hover:text-primary hover:underline" />,
+    },
+    {
+      header: t('workloads.columns.namespace'), headClassName: 'w-[11%]',
+      sortKey: 'namespace', sortValue: (i) => i.namespace,
+      render: (item) => <TruncatedBadge variant="secondary" text={item.namespace} className="font-mono text-[11px] font-normal" />,
+    },
     {
       header: t('workloads.columns.status'), headClassName: 'w-[10%]',
+      sortKey: 'status', sortValue: (i) => i.status,
       render: (item) => {
         const s = item.status.toLowerCase();
         return <StatusBadge status={s} dot label={t(`workloads.status.${s}`, { defaultValue: item.status })} />;
@@ -126,38 +205,82 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     },
     {
       header: isCronJob ? t('workloads.columns.schedule') : isBatchJob ? t('workloads.columns.completions') : kind === 'daemonsets' ? t('workloads.columns.scheduled') : t('workloads.columns.replicas'),
-      headClassName: 'w-[13%]', cellClassName: 'font-mono text-xs',
+      headClassName: 'w-[14%]', cellClassName: 'font-mono text-xs',
+      sortKey: 'ready_replicas', sortValue: (i) => i.ready_replicas,
       render: (item) => isCronJob ? (
-        <TruncatedText text={item.schedule || '—'} mono />
+        <div className="space-y-0.5">
+          <TruncatedText text={item.schedule || '—'} mono />
+          <div className="text-[10px] text-muted-foreground">{item.strategy}</div>
+        </div>
       ) : isBatchJob ? (
-        <>
-          <span className="font-semibold text-foreground">{item.succeeded ?? item.ready_replicas}</span>
-          <span className="text-muted-foreground"> / {item.desired_replicas}</span>
-          {(item.active_jobs ?? 0) > 0 && <span className="ml-1.5 text-[11px] text-amber-600 dark:text-amber-400">({item.active_jobs} active)</span>}
-        </>
+        <div className="space-y-0.5">
+          <div>
+            <span className="font-semibold text-foreground">{item.succeeded ?? item.ready_replicas}</span>
+            <span className="text-muted-foreground"> / {item.desired_replicas}</span>
+            {(item.failed ?? 0) > 0 && <span className="ml-1.5 text-[11px] text-destructive">({item.failed} failed)</span>}
+            {(item.active_jobs ?? 0) > 0 && <span className="ml-1.5 text-[11px] text-amber-600 dark:text-amber-400">({item.active_jobs} active)</span>}
+          </div>
+          {item.start_time && (
+            <div className="text-[10px] text-muted-foreground">
+              {formatDurationBetween(item.start_time, item.completion_time)}
+            </div>
+          )}
+        </div>
       ) : (
-        <>
+        <div>
           <span className="font-semibold text-foreground">{item.ready_replicas}</span>
           <span className="text-muted-foreground"> / {item.desired_replicas}</span>
-        </>
+        </div>
+      ),
+    },
+    ...(!isCronJob && !isBatchJob ? [{
+      header: t('workloads.columns.updatedAvailable', { defaultValue: 'Upd / Avail' }),
+      headClassName: 'w-[12%]',
+      cellClassName: 'font-mono text-xs text-muted-foreground',
+      render: (item: WorkloadItem) => `${item.updated_replicas ?? 0} upd · ${item.available_replicas ?? 0} avail`,
+    } satisfies K8sColumn<WorkloadItem>] : []),
+    ...(isCronJob ? [{
+      header: t('workloads.columns.activeAndLast'), headClassName: 'w-[16%]',
+      render: (item: WorkloadItem) => (
+        <div className="space-y-0.5 text-xs">
+          <div className="font-mono text-foreground">{t('workloads.cronActive', { count: item.active_jobs ?? 0 })}</div>
+          <div className="truncate text-[11px] text-muted-foreground">
+            {t('workloads.detail.lastScheduleShort', { defaultValue: 'Last' })}: {item.last_schedule_time ? formatDateTime(item.last_schedule_time) : '—'}
+          </div>
+          <div className="truncate text-[11px] text-muted-foreground">
+            {t('workloads.detail.lastSuccessShort', { defaultValue: 'OK' })}: {item.last_successful_time ? formatDateTime(item.last_successful_time) : '—'}
+          </div>
+        </div>
+      ),
+    } satisfies K8sColumn<WorkloadItem>] : []),
+    {
+      header: t('workloads.columns.images'), headClassName: isCronJob ? 'w-[14%]' : 'w-[18%]',
+      render: (item) => (
+        <OverflowPillList
+          items={item.images}
+          max={2}
+          title={t('workloads.columns.images')}
+          layout="col"
+          popoverWidth="w-96"
+          renderItem={(img) => <TruncatedBadge key={img} text={img} className="font-mono text-[10px] font-normal" />}
+        />
       ),
     },
     {
-      header: isCronJob ? t('workloads.columns.activeAndLast') : t('workloads.columns.images'), headClassName: 'w-[18%]',
-      render: (item) => isCronJob ? (
-        <div className="space-y-0.5 text-xs">
-          <div className="font-mono text-foreground">{t('workloads.cronActive', { count: item.active_jobs ?? 0 })}</div>
-          <div className="truncate text-[11px] text-muted-foreground">{item.last_schedule_time ? formatDateTime(item.last_schedule_time) : '—'}</div>
+      header: isBatchJob ? t('workloads.detail.jobWindow', { defaultValue: 'Start / Completion' }) : isCronJob ? t('workloads.columns.policy') : t('workloads.columns.strategy'),
+      headClassName: 'w-[10%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
+      render: (i) => isBatchJob ? (
+        <div className="space-y-0.5 text-[11px]">
+          <div className="truncate">{formatDateTime(i.start_time)}</div>
+          <div className="truncate">{formatDateTime(i.completion_time)}</div>
         </div>
-      ) : (
-        <div className="flex min-w-0 flex-wrap gap-1">
-          {item.images.slice(0, 2).map((img) => <TruncatedBadge key={img} text={img} className="font-mono text-[10px] font-normal" />)}
-          {item.images.length > 2 && <Badge variant="secondary" className="text-[10px]">+{item.images.length - 2}</Badge>}
-        </div>
-      ),
+      ) : i.strategy,
     },
-    { header: isCronJob ? t('workloads.columns.policy') : t('workloads.columns.strategy'), headClassName: 'w-[9%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (i) => i.strategy },
-    { header: t('workloads.columns.createdAt'), headClassName: 'w-[13%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (i) => formatDateTime(i.created_at) },
+    {
+      header: t('workloads.columns.createdAt'), headClassName: 'w-[12%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground',
+      sortKey: 'created_at', sortValue: (i) => i.created_at || '',
+      render: (i) => formatDateTime(i.created_at),
+    },
     {
       header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (item) => (
@@ -180,6 +303,19 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
               {supportsRestart && (
                 <ActionMenuItem disabled={item.paused} icon={<RotateCw className="h-4 w-4" />} onClick={() => setRestartTarget(item)}>
                   {t('workloads.actions.restart')}
+                </ActionMenuItem>
+              )}
+              {isBatchJob && (
+                <ActionMenuItem
+                  icon={<RotateCw className="h-4 w-4" />}
+                  onClick={() => {
+                    if (!selectedClusterId) return;
+                    void k8sResourcesApi.rerunJob(selectedClusterId, item.namespace, item.name)
+                      .then((c) => { toast.success(t('workloads.toast.rerun', { defaultValue: 'Reran Job as "{{jobName}}"', jobName: c.name })); return loadWorkloads(); })
+                      .catch((e) => toast.error(e instanceof Error ? e.message : t('common.error')));
+                  }}
+                >
+                  {t('workloads.actions.rerun', { defaultValue: 'Rerun' })}
                 </ActionMenuItem>
               )}
               {isCronJob && (
@@ -206,6 +342,11 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                   {item.paused ? t('workloads.actions.resume') : t('workloads.actions.suspend')}
                 </ActionMenuItem>
               )}
+              {supportsRestart && (
+                <ActionMenuItem icon={<Sliders className="h-4 w-4" />} onClick={() => setQuickUpdateTarget({ name: item.name, namespace: item.namespace })}>
+                  {t('workloads.actions.quickUpdate', { defaultValue: 'Quick Update' })}
+                </ActionMenuItem>
+              )}
               <ActionMenuSeparator />
               <ActionMenuItem variant="destructive" icon={<Trash2 className="h-4 w-4" />} onClick={() => setDeleteTarget(item)}>
                 {t('k8sResources.deleteDialog.confirm')}
@@ -224,15 +365,21 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       <PageHeader title={t(`workloads.pages.${kind}.title`)} description={t(`workloads.pages.${kind}.subtitle`)}>
         {clusters.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
+            <AutoRefreshControl value={autoRefresh} onChange={setAutoRefresh} onRefresh={() => void loadWorkloads()} />
             <ClusterNamespaceSelector
               clusters={clusters} namespaces={namespaces} selectedClusterId={selectedClusterId}
               selectedNamespace={selectedNamespace} namespacesLoading={namespacesLoading}
-              onClusterChange={(id) => { setClusterId(id); setPage(1); }}
-              onNamespaceChange={(ns) => { setNamespace(ns); setPage(1); }}
+              onClusterChange={(id) => { setClusterId(id); setPage(1); setSelectedKeys(new Set()); }}
+              onNamespaceChange={(ns) => { setNamespace(ns); setPage(1); setSelectedKeys(new Set()); }}
               onRefresh={() => void loadWorkloads()} refreshing={loading}
             />
             {canWrite && selectedClusterId && (
               <>
+                {isBatchJob && (
+                  <Button size="sm" variant="outline" disabled={cleanupBusy} onClick={() => void handleCleanupJobs()}>
+                    <Trash2 className="mr-1.5 h-4 w-4" />{t('workloads.actions.cleanupJobs', { defaultValue: 'Cleanup Finished' })}
+                  </Button>
+                )}
                 <Button size="sm" variant="outline" onClick={() => setApplyOpen(true)}><FileCode2 className="mr-1.5 h-4 w-4" />{t('k8sResources.applyYaml.button')}</Button>
                 <Button size="sm" onClick={() => setWizardOpen(true)}><Sparkles className="mr-1.5 h-4 w-4" />{t('k8sResources.wizard.button')}</Button>
               </>
@@ -248,11 +395,51 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       ) : (
         <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
-            <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t(`workloads.pages.${kind}.searchPlaceholder`)} />
-            <SelectFilter value={statusFilter} onChange={(v) => { setStatusFilter(v); setPage(1); }} ariaLabel={t('workloads.columns.status')} options={statusOptions} />
+            <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); setSelectedKeys(new Set()); }} placeholder={t(`workloads.pages.${kind}.searchPlaceholder`)} />
+            <SelectFilter value={statusFilter} onChange={(v) => { setStatusFilter(v); setPage(1); setSelectedKeys(new Set()); }} ariaLabel={t('workloads.columns.status')} options={statusOptions} />
           </div>
-          <K8sDataTable columns={columns} items={items} rowKey={(i) => `${i.namespace}/${i.name}`} loading={loading} minWidth="min-w-[1120px] table-fixed" dimOnLoading emptyIcon={<Icon className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('workloads.emptyTitle')} emptyDescription={t('workloads.emptyDescription')} />
-          {total > 0 && <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />}
+
+          {supportsBatch && selectedKeys.size > 0 && (
+            <div className="border-b px-4 py-2">
+              <BatchActionBar selectedCount={selectedKeys.size} onClear={() => setSelectedKeys(new Set())}>
+                {supportsRestart && (
+                  <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={batchBusy} onClick={() => void handleBatchRestart()}>
+                    <RotateCw className="mr-1 h-3.5 w-3.5" />{t('workloads.actions.restart')}
+                  </Button>
+                )}
+                {isBatchJob && (
+                  <Button type="button" size="sm" variant="destructive" className="h-7 text-xs" disabled={batchBusy} onClick={() => void handleBatchDeleteJobs()}>
+                    <Trash2 className="mr-1 h-3.5 w-3.5" />{t('k8sResources.deleteDialog.confirm')}
+                  </Button>
+                )}
+              </BatchActionBar>
+            </div>
+          )}
+
+          <K8sDataTable
+            columns={columns}
+            items={items}
+            rowKey={(i) => `${i.namespace}/${i.name}`}
+            loading={loading}
+            minWidth="min-w-[1160px] table-fixed"
+            dimOnLoading
+            selectable={supportsBatch}
+            selectedKeys={selectedKeys}
+            onSelectionChange={setSelectedKeys}
+            emptyIcon={<Icon className="h-6 w-6 text-muted-foreground" />}
+            emptyTitle={t('workloads.emptyTitle')}
+            emptyDescription={t('workloads.emptyDescription')}
+          />
+          {total > 0 && (
+            <ServerPaginationBar
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={(p) => { setPage(p); setSelectedKeys(new Set()); }}
+              onPageSizeChange={(n) => { setPageSize(n); setPage(1); setSelectedKeys(new Set()); }}
+              className="bg-background px-5"
+            />
+          )}
         </Card>
       )}
 
@@ -260,17 +447,25 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
         open={Boolean(detailTarget)} clusterId={selectedClusterId} namespace={detailTarget?.namespace ?? ''}
         kind={kind} workloadName={detailTarget?.name ?? ''}
         onOpenChange={(o) => { if (!o) setDetailTarget(null); }}
-        onOpenPodLogs={(podName) => setLogPodTarget(detailTarget ? { name: podName, namespace: detailTarget.namespace } : null)}
+        onOpenPodLogs={(podName) => setPodTarget(detailTarget ? { name: podName, namespace: detailTarget.namespace, tab: 'logs' } : null)}
+        onUpdated={() => void loadWorkloads()}
       />
 
       <TopologyDialog
         open={Boolean(topologyTarget)} clusterId={selectedClusterId} namespace={topologyTarget?.namespace}
         titleSuffix={topologyTarget?.name ?? ''} kind={kind} workloadName={topologyTarget?.name}
         onClose={() => setTopologyTarget(null)}
-        onInspectPod={(podName, podNs) => setLogPodTarget({ name: podName, namespace: podNs || topologyTarget?.namespace || '' })}
+        onInspectPod={(podName, podNs) => setPodTarget({ name: podName, namespace: podNs || topologyTarget?.namespace || '', tab: 'info' })}
       />
 
-      <PodDetailSheet open={Boolean(logPodTarget)} clusterId={selectedClusterId} namespace={logPodTarget?.namespace ?? ''} podName={logPodTarget?.name ?? ''} initialTab="logs" onOpenChange={(o) => { if (!o) setLogPodTarget(null); }} />
+      <PodDetailSheet
+        open={Boolean(podTarget)}
+        clusterId={selectedClusterId}
+        namespace={podTarget?.namespace ?? ''}
+        podName={podTarget?.name ?? ''}
+        initialTab={podTarget?.tab ?? 'info'}
+        onOpenChange={(o) => { if (!o) setPodTarget(null); }}
+      />
       <ApplyYamlDialog open={applyOpen} clusterId={selectedClusterId} defaultNamespace={selectedNamespace} onOpenChange={setApplyOpen} onApplied={() => void loadWorkloads()} />
       <ResourceCreateWizardDialog open={wizardOpen} clusterId={selectedClusterId} defaultNamespace={selectedNamespace} namespaces={namespaces.map((ns) => ns.name)} initialKind={WORKLOAD_KIND_TO_WIZARD[kind]} onOpenChange={setWizardOpen} onCreated={() => void loadWorkloads()} />
 
@@ -332,6 +527,16 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
         </DialogContent>
       </Dialog>
 
+      <WorkloadQuickUpdateDialog
+        open={Boolean(quickUpdateTarget)}
+        clusterId={selectedClusterId}
+        namespace={quickUpdateTarget?.namespace ?? ''}
+        kind={kind}
+        workloadName={quickUpdateTarget?.name ?? ''}
+        onOpenChange={(o) => { if (!o) setQuickUpdateTarget(null); }}
+        onUpdated={() => void loadWorkloads()}
+      />
+
       <AlertDialog open={Boolean(restartTarget)} onOpenChange={(o) => !o && setRestartTarget(null)}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -358,9 +563,9 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   );
 }
 
-export function DeploymentListPage() { return <WorkloadPageView kind="deployments" />; }
-export function StatefulSetListPage() { return <WorkloadPageView kind="statefulsets" />; }
-export function DaemonSetListPage() { return <WorkloadPageView kind="daemonsets" />; }
-export function JobListPage() { return <WorkloadPageView kind="jobs" />; }
-export function CronJobListPage() { return <WorkloadPageView kind="cronjobs" />; }
+export function DeploymentListPage() { return <WorkloadPageView key="deployments" kind="deployments" />; }
+export function StatefulSetListPage() { return <WorkloadPageView key="statefulsets" kind="statefulsets" />; }
+export function DaemonSetListPage() { return <WorkloadPageView key="daemonsets" kind="daemonsets" />; }
+export function JobListPage() { return <WorkloadPageView key="jobs" kind="jobs" />; }
+export function CronJobListPage() { return <WorkloadPageView key="cronjobs" kind="cronjobs" />; }
 export default DeploymentListPage;

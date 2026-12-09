@@ -30,13 +30,14 @@ const (
 
 // 节点驱逐与污点操作哨兵错误及内部常量配置。
 var (
-	ErrDrainBlocked            = errors.New("node drain blocked by pod safety policy")
-	ErrInvalidNodeTaint        = errors.New("invalid node taint")
-	drainPDBRetryInterval      = 5 * time.Second
-	drainPollInterval          = 500 * time.Millisecond
-	protectedNodeLabelPrefixes = []string{"kubernetes.io/", "beta.kubernetes.io/", "topology.kubernetes.io/", "node-role.kubernetes.io/", "node.kubernetes.io/"}
-	nodeMetricsGVR             = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}
-	podMetricsGVR              = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
+	ErrDrainBlocked                 = errors.New("node drain blocked by pod safety policy")
+	ErrInvalidNodeTaint             = errors.New("invalid node taint")
+	drainPDBRetryInterval           = 5 * time.Second
+	drainPollInterval               = 500 * time.Millisecond
+	protectedNodeLabelPrefixes      = []string{"kubernetes.io/", "beta.kubernetes.io/", "topology.kubernetes.io/", "node-role.kubernetes.io/", "node.kubernetes.io/"}
+	protectedNodeAnnotationPrefixes = []string{"kubeadm.alpha.kubernetes.io/", "node.alpha.kubernetes.io/", "volumes.kubernetes.io/", "csi.volume.kubernetes.io/", "kubernetes.io/"}
+	nodeMetricsGVR                  = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "nodes"}
+	podMetricsGVR                   = schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}
 )
 
 type (
@@ -54,31 +55,48 @@ type (
 		Value  string `json:"value,omitempty"`
 		Effect string `json:"effect"`
 	}
+	// NodeAttachedVolume 描述节点已挂接的存储卷条目（Node.status.volumesAttached）。
+	NodeAttachedVolume struct {
+		Name       string `json:"name"`
+		DevicePath string `json:"device_path"`
+	}
 	// NodeSummary 表示集群节点的运行概览信息。
 	NodeSummary struct {
-		Name                   string            `json:"name"`
-		Roles                  []string          `json:"roles"`
-		Status                 string            `json:"status"`
-		Unschedulable          bool              `json:"unschedulable"`
-		Taints                 []NodeTaint       `json:"taints"`
-		InternalIP             string            `json:"internal_ip"`
-		KubeletVersion         string            `json:"kubelet_version"`
-		KubeProxyVersion       string            `json:"kube_proxy_version"`
-		ContainerRuntime       string            `json:"container_runtime"`
-		OSImage                string            `json:"os_image"`
-		OperatingSystem        string            `json:"operating_system"`
-		KernelVersion          string            `json:"kernel_version"`
-		Architecture           string            `json:"architecture"`
-		PodCount               int32             `json:"pod_count"`
-		PodCapacity            int64             `json:"pod_capacity"`
-		CPUCapacityMilli       int64             `json:"cpu_capacity_milli"`
-		CPUAllocatableMilli    int64             `json:"cpu_allocatable_milli"`
-		CPURequestedMilli      int64             `json:"cpu_requested_milli"`
-		MemoryCapacityBytes    int64             `json:"memory_capacity_bytes"`
-		MemoryAllocatableBytes int64             `json:"memory_allocatable_bytes"`
-		MemoryRequestedBytes   int64             `json:"memory_requested_bytes"`
-		Labels                 map[string]string `json:"labels"`
-		CreatedAt              time.Time         `json:"created_at"`
+		Name                   string               `json:"name"`
+		Roles                  []string             `json:"roles"`
+		Status                 string               `json:"status"`
+		Unschedulable          bool                 `json:"unschedulable"`
+		MemoryPressure         bool                 `json:"memory_pressure"`
+		DiskPressure           bool                 `json:"disk_pressure"`
+		PIDPressure            bool                 `json:"pid_pressure"`
+		NetworkUnavailable     bool                 `json:"network_unavailable"`
+		Taints                 []NodeTaint          `json:"taints"`
+		InternalIP             string               `json:"internal_ip"`
+		KubeletVersion         string               `json:"kubelet_version"`
+		KubeProxyVersion       string               `json:"kube_proxy_version"`
+		ContainerRuntime       string               `json:"container_runtime"`
+		OSImage                string               `json:"os_image"`
+		OperatingSystem        string               `json:"operating_system"`
+		KernelVersion          string               `json:"kernel_version"`
+		Architecture           string               `json:"architecture"`
+		PodCount               int32                `json:"pod_count"`
+		PodCapacity            int64                `json:"pod_capacity"`
+		CPUCapacityMilli       int64                `json:"cpu_capacity_milli"`
+		CPUAllocatableMilli    int64                `json:"cpu_allocatable_milli"`
+		CPURequestedMilli      int64                `json:"cpu_requested_milli"`
+		CPULimitMilli          int64                `json:"cpu_limit_milli"`
+		MemoryCapacityBytes    int64                `json:"memory_capacity_bytes"`
+		MemoryAllocatableBytes int64                `json:"memory_allocatable_bytes"`
+		MemoryRequestedBytes   int64                `json:"memory_requested_bytes"`
+		MemoryLimitBytes       int64                `json:"memory_limit_bytes"`
+		ExtendedCapacity       map[string]string    `json:"extended_capacity,omitempty"`
+		ExtendedAllocatable    map[string]string    `json:"extended_allocatable,omitempty"`
+		ExtendedRequested      map[string]string    `json:"extended_requested,omitempty"`
+		VolumesAttached        []NodeAttachedVolume `json:"volumes_attached,omitempty"`
+		VolumesInUse           []string             `json:"volumes_in_use,omitempty"`
+		Labels                 map[string]string    `json:"labels"`
+		Annotations            map[string]string    `json:"annotations,omitempty"`
+		CreatedAt              time.Time            `json:"created_at"`
 	}
 	// NodeAddress 描述节点网络地址条目（InternalIP / ExternalIP / Hostname 等）。
 	NodeAddress struct {
@@ -94,25 +112,28 @@ type (
 		LastHeartbeatTime  time.Time `json:"last_heartbeat_time,omitempty"`
 		LastTransitionTime time.Time `json:"last_transition_time,omitempty"`
 	}
-	// NodeDetail 表示单个集群节点的完整详情、状态条件、网络存储信息与干净 YAML。
+	// NodeImage 描述 kubelet 通过 Node.status.images 上报的节点本地缓存镜像。
+	NodeImage struct {
+		Names     []string `json:"names"`
+		SizeBytes int64    `json:"size_bytes"`
+	}
+	// NodeDetail 表示单个集群节点的完整详情、状态条件、网络存储信息、kubelet 上报镜像与干净 YAML。
 	NodeDetail struct {
 		NodeSummary
-		ExternalIP                    string            `json:"external_ip,omitempty"`
-		Hostname                      string            `json:"hostname,omitempty"`
-		Addresses                     []NodeAddress     `json:"addresses"`
-		PodCIDR                       string            `json:"pod_cidr,omitempty"`
-		PodCIDRs                      []string          `json:"pod_cidrs"`
-		ProviderID                    string            `json:"provider_id,omitempty"`
-		MachineID                     string            `json:"machine_id,omitempty"`
-		SystemUUID                    string            `json:"system_uuid,omitempty"`
-		BootID                        string            `json:"boot_id,omitempty"`
-		EphemeralStorageCapacityBytes int64             `json:"ephemeral_storage_capacity_bytes"`
-		EphemeralStorageAllocBytes    int64             `json:"ephemeral_storage_allocatable_bytes"`
-		CPULimitMilli                 int64             `json:"cpu_limit_milli"`
-		MemoryLimitBytes              int64             `json:"memory_limit_bytes"`
-		Conditions                    []NodeCondition   `json:"conditions"`
-		Annotations                   map[string]string `json:"annotations"`
-		YAML                          string            `json:"yaml"`
+		ExternalIP                    string          `json:"external_ip,omitempty"`
+		Hostname                      string          `json:"hostname,omitempty"`
+		Addresses                     []NodeAddress   `json:"addresses"`
+		PodCIDR                       string          `json:"pod_cidr,omitempty"`
+		PodCIDRs                      []string        `json:"pod_cidrs"`
+		ProviderID                    string          `json:"provider_id,omitempty"`
+		MachineID                     string          `json:"machine_id,omitempty"`
+		SystemUUID                    string          `json:"system_uuid,omitempty"`
+		BootID                        string          `json:"boot_id,omitempty"`
+		EphemeralStorageCapacityBytes int64           `json:"ephemeral_storage_capacity_bytes"`
+		EphemeralStorageAllocBytes    int64           `json:"ephemeral_storage_allocatable_bytes"`
+		Conditions                    []NodeCondition `json:"conditions"`
+		Images                        []NodeImage     `json:"images"`
+		YAML                          string          `json:"yaml"`
 	}
 	// DrainNodeOptions 定义节点安全驱逐选项。
 	DrainNodeOptions struct {
@@ -239,19 +260,42 @@ func ListNodes(ctx context.Context, c kubernetes.Interface) ([]NodeSummary, erro
 }
 func buildNodeSummaries(nodes []*corev1.Node, pods []*corev1.Pod) []NodeSummary {
 	type nodeUsage struct {
-		pods     int32
-		cpu, mem int64
+		pods           int32
+		cpu, mem       int64
+		cpuLim, memLim int64
+		extReq         map[string]resource.Quantity
 	}
-	usageByNode := make(map[string]nodeUsage, len(nodes))
+	usageByNode := make(map[string]*nodeUsage, len(nodes))
 	for _, pod := range pods {
 		if pod.Spec.NodeName != "" && !isPodTerminated(pod) {
 			u := usageByNode[pod.Spec.NodeName]
+			if u == nil {
+				u = &nodeUsage{}
+				usageByNode[pod.Spec.NodeName] = u
+			}
 			cpu, mem := podResourceRequests(pod)
-			usageByNode[pod.Spec.NodeName] = nodeUsage{u.pods + 1, u.cpu + cpu, u.mem + mem}
+			cpuLim, memLim := podResourceLimits(pod)
+			u.pods++
+			u.cpu += cpu
+			u.mem += mem
+			u.cpuLim += cpuLim
+			u.memLim += memLim
+			for k, q := range podExtendedRequests(pod) {
+				if u.extReq == nil {
+					u.extReq = make(map[string]resource.Quantity)
+				}
+				cur := u.extReq[k]
+				cur.Add(q)
+				u.extReq[k] = cur
+			}
 		}
 	}
 	result := mapPtrSlice(nodes, func(node *corev1.Node) NodeSummary {
-		u, ni := usageByNode[node.Name], node.Status.NodeInfo
+		u := usageByNode[node.Name]
+		if u == nil {
+			u = &nodeUsage{}
+		}
+		ni := node.Status.NodeInfo
 		var roles []string
 		for k, v := range node.Labels {
 			if after, ok := strings.CutPrefix(k, "node-role.kubernetes.io/"); ok && after != "" {
@@ -274,11 +318,38 @@ func buildNodeSummaries(nodes []*corev1.Node, pods []*corev1.Pod) []NodeSummary 
 			}
 			fallbackIP = cmp.Or(fallbackIP, a.Address)
 		}
+		var extReq map[string]string
+		if len(u.extReq) > 0 {
+			extReq = make(map[string]string, len(u.extReq))
+			for k, q := range u.extReq {
+				if q.Sign() > 0 {
+					extReq[k] = q.String()
+				}
+			}
+		}
+		var attached []NodeAttachedVolume
+		if len(node.Status.VolumesAttached) > 0 {
+			attached = make([]NodeAttachedVolume, 0, len(node.Status.VolumesAttached))
+			for _, v := range node.Status.VolumesAttached {
+				attached = append(attached, NodeAttachedVolume{Name: string(v.Name), DevicePath: v.DevicePath})
+			}
+		}
+		var inUse []string
+		if len(node.Status.VolumesInUse) > 0 {
+			inUse = make([]string, 0, len(node.Status.VolumesInUse))
+			for _, v := range node.Status.VolumesInUse {
+				inUse = append(inUse, string(v))
+			}
+		}
 		return NodeSummary{
-			Name:          node.Name,
-			Roles:         roles,
-			Status:        cond(isNodeReady(node), "Ready", "NotReady"),
-			Unschedulable: node.Spec.Unschedulable,
+			Name:               node.Name,
+			Roles:              roles,
+			Status:             cond(isNodeReady(node), "Ready", "NotReady"),
+			Unschedulable:      node.Spec.Unschedulable,
+			MemoryPressure:     isNodeConditionTrue(node, corev1.NodeMemoryPressure),
+			DiskPressure:       isNodeConditionTrue(node, corev1.NodeDiskPressure),
+			PIDPressure:        isNodeConditionTrue(node, corev1.NodePIDPressure),
+			NetworkUnavailable: isNodeConditionTrue(node, corev1.NodeNetworkUnavailable),
 			Taints: mapSlice(node.Spec.Taints, func(t *corev1.Taint) NodeTaint {
 				return NodeTaint{Key: t.Key, Value: t.Value, Effect: string(t.Effect)}
 			}),
@@ -295,10 +366,18 @@ func buildNodeSummaries(nodes []*corev1.Node, pods []*corev1.Pod) []NodeSummary 
 			CPUCapacityMilli:       node.Status.Capacity.Cpu().MilliValue(),
 			CPUAllocatableMilli:    node.Status.Allocatable.Cpu().MilliValue(),
 			CPURequestedMilli:      u.cpu,
+			CPULimitMilli:          u.cpuLim,
 			MemoryCapacityBytes:    node.Status.Capacity.Memory().Value(),
 			MemoryAllocatableBytes: node.Status.Allocatable.Memory().Value(),
 			MemoryRequestedBytes:   u.mem,
+			MemoryLimitBytes:       u.memLim,
+			ExtendedCapacity:       extractExtendedResources(node.Status.Capacity),
+			ExtendedAllocatable:    extractExtendedResources(node.Status.Allocatable),
+			ExtendedRequested:      extReq,
+			VolumesAttached:        attached,
+			VolumesInUse:           inUse,
 			Labels:                 copyStringMap(node.Labels),
+			Annotations:            copyStringMap(node.Annotations),
 			CreatedAt:              node.CreationTimestamp.Time,
 		}
 	})
@@ -327,13 +406,6 @@ func GetNode(ctx context.Context, c kubernetes.Interface, nodeName string) (Node
 	}
 	podPtrs := slicePointers(pods)
 	summary := buildNodeSummaries([]*corev1.Node{node}, podPtrs)[0]
-	var cpuLim, memLim int64
-	for _, pod := range podPtrs {
-		if !isPodTerminated(pod) {
-			cLim, mLim := podResourceLimits(pod)
-			cpuLim, memLim = cpuLim+cLim, memLim+mLim
-		}
-	}
 	addresses := make([]NodeAddress, 0, len(node.Status.Addresses))
 	var externalIP, hostname string
 	for _, a := range node.Status.Addresses {
@@ -361,6 +433,31 @@ func GetNode(ctx context.Context, c kubernetes.Interface, nodeName string) (Node
 			LastTransitionTime: condItem.LastTransitionTime.Time,
 		}
 	})
+	images := make([]NodeImage, 0, len(node.Status.Images))
+	for i := range node.Status.Images {
+		raw := node.Status.Images[i]
+		names := make([]string, 0, len(raw.Names))
+		var digests []string
+		for _, n := range raw.Names {
+			n = strings.TrimSpace(n)
+			if n == "" {
+				continue
+			}
+			if strings.Contains(n, "@sha256:") {
+				digests = append(digests, n)
+			} else {
+				names = append(names, n)
+			}
+		}
+		names = append(names, digests...)
+		if len(names) == 0 {
+			continue
+		}
+		images = append(images, NodeImage{Names: names, SizeBytes: raw.SizeBytes})
+	}
+	slices.SortFunc(images, func(a, b NodeImage) int {
+		return cmp.Or(cmp.Compare(b.SizeBytes, a.SizeBytes), cmp.Compare(a.Names[0], b.Names[0]))
+	})
 	ni := node.Status.NodeInfo
 	return NodeDetail{
 		NodeSummary:                   summary,
@@ -375,10 +472,8 @@ func GetNode(ctx context.Context, c kubernetes.Interface, nodeName string) (Node
 		BootID:                        ni.BootID,
 		EphemeralStorageCapacityBytes: node.Status.Capacity.StorageEphemeral().Value(),
 		EphemeralStorageAllocBytes:    node.Status.Allocatable.StorageEphemeral().Value(),
-		CPULimitMilli:                 cpuLim,
-		MemoryLimitBytes:              memLim,
 		Conditions:                    conditions,
-		Annotations:                   copyStringMap(node.Annotations),
+		Images:                        images,
 		YAML:                          rawYAML,
 	}, nil
 }
@@ -392,9 +487,101 @@ func SetNodeUnschedulable(ctx context.Context, c kubernetes.Interface, nodeName 
 	})
 }
 func isNodeReady(node *corev1.Node) bool {
+	return isNodeConditionTrue(node, corev1.NodeReady)
+}
+func isNodeConditionTrue(node *corev1.Node, condType corev1.NodeConditionType) bool {
 	return node != nil && slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
-		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+		return c.Type == condType && c.Status == corev1.ConditionTrue
 	})
+}
+func isStandardNodeResource(name corev1.ResourceName) bool {
+	switch name {
+	case corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourcePods, corev1.ResourceEphemeralStorage:
+		return true
+	default:
+		return false
+	}
+}
+func extractExtendedResources(list corev1.ResourceList) map[string]string {
+	var out map[string]string
+	for k, q := range list {
+		if isStandardNodeResource(k) || q.Sign() <= 0 {
+			continue
+		}
+		if out == nil {
+			out = make(map[string]string)
+		}
+		out[string(k)] = q.String()
+	}
+	return out
+}
+func containerExtendedRequests(res corev1.ResourceRequirements) map[string]resource.Quantity {
+	var out map[string]resource.Quantity
+	for k, q := range res.Requests {
+		if !isStandardNodeResource(k) && q.Sign() > 0 {
+			if out == nil {
+				out = make(map[string]resource.Quantity)
+			}
+			out[string(k)] = q.DeepCopy()
+		}
+	}
+	for k, q := range res.Limits {
+		if !isStandardNodeResource(k) && q.Sign() > 0 {
+			if out == nil {
+				out = make(map[string]resource.Quantity)
+			}
+			if _, exists := out[string(k)]; !exists {
+				out[string(k)] = q.DeepCopy()
+			}
+		}
+	}
+	return out
+}
+func podExtendedRequests(pod *corev1.Pod) map[string]resource.Quantity {
+	if pod == nil {
+		return nil
+	}
+	reg, side, maxInit := make(map[string]resource.Quantity), make(map[string]resource.Quantity), make(map[string]resource.Quantity)
+	addAll := func(dst map[string]resource.Quantity, src map[string]resource.Quantity) {
+		for k, q := range src {
+			cur := dst[k]
+			cur.Add(q)
+			dst[k] = cur
+		}
+	}
+	for i := range pod.Spec.Containers {
+		addAll(reg, containerExtendedRequests(pod.Spec.Containers[i].Resources))
+	}
+	for i := range pod.Spec.InitContainers {
+		c := &pod.Spec.InitContainers[i]
+		ext := containerExtendedRequests(c.Resources)
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			addAll(side, ext)
+		} else {
+			for k, q := range ext {
+				cand := side[k]
+				cand.Add(q)
+				if cur, ok := maxInit[k]; !ok || cand.Cmp(cur) > 0 {
+					maxInit[k] = cand
+				}
+			}
+		}
+	}
+	out := make(map[string]resource.Quantity)
+	for k, q := range reg {
+		out[k] = q
+	}
+	for k, q := range side {
+		cur := out[k]
+		cur.Add(q)
+		out[k] = cur
+	}
+	for k, q := range maxInit {
+		if cur, ok := out[k]; !ok || q.Cmp(cur) > 0 {
+			out[k] = q
+		}
+	}
+	return out
 }
 func podResourceRequests(pod *corev1.Pod) (cpuMilli, memBytes int64) {
 	return podResourceTotals(pod, func(r corev1.ResourceRequirements) corev1.ResourceList { return r.Requests }, true)
@@ -593,9 +780,17 @@ func evictPodWithRetry(ctx context.Context, c kubernetes.Interface, sem chan str
 func isProtectedNodeLabel(key string) bool {
 	return slices.ContainsFunc(protectedNodeLabelPrefixes, func(p string) bool { return strings.HasPrefix(key, p) })
 }
+func isProtectedNodeAnnotation(key string) bool {
+	return slices.ContainsFunc(protectedNodeAnnotationPrefixes, func(p string) bool { return strings.HasPrefix(key, p) })
+}
 
 // UpdateNodeMetadata 更新节点的 Labels 与 Taints（使用 RetryOnConflict）。
 func UpdateNodeMetadata(ctx context.Context, c kubernetes.Interface, nodeName string, labelsMap *map[string]string, taints *[]NodeTaint) (NodeSummary, error) {
+	return UpdateNodeMetadataWithAnnotations(ctx, c, nodeName, labelsMap, nil, taints)
+}
+
+// UpdateNodeMetadataWithAnnotations 安全更新节点的 Labels、Annotations 与 Taints（自动保留系统前缀的 Labels/Annotations/Taints）。
+func UpdateNodeMetadataWithAnnotations(ctx context.Context, c kubernetes.Interface, nodeName string, labelsMap, annotationsMap *map[string]string, taints *[]NodeTaint) (NodeSummary, error) {
 	if nodeName = strings.TrimSpace(nodeName); nodeName == "" {
 		return NodeSummary{}, errors.New("node name is required")
 	}
@@ -636,6 +831,20 @@ func UpdateNodeMetadata(ctx context.Context, c kubernetes.Interface, nodeName st
 				}
 			}
 			updated.Labels = clean
+		}
+		if annotationsMap != nil {
+			clean := make(map[string]string, len(*annotationsMap)+len(node.Annotations))
+			for k, v := range *annotationsMap {
+				if tk := strings.TrimSpace(k); tk != "" && !isProtectedNodeAnnotation(tk) {
+					clean[tk] = strings.TrimSpace(v)
+				}
+			}
+			for k, v := range node.Annotations {
+				if isProtectedNodeAnnotation(k) {
+					clean[k] = v
+				}
+			}
+			updated.Annotations = clean
 		}
 		if taints != nil {
 			merged, seen := append(make([]corev1.Taint, 0, len(k8sTaints)+len(node.Spec.Taints)), k8sTaints...), make(map[string]bool)

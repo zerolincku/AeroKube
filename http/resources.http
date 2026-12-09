@@ -9,12 +9,13 @@ Authorization: Bearer {{token}}
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/services/demo-nginx
 Authorization: Bearer {{token}}
 
-### 3. Update Service YAML
-PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/services/demo-nginx/yaml
+### 3. Update Service YAML (supports ?dry_run=true or JSON dry_run: true)
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/services/demo-nginx/yaml?dry_run=true
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
+  "dry_run": true,
   "yaml": "apiVersion: v1\nkind: Service\nmetadata:\n  name: demo-nginx\n  namespace: default\nspec:\n  type: ClusterIP\n  selector:\n    app: demo-nginx\n  ports:\n    - port: 80\n      targetPort: 80\n"
 }
 
@@ -136,4 +137,57 @@ Authorization: Bearer {{token}}
 
 ### 29. List HTTPRoutes (all namespaces)
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/httproutes?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 30. Get ConfigMap / Secret reverse references
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/configmaps/demo-config/references
+Authorization: Bearer {{token}}
+
+### 31. Resize PVC storage capacity
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pvcs/demo-data/resize
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "storage": "20Gi"
+}
+
+### 32. Set default StorageClass
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/storageclasses/local-path/set-default
+Authorization: Bearer {{token}}
+
+### 33. Get CRD Schema & Printer Columns / Delete CRD
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/crds/{{crdName}}
+Authorization: Bearer {{token}}
+
+### 34. List PersistentVolumes / VolumeSnapshots / CSIDrivers
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/pvs?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 34.1 Detect VolumeSnapshot CRD availability & list snapshots
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/volumesnapshot/status
+Authorization: Bearer {{token}}
+
+### 34.2 List VolumeSnapshots & CSIDrivers
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/volumesnapshots?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 34.3 List CSIDrivers
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/csidrivers?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 35. List NetworkPolicies, IngressClasses & EndpointSlices
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/networkpolicies?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 35.1 List IngressClasses
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/ingressclasses?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 35.2 List EndpointSlices (read-only)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/endpointslices?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 36. List Gateway API extra routes (GRPCRoute / TCPRoute / TLSRoute / ReferenceGrant / BackendTLSPolicy)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/grpcroutes?page=1&page_size=20
 Authorization: Bearer {{token}}

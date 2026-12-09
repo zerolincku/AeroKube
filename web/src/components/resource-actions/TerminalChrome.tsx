@@ -1,11 +1,55 @@
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Broom, Maximize2, Minimize2, Terminal as TerminalIcon, X } from 'lucide-react';
+import { Dialog as DialogPrimitive } from 'radix-ui';
 import type { PodContainerStatus } from '@/api/modules/k8sResources';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import {
   POD_SHELL_OPTIONS, getTerminalStatusDotClass, type PodShellOption, type TerminalConnectionStatus,
 } from './terminal-utils';
+
+export function TerminalModalDialog({
+  open,
+  onOpenChange,
+  title,
+  fullscreen,
+  allowEscapeClose = false,
+  onOpenAutoFocus,
+  children,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  title: string;
+  fullscreen: boolean;
+  allowEscapeClose?: boolean;
+  onOpenAutoFocus?: (event: Event) => void;
+  children: ReactNode;
+}) {
+  return (
+    <DialogPrimitive.Root open={open} onOpenChange={onOpenChange}>
+      <DialogPrimitive.Portal container={typeof document !== 'undefined' ? document.body : undefined}>
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-black/70 backdrop-blur-[2px]" />
+        <DialogPrimitive.Content
+          aria-describedby={undefined}
+          onEscapeKeyDown={(e) => {
+            if (!allowEscapeClose) e.preventDefault();
+          }}
+          onPointerDownOutside={(e) => e.preventDefault()}
+          onInteractOutside={(e) => e.preventDefault()}
+          onOpenAutoFocus={onOpenAutoFocus}
+          className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#0b0d12] text-zinc-100 shadow-2xl outline-none ${
+            fullscreen
+              ? 'h-screen w-screen rounded-none border-0'
+              : 'm-auto h-[86vh] w-[94vw] max-w-6xl rounded-xl border border-zinc-800'
+          }`}
+        >
+          <DialogPrimitive.Title className="sr-only">{title}</DialogPrimitive.Title>
+          {children}
+        </DialogPrimitive.Content>
+      </DialogPrimitive.Portal>
+    </DialogPrimitive.Root>
+  );
+}
 
 export function TerminalHeaderBar({
   status, left, right, fullscreen, onToggleFullscreen, onClear, showClear = true, onClose,
@@ -45,6 +89,13 @@ export function TerminalHeaderBar({
   );
 }
 
+export function filterExecutableContainers(containers: PodContainerStatus[]): PodContainerStatus[] {
+  const filtered = containers.filter(
+    (c) => !(c.init && (c.state === 'Terminated' || c.reason === 'Completed') && (c.exit_code ?? 0) === 0),
+  );
+  return filtered.length > 0 ? filtered : containers;
+}
+
 export function PodTerminalSelectors({
   containers, selectedContainer, onContainerChange, selectedShell, onShellChange,
 }: {
@@ -52,18 +103,19 @@ export function PodTerminalSelectors({
   selectedShell: PodShellOption; onShellChange: (v: PodShellOption) => void;
 }) {
   const { t } = useTranslation();
+  const selectable = filterExecutableContainers(containers);
   return (
     <>
-      {containers.length > 0 && (
+      {selectable.length > 0 && (
         <div className="w-36 shrink-0">
           <Select value={selectedContainer} onValueChange={onContainerChange}>
             <SelectTrigger aria-label={t('pods.logs.container')} className="h-7 border-zinc-700 bg-zinc-900 font-mono text-xs text-zinc-100">
               <SelectValue placeholder={t('pods.logs.container')} />
             </SelectTrigger>
             <SelectContent>
-              {containers.map((c) => (
-                <SelectItem key={`${c.init ? 'init-' : ''}${c.name}`} value={c.name}>
-                  {c.name}{c.init ? ` (${t('pods.detail.initTag')})` : ''}
+              {selectable.map((c) => (
+                <SelectItem key={`${c.init ? 'init-' : ''}${c.ephemeral ? 'eph-' : ''}${c.name}`} value={c.name}>
+                  {c.name}{c.init ? ` (${t('pods.detail.initTag')})` : c.ephemeral ? ' (debug)' : ''}
                 </SelectItem>
               ))}
             </SelectContent>

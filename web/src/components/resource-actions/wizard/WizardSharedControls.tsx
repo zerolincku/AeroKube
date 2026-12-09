@@ -101,9 +101,33 @@ export function ProbeEditor({ title, probe, onChange }: { title: string; probe: 
       </label>
       {probe.enabled && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-          <WizardSelectField compactLabel label={t('k8sResources.wizard.probeType')} value={probe.type} onChange={(v) => onChange({ ...probe, type: v as 'httpGet' | 'tcpSocket' })} options={[{ value: 'httpGet', label: 'HTTP GET' }, { value: 'tcpSocket', label: 'TCP Socket' }]} />
-          {probe.type === 'httpGet' && <WizardInputField compactLabel label={t('k8sResources.wizard.probePath')} value={probe.path} onChange={(path) => onChange({ ...probe, path })} placeholder="/healthz" />}
-          <WizardInputField compactLabel label={t('k8sResources.wizard.port')} value={probe.port} onChange={(port) => onChange({ ...probe, port })} placeholder="80" />
+          <WizardSelectField
+            compactLabel
+            label={t('k8sResources.wizard.probeType')}
+            value={probe.type}
+            onChange={(v) => onChange({ ...probe, type: v as ProbeSpec['type'] })}
+            options={[
+              { value: 'httpGet', label: 'HTTP GET' },
+              { value: 'tcpSocket', label: 'TCP Socket' },
+              { value: 'exec', label: 'Exec' },
+            ]}
+          />
+          {probe.type === 'httpGet' && (
+            <WizardInputField compactLabel label={t('k8sResources.wizard.probePath')} value={probe.path} onChange={(path) => onChange({ ...probe, path })} placeholder="/healthz" />
+          )}
+          {probe.type === 'exec' ? (
+            <div className="col-span-2 sm:col-span-3">
+              <WizardInputField
+                compactLabel
+                label={t('k8sResources.wizard.probeExecCmd', { defaultValue: 'Exec Command' })}
+                value={probe.execCommand ?? ''}
+                onChange={(execCommand) => onChange({ ...probe, execCommand })}
+                placeholder="cat /tmp/healthy"
+              />
+            </div>
+          ) : (
+            <WizardInputField compactLabel label={t('k8sResources.wizard.port')} value={probe.port} onChange={(port) => onChange({ ...probe, port })} placeholder="80" />
+          )}
           <WizardInputField compactLabel label={t('k8sResources.wizard.initialDelay')} value={probe.initialDelaySeconds} onChange={(initialDelaySeconds) => onChange({ ...probe, initialDelaySeconds })} placeholder="10" />
           <WizardInputField compactLabel label={t('k8sResources.wizard.periodSeconds')} value={probe.periodSeconds} onChange={(periodSeconds) => onChange({ ...probe, periodSeconds })} placeholder="10" />
         </div>

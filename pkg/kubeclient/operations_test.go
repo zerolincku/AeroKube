@@ -122,6 +122,10 @@ func TestGetNodeDetail(t *testing.T) {
 				{Type: corev1.NodeReady, Status: corev1.ConditionTrue, Reason: "KubeletReady", Message: "kubelet is posting ready status"},
 				{Type: corev1.NodeMemoryPressure, Status: corev1.ConditionFalse, Reason: "KubeletHasSufficientMemory"},
 			},
+			Images: []corev1.ContainerImage{
+				{Names: []string{"registry.k8s.io/pause@sha256:abc", "registry.k8s.io/pause:3.9"}, SizeBytes: 744000},
+				{Names: []string{"docker.io/library/nginx@sha256:def", "docker.io/library/nginx:1.27"}, SizeBytes: 188000000},
+			},
 		},
 	}
 	activePod := &corev1.Pod{
@@ -174,6 +178,12 @@ func TestGetNodeDetail(t *testing.T) {
 	}
 	if detail.PodCIDR != "10.244.0.0/24" || detail.ProviderID != "k3s://master-01" || len(detail.Conditions) != 2 {
 		t.Fatalf("unexpected detail fields: cidr=%q provider=%q conds=%d", detail.PodCIDR, detail.ProviderID, len(detail.Conditions))
+	}
+	if len(detail.Images) != 2 || detail.Images[0].Names[0] != "docker.io/library/nginx:1.27" || detail.Images[0].SizeBytes != 188000000 {
+		t.Fatalf("expected images sorted by size desc with tag before digest, got %+v", detail.Images)
+	}
+	if detail.Images[0].Names[1] != "docker.io/library/nginx@sha256:def" || detail.Images[1].Names[0] != "registry.k8s.io/pause:3.9" {
+		t.Fatalf("unexpected image name ordering: %+v", detail.Images)
 	}
 	if !strings.Contains(detail.YAML, "kind: Node") || !strings.Contains(detail.YAML, "name: master-01") {
 		t.Fatalf("unexpected node yaml: %s", detail.YAML)
@@ -717,5 +727,128 @@ func TestPodLogsSanitizeAndStreamTruncation(t *testing.T) {
 	}
 	if lines[1] != "short-line\n" {
 		t.Fatalf("expected second line to be 'short-line\\n', got %q", lines[1])
+	}
+}
+
+func TestListEventsSeriesLastObservedTime(t *testing.T) {
+	t0 := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	tSeries := time.Date(2026, 12, 1, 10, 5, 0, 0, time.UTC)
+	tLegacy := time.Date(2026, 12, 1, 10, 10, 0, 0, time.UTC)
+
+	client := fake.NewClientset(
+		&corev1.Event{
+			ObjectMeta: metav1.ObjectMeta{Name: "ev-series", Namespace: "default"},
+			EventTime:  metav1.NewMicroTime(t0),
+			Series: &corev1.EventSeries{
+				Count:            4,
+				LastObservedTime: metav1.NewMicroTime(tSeries),
+			},
+			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "web-1"},
+			Reason:         "Pulled",
+		},
+		&corev1.Event{
+			ObjectMeta:     metav1.ObjectMeta{Name: "ev-legacy", Namespace: "default"},
+			FirstTimestamp: metav1.NewTime(t0),
+			LastTimestamp:  metav1.NewTime(tLegacy),
+			Count:          2,
+			InvolvedObject: corev1.ObjectReference{Kind: "Pod", Name: "web-1"},
+			Reason:         "Started",
+		},
+	)
+
+	items, err := ListEvents(context.Background(), client, "default", "Pod", "web-1")
+	if err != nil {
+		t.Fatalf("ListEvents failed: %v", err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("expected 2 events, got %d", len(items))
+	}
+	byName := make(map[string]K8sEventItem, len(items))
+	for _, it := range items {
+		byName[it.Name] = it
+	}
+	if got := byName["ev-series"]; !got.LastSeen.Equal(tSeries) || got.Count != 4 || !got.FirstSeen.Equal(t0) {
+		t.Fatalf("expected series event LastSeen=%v Count=4 FirstSeen=%v, got %+v", tSeries, t0, got)
+	}
+	if got := byName["ev-legacy"]; !got.LastSeen.Equal(tLegacy) {
+		t.Fatalf("expected legacy event LastSeen=%v, got %+v", tLegacy, got)
+	}
+}
+
+func TestComputePodDisplayStatus_SafeNotReady(t *testing.T) {
+	cases := []struct {
+		name string
+		pod  *corev1.Pod
+		want string
+	}{
+		{
+			name: "synthetic running pod with empty conditions and empty container statuses stays Running",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{Phase: corev1.PodRunning},
+			},
+			want: "Running",
+		},
+		{
+			name: "running pod with PodReady=True and ready container is Running",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					Conditions: []corev1.PodCondition{
+						{Type: corev1.PodReady, Status: corev1.ConditionTrue},
+					},
+					ContainerStatuses: []corev1.ContainerStatus{
+						{Name: "app", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+					},
+				},
+			},
+			want: "Running",
+		},
+		{
+			name: "running pod with PodReady=False condition becomes NotReady",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					Conditions: []corev1.PodCondition{
+						{Type: corev1.PodReady, Status: corev1.ConditionFalse},
+					},
+				},
+			},
+			want: "NotReady",
+		},
+		{
+			name: "running pod with unready running container becomes NotReady even without conditions",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					ContainerStatuses: []corev1.ContainerStatus{
+						{Name: "app", Ready: false, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}},
+					},
+				},
+			},
+			want: "NotReady",
+		},
+		{
+			name: "running pod with CrashLoopBackOff container preserves CrashLoopBackOff",
+			pod: &corev1.Pod{
+				Status: corev1.PodStatus{
+					Phase: corev1.PodRunning,
+					Conditions: []corev1.PodCondition{
+						{Type: corev1.PodReady, Status: corev1.ConditionFalse},
+					},
+					ContainerStatuses: []corev1.ContainerStatus{
+						{Name: "app", Ready: false, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "CrashLoopBackOff"}}},
+					},
+				},
+			},
+			want: "CrashLoopBackOff",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := computePodDisplayStatus(tc.pod); got != tc.want {
+				t.Fatalf("computePodDisplayStatus() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

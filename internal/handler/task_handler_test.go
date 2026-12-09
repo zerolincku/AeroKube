@@ -74,4 +74,40 @@ func TestTaskHandlerEndpoints(t *testing.T) {
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("expected 202 on submit node drain, got %d: %s", rec.Code, rec.Body.String())
 	}
+
+	// 4. POST /api/v1/tasks/apply-yaml does NOT require hardcoded workloads.write at route level
+	rPerm := gin.New()
+	apiPerm := rPerm.Group("/api/v1")
+	strictPerm := func(required string) gin.HandlerFunc {
+		return func(c *gin.Context) {
+			if required != "resources.write" {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			c.Next()
+		}
+	}
+	h.Register(apiPerm, noop, strictPerm)
+
+	applyBody, _ := json.Marshal(model.AsyncApplyYAMLRequest{
+		ClusterID:        "22222222-2222-2222-2222-222222222222",
+		DefaultNamespace: "default",
+		YAML:             "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n",
+	})
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/tasks/apply-yaml", bytes.NewReader(applyBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	rPerm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for resources.write-only user on POST /tasks/apply-yaml, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	// While POST /tasks/node-drain still enforces clusters.write at route level
+	req = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/tasks/node-drain", bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	rPerm.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for resources.write-only user on POST /tasks/node-drain, got %d", rec.Code)
+	}
 }

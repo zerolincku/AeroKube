@@ -6,7 +6,7 @@ import '@xterm/xterm/css/xterm.css';
 import { issueWsTicket } from '@/api/modules/auth';
 
 export type TerminalConnectionStatus = 'disconnected' | 'connecting' | 'connected';
-export const POD_SHELL_OPTIONS = ['auto', '/bin/bash', '/bin/sh', '/bin/ash'] as const;
+export const POD_SHELL_OPTIONS = ['auto', '/bin/bash', '/bin/sh', '/bin/ash', '/bin/zsh'] as const;
 export type PodShellOption = (typeof POD_SHELL_OPTIONS)[number];
 export const WS_KEEPALIVE_MS = 25_000;
 
@@ -53,7 +53,10 @@ interface UseXtermSessionOptions {
 
 export function useXtermSession({ mounted = true, reattachKey, initialBanner, onWsErrorText, disconnectOnWsError, showDistrolessHint = true }: UseXtermSessionOptions = {}) {
   const { t } = useTranslation();
-  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [containerEl, setContainerEl] = useState<HTMLDivElement | null>(null);
+  const containerRef = useCallback((el: HTMLDivElement | null) => {
+    setContainerEl(el);
+  }, []);
   const termRef = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const onDataRef = useRef<{ dispose: () => void } | null>(null);
@@ -96,9 +99,10 @@ export function useXtermSession({ mounted = true, reattachKey, initialBanner, on
       termRef.current?.dispose(); termRef.current = null; fitRef.current = null;
       return;
     }
-    const el = containerRef.current;
+    const el = containerEl;
     if (!el) return;
     let term = termRef.current;
+    let reattached = false;
     if (!term || !fitRef.current) {
       const created = createDarkXterm();
       term = created.term;
@@ -111,12 +115,16 @@ export function useXtermSession({ mounted = true, reattachKey, initialBanner, on
       });
     } else if (term.element && term.element.parentElement !== el) {
       el.appendChild(term.element);
+      reattached = true;
     }
-    const id = window.setTimeout(() => sendResize(), 50);
+    const id = window.setTimeout(() => {
+      sendResize();
+      if (reattached) term?.focus();
+    }, 50);
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => sendResize()) : null;
     observer?.observe(el);
     return () => { window.clearTimeout(id); observer?.disconnect(); };
-  }, [mounted, reattachKey, initialBanner, sendResize]);
+  }, [mounted, containerEl, reattachKey, initialBanner, sendResize]);
 
   useEffect(() => () => {
     disconnect();

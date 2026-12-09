@@ -111,7 +111,7 @@ pkg/outbox/             事务性 Outbox 消息发布器
 pkg/queue/              PGMQ / RabbitMQ 消息队列与 Topic 广播抽象
 web/                    AeroKube React 云管前端控制台
 docs/ai/                前后端 AI 协作与工程开发规范手册
-http/                   HTTP 接口联调示例（rbac.http / clusters.http / workloads.http / resources.http / health.http）
+http/                   HTTP 接口联调示例（rbac.http / clusters.http / workloads.http / resources.http / governance.http / tasks.http / ai.http / health.http）
 ```
 
 ## 开发规范文档
@@ -123,7 +123,7 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
 
 ## 核心 API 索引
 
-完整请求示例见 [http/rbac.http](./http/rbac.http)、[http/clusters.http](./http/clusters.http)、[http/workloads.http](./http/workloads.http) 与 [http/resources.http](./http/resources.http)：
+完整请求示例见 [http/rbac.http](./http/rbac.http)、[http/clusters.http](./http/clusters.http)、[http/workloads.http](./http/workloads.http)、[http/resources.http](./http/resources.http) 与 [http/governance.http](./http/governance.http)：
 
 - **角色集群与命名空间数据权限**（`rbac.roles.read` / `rbac.roles.write`）
   - `GET / PUT /api/v1/rbac/roles/:roleId/cluster-scopes`：配置角色可读写/只读的集群与 Namespace 白名单（空规则默认不限范围，`superadmin` 始终不受限）
@@ -132,30 +132,39 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
   - `GET /api/v1/clusters` · `POST /api/v1/clusters`：集群分页查询、全局容量统计与直连导入（AES-256-GCM 凭证加密）
   - `GET /api/v1/clusters/:clusterId` · `PATCH /api/v1/clusters/:clusterId` · `DELETE /api/v1/clusters/:clusterId`：集群详情、更新与软删除
   - `PUT /api/v1/clusters/:clusterId/credential` · `POST /api/v1/clusters/:clusterId/sync`：凭证轮换与手动同步
-  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/nodes/:nodeName` · `GET /api/v1/clusters/:clusterId/metrics/nodes`：节点列表、节点详情/YAML 与 Metrics Server 实时水位
-  - `PUT /api/v1/clusters/:clusterId/nodes/:nodeName/cordon` · `POST .../drain` · `PATCH .../metadata`：节点封锁/恢复、驱逐与标签/污点管理
-  - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `WS GET .../ssh` · `GET .../ssh/files` · `POST .../ssh/files/upload` · `GET .../ssh/files/download`：节点 SSH 配置管理、WebSSH 终端与宿主机文件浏览/上传/下载
-  - `POST /api/v1/auth/ws-ticket`：签发一次性 WebSocket 鉴权票据（用于节点 WebSSH、Pod Exec、Pod 实时日志流）
-- **集群原生 Namespace 与配额管理**（`namespaces.read` / `namespaces.write`）
+  - `GET /api/v1/clusters/:clusterId/diagnostics`：集群综合健康诊断（APIServer `/readyz?verbose`、客户端证书到期预警、CoreDNS/MetricsServer/GatewayAPI/默认存储类、Kubelet 版本偏差与资源超售）
+  - `GET /api/v1/clusters/:clusterId/events`：全集群跨命名空间事件中心（支持按命名空间、资源类型、Warning/Normal 与关键字筛选）
+  - `GET /api/v1/clusters/:clusterId/nodes` · `GET /api/v1/clusters/:clusterId/nodes/:nodeName` · `GET /api/v1/clusters/:clusterId/metrics/nodes`：节点列表、完整详情（含 GPU/大页扩展资源、挂载卷、缓存镜像与 YAML）及 Metrics Server 水位
+  - `GET .../nodes/:nodeName/events` · `GET .../drain-preview` · `PUT .../nodes/:nodeName/yaml`（支持 `?dry_run=true`）：节点事件、排空前 PDB/Pod 预评估与 YAML 更新
+  - `PUT /api/v1/clusters/:clusterId/nodes/:nodeName/cordon` · `POST .../drain` · `PATCH .../metadata`：节点封锁/恢复、驱逐与标签/注解/污点维护
+  - `GET / DELETE /api/v1/clusters/:clusterId/nodes/:nodeName/ssh/profile` · `POST .../ssh/reset-host-key`（TOFU 指纹重置）· `WS GET .../ssh` · 宿主机文件运维（`GET .../ssh/files`、`read`、`upload`、`download`、`archive`、`mkdir`、`rename`、`write`、`DELETE`）
+  - `POST /api/v1/auth/ws-ticket`：签发一次性 WebSocket 鉴权票据（用于节点 WebSSH、Pod Exec、Pod 实时日志流、端口转发）
+- **集群原生 Namespace、配额与 PSA 安全准入**（`namespaces.read` / `namespaces.write`）
   - `GET / POST /api/v1/clusters/:clusterId/namespaces`：查询原生命名空间与配额使用率、创建命名空间
-  - `GET / PATCH / DELETE /api/v1/clusters/:clusterId/namespaces/:name`：命名空间详情/YAML、别名/Labels 维护与安全删除
-  - `PUT /api/v1/clusters/:clusterId/namespaces/:name/quota`：维护受管 ResourceQuota 与 LimitRange
-- **工作负载、Pod 诊断与 Apply YAML**（`workloads.read` / `workloads.write`）
-  - `POST /api/v1/clusters/:clusterId/apply-yaml`：多文档 YAML 预检（`dry_run`）与集群级应用（同时支撑可视化表单创建向导）
-  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / GET .../topology / PUT .../yaml / DELETE .../:resourceName`：Deployment / StatefulSet / DaemonSet / Job / CronJob 查询、资源关系拓扑图、编辑与删除
-  - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`：扩缩容、滚动重启、CronJob 触发、暂停恢复与 Deployment 版本回滚
-  - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / GET .../topology / DELETE .../:podName` · `GET .../metrics/pods`：Pod 列表、详情、资源关系拓扑图、删除与实时指标
-  - `GET .../:podName/logs` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `GET .../:podName/files` · `POST .../files/upload` · `GET .../files/download` · `GET .../events`：Pod 日志、实时日志流、Web Terminal、容器文件浏览/上传/下载与事件查询
-- **网络、配置、存储与 CRD 扩展**（`resources.read` / `resources.write` / `resources.secrets.read` / `resources.secrets.write`）
-  - `services` / `ingresses` / `pvcs` / `storageclasses`：列表、详情、YAML 更新与删除
-  - **Gateway API 原生支持**（自动探测 `gateway.networking.k8s.io` `v1` / `v1beta1`，适配 Envoy Gateway 等实现）：`GET .../gateway-api/status`、`gatewayclasses`、`gateways`、`httproutes` 列表、详情、YAML 更新与删除
-  - `configmaps` / `secrets`：列表、详情、KV 数据更新（`PUT .../data`）、YAML 更新与删除；Secret 支持脱敏查看与显式审计解密（`POST .../reveal`）
-  - `GET /api/v1/clusters/:clusterId/crds` · `GET .../:crdName/objects` · `GET / GET .../topology / PUT .../yaml / DELETE .../:objectName`：CRD 与 CustomObject 浏览、资源关系拓扑图及 CRUD
-- **高危终端与文件传输细粒度权限**（`nodes.ssh` / `pods.exec`）
-  - 节点 WebSSH、SSH 凭证（支持 HostKey TOFU 指纹校验）及宿主机文件传输受 `nodes.ssh` 独立守卫；Pod Web Terminal 与容器文件传输受 `pods.exec` 独立守卫
-- **异步任务中心**（`clusters.read` / `clusters.write` / `workloads.write`，详见 [http/tasks.http](./http/tasks.http)）
+  - `GET / PATCH / DELETE /api/v1/clusters/:clusterId/namespaces/:name`：命名空间详情（完整 LimitRange、对象/存储/GPU 配额、Finalizers/Conditions 与 PSA 标签）
+  - `GET .../summary` · `PUT .../yaml`（支持 `?dry_run=true`）· `PUT .../psa` · `PUT .../quota`：命名空间资源摘要、YAML 更新、Pod Security Admission 策略与受管配额维护
+- **工作负载、Pod 诊断与 Apply YAML**（`workloads.read` / `workloads.write`，`apply-yaml` 按 YAML 实际 GVK 逐项校验写权限）
+  - `POST /api/v1/clusters/:clusterId/apply-yaml`：多文档 YAML 预检（`dry_run`）与集群级应用（按资源 GVK 细分校验写权限，同时支撑可视化表单创建向导）
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/workloads/:kind` · `GET / GET .../topology / PUT .../yaml (dry_run) / DELETE .../:resourceName`：Deployment / StatefulSet / DaemonSet / Job / CronJob 查询、拓扑图、编辑与删除
+  - `GET .../pods` · `GET .../events` · `GET .../logs` · `GET .../cronjobs/:name/jobs` · `PATCH .../quick-update` · `POST .../jobs/:name/rerun` · `POST .../namespaces/:name/jobs/cleanup`
+  - `PUT .../scale` · `POST .../restart` · `POST .../trigger` · `PUT .../suspend` · `GET .../revisions` · `POST .../rollback`：支持 Deployment、StatefulSet、DaemonSet 版本列表与回滚
+  - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / GET .../topology / DELETE .../:podName`（支持 `?force=true`）· `POST .../evict` · `POST .../force-delete` · `GET .../metrics/pods`
+  - `GET .../:podName/logs` · `GET .../logs/download` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `POST .../ephemeral-containers` · `WS GET .../port-forward` · `POST .../port-forward/http` · 容器文件操作（`files`、`read`、`upload`、`download`、`archive`、`mkdir`、`rename`、`write`、`DELETE`）· `GET .../events`
+- **扩缩容、可用性、网络、配置、存储、K8s RBAC、集群治理、Helm 与 CRD 扩展**
+  - **全量 Dry-Run 支持**：所有 `PUT .../yaml` 端点均支持 `?dry_run=true` 查询参数或 JSON 请求体 `"dry_run": true`
+  - `services` / `ingresses` / `networkpolicies` / `ingressclasses` / `endpointslices`（只读）：列表、详情、`PUT .../yaml` 与删除
+  - **自动扩缩与可用性**：`hpas`、`pdbs`、`replicasets` CRUD 与 `PUT .../yaml`
+  - **存储全家族**：`pvcs`（支持 `POST .../resize` 在线扩容）、`storageclasses`（支持 `POST .../set-default` 设为默认）、`pvs`、`volumesnapshots`（`GET .../volumesnapshot/status`）、`volumesnapshotclasses`、`csidrivers`
+  - **Gateway API 原生支持**（自动探测 `gateway.networking.k8s.io` `v1` / `v1beta1`，适配 Envoy Gateway 等）：`GET .../gateway-api/status`、`gatewayclasses`、`gateways`、`httproutes`、`grpcroutes`、`tcproutes`、`tlsroutes`、`referencegrants`、`backendtlspolicies` 完整 CRUD
+  - `configmaps` / `secrets`：列表、详情、`GET .../references` 引用反查、`PUT .../data`（含二进制键）、YAML 更新与删除；Secret 支持脱敏查看、X.509/Docker 凭证解析与显式审计解密（`POST .../reveal`）
+  - **K8s 原生 RBAC 与准入治理**：`serviceaccounts`、`roles`、`clusterroles`、`rolebindings`、`clusterrolebindings`、`resourcequotas`、`limitranges`、`priorityclasses`、`runtimeclasses`、`leases`、`mutatingwebhookconfigurations`、`validatingwebhookconfigurations`
+  - **Helm Releases 管理**：`GET .../helm-releases`、`GET .../:releaseName`（Values/Defaults/Manifest/托管资源）、`GET .../history`、`POST .../rollback`、`DELETE .../:releaseName`
+  - `GET /api/v1/clusters/:clusterId/crds` · `GET / DELETE .../:crdName`（OpenAPI Schema 与打印列）· `GET .../:crdName/objects` · `GET / GET .../topology / PUT .../yaml / DELETE .../:objectName`
+- **高危终端、调试与文件传输细粒度权限**（`nodes.ssh` / `pods.exec`）
+  - 节点 WebSSH、SSH 凭证（HostKey TOFU 指纹校验）及宿主机文件传输受 `nodes.ssh` 独立守卫；Pod Web Terminal、临时调试容器（`ephemeral-containers`）、端口转发与容器文件操作受 `pods.exec` 独立守卫
+- **异步任务中心**（`clusters.read` / `clusters.write` / 按 GVK 鉴权，详见 [http/tasks.http](./http/tasks.http)）
   - `GET /api/v1/tasks` · `GET /api/v1/tasks/:taskId`：异步任务分页筛选与执行详情查询
-  - `POST /api/v1/tasks/node-drain` · `POST /api/v1/tasks/apply-yaml` · `POST /api/v1/tasks/cluster-sync`：基于 PGMQ/RabbitMQ 队列异步提交耗时运维任务（HTTP `202 Accepted`，返回 `task_id`）
+  - `POST /api/v1/tasks/node-drain` · `POST /api/v1/tasks/apply-yaml`（按 YAML 资源 GVK 逐项校验写权限）· `POST /api/v1/tasks/cluster-sync`：基于 PGMQ/RabbitMQ 队列异步提交耗时运维任务（HTTP `202 Accepted`，返回 `task_id`）
 - **平台统一 MCP 接口与内置一体化 AI 自主运维助手**（`ai.use` / `ai.config.write`，详见 [docs/ai-agent架构与接口设计.md](./docs/ai-agent架构与接口设计.md) 与 [http/ai.http](./http/ai.http)）
-  - `POST /api/v1/mcp`：平台 Streamable HTTP MCP Server，按当前用户 RBAC 权限动态裁剪工具列表并附带 `ToolAnnotations` 风险分级，支持外部 MCP 客户端接入；AI 助手执行的运维操作自动在审计日志中标记 `execution_source=ai`（前端展示 AI 徽章）
+  - `POST /api/v1/mcp`：平台 Streamable HTTP MCP Server，按当前用户 RBAC 权限动态裁剪暴露 **78** 个运维工具（覆盖集群健康诊断、跨命名空间/节点事件、节点排空预检、全类型工作负载与回滚/Job 运维、存储与快照、HPA/PDB/网络/Gateway API/K8s RBAC/准入治理、CRD、Helm Releases、多文档 YAML 预检与应用、SSH/Pod 文件与命令排查等），附带 `ToolAnnotations` 风险分级与 AI 审计标记（`execution_source=ai`）
   - 一体化内置于 `cmd/server`（共享主库 `aero_kube` + 裁剪版 Google ADK-Go + OpenAI 兼容协议模型适配 + 进程内直调 MCP）：提供 `/api/v1/ai/runtime`、`/api/v1/ai/sessions`、后台异步 `/runs` & SSE `/events`、对话内联审批 `/approvals/:id/decision`、以及系统配置页 `/config/models` 与 `/config/policy`

@@ -8,12 +8,17 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	policyv1 "k8s.io/api/policy/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/apimachinery/pkg/util/intstr"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
@@ -358,5 +363,149 @@ func TestCustomObjectTopologyClusterScopedPagination(t *testing.T) {
 	}
 	if !found505 {
 		t.Fatalf("expected pod cr-pod-505 from page 2 to be included in topology, got nodes=%#v", topo.Nodes)
+	}
+}
+
+func TestWorkloadTopologyExtendedResources(t *testing.T) {
+	stsUID := types.UID("sts-topo-uid")
+	replicas := int32(2)
+	minAvail := intstr.FromInt32(1)
+	sts := &appsv1.StatefulSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "redis", Namespace: "prod", UID: stsUID},
+		Spec: appsv1.StatefulSetSpec{
+			Replicas: &replicas,
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: map[string]string{"app": "redis"}},
+				Spec: corev1.PodSpec{
+					Volumes: []corev1.Volume{
+						{
+							Name: "proj-vol",
+							VolumeSource: corev1.VolumeSource{
+								Projected: &corev1.ProjectedVolumeSource{
+									Sources: []corev1.VolumeProjection{
+										{ConfigMap: &corev1.ConfigMapProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "redis-cfg"}}},
+										{Secret: &corev1.SecretProjection{LocalObjectReference: corev1.LocalObjectReference{Name: "redis-sec"}}},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+			VolumeClaimTemplates: []corev1.PersistentVolumeClaim{
+				{ObjectMeta: metav1.ObjectMeta{Name: "data"}},
+			},
+		},
+	}
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "data-redis-0", Namespace: "prod"},
+		Status: corev1.PersistentVolumeClaimStatus{
+			Phase:    corev1.ClaimBound,
+			Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+		},
+	}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Name: "redis-svc", Namespace: "prod"},
+		Spec:       corev1.ServiceSpec{Selector: map[string]string{"app": "redis"}, ClusterIP: "10.43.0.20"},
+	}
+	minRep := int32(1)
+	hpa := &autoscalingv2.HorizontalPodAutoscaler{
+		ObjectMeta: metav1.ObjectMeta{Name: "redis-hpa", Namespace: "prod"},
+		Spec: autoscalingv2.HorizontalPodAutoscalerSpec{
+			ScaleTargetRef: autoscalingv2.CrossVersionObjectReference{Kind: "StatefulSet", Name: "redis"},
+			MinReplicas:    &minRep,
+			MaxReplicas:    5,
+		},
+	}
+	pdb := &policyv1.PodDisruptionBudget{
+		ObjectMeta: metav1.ObjectMeta{Name: "redis-pdb", Namespace: "prod"},
+		Spec: policyv1.PodDisruptionBudgetSpec{
+			Selector:     &metav1.LabelSelector{MatchLabels: map[string]string{"app": "redis"}},
+			MinAvailable: &minAvail,
+		},
+	}
+
+	gc := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind":       "GatewayClass",
+		"metadata":   map[string]any{"name": "cilium"},
+		"spec":       map[string]any{"controllerName": "io.cilium/gateway-controller"},
+	}}
+	gw := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind":       "Gateway",
+		"metadata":   map[string]any{"name": "prod-gw", "namespace": "prod"},
+		"spec":       map[string]any{"gatewayClassName": "cilium"},
+	}}
+	hr := &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "gateway.networking.k8s.io/v1",
+		"kind":       "HTTPRoute",
+		"metadata":   map[string]any{"name": "redis-route", "namespace": "prod"},
+		"spec": map[string]any{
+			"hostnames":  []any{"redis.example.com"},
+			"parentRefs": []any{map[string]any{"name": "prod-gw"}},
+			"rules": []any{map[string]any{
+				"backendRefs": []any{map[string]any{"name": "redis-svc", "port": int64(6379)}},
+			}},
+		},
+	}}
+
+	scheme := runtime.NewScheme()
+	dynClient := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, map[schema.GroupVersionResource]string{
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "httproutes"}:     "HTTPRouteList",
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}:       "GatewayList",
+		{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gatewayclasses"}: "GatewayClassList",
+	}, gc, hr)
+	if _, err := dynClient.Resource(schema.GroupVersionResource{Group: "gateway.networking.k8s.io", Version: "v1", Resource: "gateways"}).Namespace("prod").Create(context.Background(), gw, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("seed gateway: %v", err)
+	}
+
+	client := fake.NewClientset(sts, pvc, svc, hpa, pdb)
+	topo, err := GetWorkloadTopology(context.Background(), client, "prod", WorkloadKindStatefulSets, "redis", dynClient)
+	if err != nil {
+		t.Fatalf("GetWorkloadTopology failed: %v", err)
+	}
+	kinds := map[string]bool{}
+	for _, n := range topo.Nodes {
+		kinds[n.Kind] = true
+	}
+	for _, want := range []string{"StatefulSet", "PVC", "ConfigMap", "Secret", "Service", "HorizontalPodAutoscaler", "PodDisruptionBudget", "HTTPRoute", "Gateway", "GatewayClass"} {
+		if !kinds[want] {
+			t.Errorf("expected topology node kind %q, got kinds=%v", want, kinds)
+		}
+	}
+}
+
+func TestTopologyTruncationCap(t *testing.T) {
+	depUID := types.UID("dep-cap-uid")
+	rsUID := types.UID("rs-cap-uid")
+	isCtrl := true
+	rsReplicas := int32(maxTopologyNodes + 20)
+	dep := &appsv1.Deployment{ObjectMeta: metav1.ObjectMeta{Name: "big", Namespace: "prod", UID: depUID}}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{Name: "big-rs", Namespace: "prod", UID: rsUID, OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "big", UID: depUID, Controller: &isCtrl}}},
+		Spec:       appsv1.ReplicaSetSpec{Replicas: &rsReplicas},
+	}
+	objs := []runtime.Object{dep, rs}
+	for i := 0; i < maxTopologyNodes+20; i++ {
+		objs = append(objs, &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:            fmt.Sprintf("big-pod-%03d", i),
+				Namespace:       "prod",
+				OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "big-rs", UID: rsUID, Controller: &isCtrl}},
+			},
+			Status: corev1.PodStatus{Phase: corev1.PodRunning},
+		})
+	}
+	client := fake.NewClientset(objs...)
+	topo, err := GetWorkloadTopology(context.Background(), client, "prod", WorkloadKindDeployments, "big")
+	if err != nil {
+		t.Fatalf("GetWorkloadTopology failed: %v", err)
+	}
+	if !topo.Truncated {
+		t.Fatalf("expected Truncated=true when node count reaches %d", maxTopologyNodes)
+	}
+	if len(topo.Nodes) != maxTopologyNodes {
+		t.Fatalf("expected nodes capped at %d, got %d", maxTopologyNodes, len(topo.Nodes))
 	}
 }

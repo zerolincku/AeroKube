@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"strings"
 	"time"
@@ -12,7 +13,12 @@ import (
 	"aero-kube/internal/model"
 	"aero-kube/internal/repository"
 	"aero-kube/internal/response"
+	"aero-kube/pkg/kubeclient"
 	"aero-kube/pkg/queue"
+
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	k8syaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
 // DefaultAsyncTaskQueue 是平台默认异步运维任务队列名称。
@@ -50,6 +56,11 @@ type TaskScopeResolver interface {
 	ResolveUserDataScope(ctx context.Context) (UserDataScope, error)
 }
 
+// TaskAuthorizer 定义提交异步 YAML 任务时的细粒度 RBAC 权限校验接口（由 RBACService 实现）。
+type TaskAuthorizer interface {
+	Authorize(ctx context.Context, permission string) error
+}
+
 // TaskClusterExecutor 定义异步任务依赖的集群执行器能力。
 type TaskClusterExecutor interface {
 	DrainNode(ctx context.Context, clusterID, nodeName string, input model.NodeDrainInput) (model.NodeDrainResult, error)
@@ -59,15 +70,24 @@ type TaskClusterExecutor interface {
 
 // TaskService 提供异步运维任务的提交、查询与后台执行编排。
 type TaskService struct {
-	store     TaskStore
-	queue     queue.TaskQueue
-	queueName string
-	executor  TaskClusterExecutor
+	store      TaskStore
+	queue      queue.TaskQueue
+	queueName  string
+	executor   TaskClusterExecutor
+	authorizer TaskAuthorizer
 }
 
 // NewTaskService 创建异步任务编排服务。
 func NewTaskService(store TaskStore, taskQueue queue.TaskQueue, queueName string, executor TaskClusterExecutor) *TaskService {
 	return &TaskService{store: store, queue: taskQueue, queueName: firstNonEmpty(queueName, DefaultAsyncTaskQueue), executor: executor}
+}
+
+// WithAuthorizer 注入 RBAC 权限校验器，用于在入队前对多文档 YAML 执行按 GVK 鉴权。
+func (s *TaskService) WithAuthorizer(auth TaskAuthorizer) *TaskService {
+	if s != nil {
+		s.authorizer = auth
+	}
+	return s
 }
 
 // QueueName 返回当前异步任务使用的队列名。
@@ -236,12 +256,122 @@ func (s *TaskService) SubmitNodeDrain(ctx context.Context, req model.AsyncNodeDr
 	return s.submitScopedTask(ctx, model.TaskTypeNodeDrain, req.ClusterID, req.NodeName, true, req)
 }
 
-// SubmitApplyYAML 提交异步多文档 YAML 应用任务。
+// SubmitApplyYAML 提交异步多文档 YAML 应用任务（按每个资源 GVK 与命名空间/集群数据范围逐项预检后入队）。
 func (s *TaskService) SubmitApplyYAML(ctx context.Context, req model.AsyncApplyYAMLRequest) (model.AsyncTask, error) {
 	if strings.TrimSpace(req.ClusterID) == "" || strings.TrimSpace(req.YAML) == "" {
-		return model.AsyncTask{}, response.BadRequest("集群 ID 与 YAML 内容不能为空", nil)
+		return model.AsyncTask{}, response.BadRequest("集群 ID 与 YAML 内容不能为空", kubeclient.ErrInvalidYAMLPayload)
+	}
+	if err := s.authorizeApplyYAML(ctx, req); err != nil {
+		return model.AsyncTask{}, err
 	}
 	return s.submitScopedTask(ctx, model.TaskTypeApplyYAML, req.ClusterID, firstNonEmpty(req.DefaultNamespace, "cluster-wide"), false, req)
+}
+
+func (s *TaskService) authorizeApplyYAML(ctx context.Context, req model.AsyncApplyYAMLRequest) error {
+	if strings.TrimSpace(req.YAML) == "" {
+		return response.BadRequest("YAML 内容不能为空", kubeclient.ErrInvalidYAMLPayload)
+	}
+	scope, err := s.resolveScope(ctx)
+	if err != nil {
+		return err
+	}
+
+	actor, hasActor := model.UserFromContext(ctx)
+	type userPermAuth interface {
+		AuthorizeUser(context.Context, string, string) error
+	}
+	authorizePerm := func(perm string) error {
+		if s == nil || s.authorizer == nil {
+			return nil
+		}
+		if hasActor && strings.TrimSpace(actor.SessionHash) == "" && strings.TrimSpace(actor.UserID) != "" {
+			if ua, ok := s.authorizer.(userPermAuth); ok {
+				return ua.AuthorizeUser(ctx, actor.UserID, perm)
+			}
+		}
+		return s.authorizer.Authorize(ctx, perm)
+	}
+
+	dec := k8syaml.NewYAMLOrJSONDecoder(strings.NewReader(req.YAML), 4096)
+	checkedPerms := make(map[string]bool)
+	parsedKinds := 0
+	for {
+		var raw map[string]any
+		err := dec.Decode(&raw)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return response.BadRequest(fmt.Sprintf("YAML 格式不合法: %v", err), kubeclient.ErrInvalidYAMLPayload)
+		}
+		if len(raw) == 0 {
+			continue
+		}
+		obj := &unstructured.Unstructured{Object: raw}
+		gvk := obj.GroupVersionKind()
+		if strings.TrimSpace(gvk.Kind) == "" {
+			continue
+		}
+		parsedKinds++
+
+		clusterScoped := isKnownClusterScopedGVK(gvk)
+		if s != nil && s.authorizer != nil {
+			perm := requiredApplyPermission(gvk, clusterScoped)
+			if !checkedPerms[perm] {
+				if err := authorizePerm(perm); err != nil {
+					return response.Forbidden(fmt.Sprintf("应用资源 %s 缺少所需权限 %s", gvk.Kind, perm))
+				}
+				checkedPerms[perm] = true
+			}
+		}
+		if clusterScoped {
+			if !scope.CanWriteCluster(req.ClusterID) {
+				return response.Forbidden(fmt.Sprintf("无权对集群执行集群级资源 %s 写入操作", gvk.Kind))
+			}
+		} else {
+			ns := firstNonEmpty(obj.GetNamespace(), req.DefaultNamespace, "default")
+			if !scope.CanWriteNamespace(req.ClusterID, ns) {
+				return response.Forbidden(fmt.Sprintf("无权向命名空间 %s 应用资源 %s", ns, gvk.Kind))
+			}
+		}
+	}
+	if parsedKinds == 0 {
+		return response.BadRequest("YAML 内容未包含有效的 Kubernetes 资源类型 (kind)", kubeclient.ErrInvalidYAMLPayload)
+	}
+	return nil
+}
+
+func isKnownClusterScopedGVK(gvk schema.GroupVersionKind) bool {
+	group := strings.ToLower(strings.TrimSpace(gvk.Group))
+	kind := strings.ToLower(strings.TrimSpace(gvk.Kind))
+	switch {
+	case group == "" && (kind == "node" || kind == "namespace" || kind == "persistentvolume"):
+		return true
+	case group == "apiextensions.k8s.io" && kind == "customresourcedefinition":
+		return true
+	case group == "storage.k8s.io" && (kind == "storageclass" || kind == "csidriver" || kind == "volumeattachment"):
+		return true
+	case group == "networking.k8s.io" && kind == "ingressclass":
+		return true
+	case group == "snapshot.storage.k8s.io" && kind == "volumesnapshotclass":
+		return true
+	case group == "gateway.networking.k8s.io" && kind == "gatewayclass":
+		return true
+	case group == "rbac.authorization.k8s.io" && (kind == "clusterrole" || kind == "clusterrolebinding"):
+		return true
+	case group == "scheduling.k8s.io" && kind == "priorityclass":
+		return true
+	case group == "node.k8s.io" && kind == "runtimeclass":
+		return true
+	case group == "admissionregistration.k8s.io" && (kind == "mutatingwebhookconfiguration" || kind == "validatingwebhookconfiguration"):
+		return true
+	case group == "certificates.k8s.io" && kind == "certificatesigningrequest":
+		return true
+	case group == "apiregistration.k8s.io" && kind == "apiservice":
+		return true
+	default:
+		return false
+	}
 }
 
 // SubmitClusterSync 提交异步集群状态同步任务。

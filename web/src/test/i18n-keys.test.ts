@@ -104,7 +104,7 @@ describe('i18n locale keys', () => {
 
   it('ensures all dynamic key families (sidebar groups, audits, resource pages, statuses) exist in locales', () => {
     const requiredDynamicKeys: string[] = [
-      ...['workspace', 'infra', 'workloads', 'resources', 'storage', 'extensions', 'governance', 'system'].map(
+      ...['workspace', 'infra', 'workloads', 'network', 'config', 'storage', 'extensions', 'clusterGovernance', 'governance', 'system'].map(
         (g) => `sidebar.groups.${g}`,
       ),
       ...auditActions.map((a) => `rbac.audit.actions.${a.replaceAll('.', '_')}`),
@@ -122,6 +122,16 @@ describe('i18n locale keys', () => {
           `k8sResources.pages.${k}.searchPlaceholder`,
         ],
       ),
+      ...[
+        'httproutes',
+        'gateways',
+        'gatewayclasses',
+        'grpcroutes',
+        'tcproutes',
+        'tlsroutes',
+        'referencegrants',
+        'backendtlspolicies',
+      ].map((k) => `k8sResources.gatewayApi.searchPlaceholder.${k}`),
       ...['bound', 'pending', 'lost', 'terminating'].map((s) => `k8sResources.pvcStatus.${s}`),
       ...['connected', 'connecting', 'disconnected'].map((s) => `pods.terminal.status.${s}`),
     ];

@@ -1,34 +1,48 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Ban, Box, CheckCircle2, Eye, LogOut, Plus, Server, SquareTerminal, Tags, Trash2 } from 'lucide-react';
+import {
+  Activity, Ban, Box, CheckCircle2, Cpu, Eye, HardDrive, LogOut, Server, SquareTerminal, Tags,
+} from 'lucide-react';
 import { toast } from 'sonner';
-import { clustersApi, type ClusterNode, type NodeDrainResult, type NodeTaint } from '@/api/modules/clusters';
+import { clustersApi, type ClusterNode } from '@/api/modules/clusters';
 import { k8sResourcesApi, type NodeMetricsSnapshot } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
+import {
+  calcOversubscriptionPercent, calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime,
+} from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
+import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
 import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
-import { NodeDetailSheet } from '@/components/resource-actions/NodeDetailSheet';
+import { NodeDetailSheet, NodeDrainDialog, NodeMetaDialog } from '@/components/resource-actions/NodeDetailSheet';
 import { NodeWebSshSheet } from '@/components/resource-actions/NodeWebSshSheet';
 import { ALL_NAMESPACES, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
+import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
-import { ClusterOnlySelector, K8sDataTable, SearchInput, type K8sColumn } from '@/components/k8s/K8sPrimitives';
+import {
+  AutoRefreshControl, BatchActionBar, ClusterOnlySelector, K8sDataTable, SearchInput, SelectFilter,
+  type AutoRefreshInterval, type K8sColumn,
+} from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
-import { Card } from '@/components/ui/card';
-import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import { Switch } from '@/components/ui/switch';
+import { Card, CardContent } from '@/components/ui/card';
+import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { StatusBadge } from '@/components/ui/status-badge';
-import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
+
+function getNodePressures(n: ClusterNode): string[] {
+  const out: string[] = [];
+  if (n.memory_pressure) out.push('MemoryPressure');
+  if (n.disk_pressure) out.push('DiskPressure');
+  if (n.pid_pressure) out.push('PIDPressure');
+  if (n.network_unavailable) out.push('NetworkUnavailable');
+  return out;
+}
 
 export default function NodeListPage() {
   const { t } = useTranslation();
@@ -40,22 +54,26 @@ export default function NodeListPage() {
   const { clusters, clustersLoaded, selectedClusterId, setClusterId } = useClusterNamespaceContext();
 
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 250);
+  const [statusFilter, setStatusFilter] = useState('all');
+  const [roleFilter, setRoleFilter] = useState('all');
+  const [pressureFilter, setPressureFilter] = useState('all');
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(20);
+  const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const [drainTarget, setDrainTarget] = useState<ClusterNode | null>(null);
-  const [drainCfg, setDrainCfg] = useState({ ignoreDS: true, emptyDir: false, force: false, grace: '30' });
-  const [draining, setDraining] = useState(false);
-  const [drainResult, setDrainResult] = useState<NodeDrainResult | null>(null);
   const [metaTarget, setMetaTarget] = useState<ClusterNode | null>(null);
   const [sshTarget, setSshTarget] = useState<ClusterNode | null>(null);
   const [detailTargetName, setDetailTargetName] = useState<string | null>(null);
   const [detailRefreshTick, setDetailRefreshTick] = useState(0);
-  const [labelRows, setLabelRows] = useState<Array<{ key: string; value: string }>>([]);
-  const [taintRows, setTaintRows] = useState<NodeTaint[]>([]);
-  const [savingMeta, setSavingMeta] = useState(false);
 
-  const openMetaEditor = (node: ClusterNode) => {
-    setMetaTarget(node);
-    setLabelRows(Object.entries(node.labels ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([key, value]) => ({ key, value })));
-    setTaintRows((node.taints ?? []).map((item) => ({ ...item })));
+  const handleClusterChange = (id: string) => {
+    setSelectedKeys(new Set());
+    setPage(1);
+    setClusterId(id);
   };
 
   const fetchNodes = useCallback(async () => {
@@ -71,11 +89,78 @@ export default function NodeListPage() {
   const { data: nodesData, loading, error, refetch: loadNodes } = useFetchData(fetchNodes, { requestKey: `nodes:${selectedClusterId}` });
   const nodeMetrics = nodesData?.metrics;
 
+  const allNodes = useMemo(() => nodesData?.nodes ?? [], [nodesData?.nodes]);
+
+  const availableRoles = useMemo(() => {
+    const set = new Set<string>();
+    allNodes.forEach((n) => n.roles.forEach((r) => set.add(r)));
+    return Array.from(set).sort();
+  }, [allNodes]);
+
   const filtered = useMemo(() => {
-    const list = nodesData?.nodes ?? [];
-    const q = search.trim().toLowerCase();
-    return q ? list.filter((n) => n.name.toLowerCase().includes(q) || n.internal_ip.toLowerCase().includes(q) || n.roles.some((r) => r.toLowerCase().includes(q))) : list;
-  }, [nodesData, search]);
+    const q = debouncedSearch.trim().toLowerCase();
+    return allNodes.filter((n) => {
+      if (statusFilter === 'ready' && n.status !== 'Ready') return false;
+      if (statusFilter === 'notready' && n.status === 'Ready') return false;
+      if (statusFilter === 'cordoned' && !n.unschedulable) return false;
+      if (roleFilter !== 'all' && !n.roles.includes(roleFilter)) return false;
+      if (pressureFilter !== 'all') {
+        const pressures = getNodePressures(n);
+        if (!pressures.includes(pressureFilter)) return false;
+      }
+      if (!q) return true;
+      const labelHit = Object.entries(n.labels ?? {}).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q));
+      const taintHit = (n.taints ?? []).some((ta) => `${ta.key}=${ta.value ?? ''}:${ta.effect}`.toLowerCase().includes(q));
+      return (
+        n.name.toLowerCase().includes(q)
+        || n.internal_ip.toLowerCase().includes(q)
+        || n.roles.some((r) => r.toLowerCase().includes(q))
+        || (n.os_image || '').toLowerCase().includes(q)
+        || (n.container_runtime || '').toLowerCase().includes(q)
+        || (n.kubelet_version || '').toLowerCase().includes(q)
+        || labelHit
+        || taintHit
+      );
+    });
+  }, [allNodes, debouncedSearch, statusFilter, roleFilter, pressureFilter]);
+
+  const total = filtered.length;
+  const effectivePage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
+  const pagedNodes = useMemo(
+    () => filtered.slice((effectivePage - 1) * pageSize, effectivePage * pageSize),
+    [filtered, effectivePage, pageSize],
+  );
+
+  const kpi = useMemo(() => {
+    const totalCount = allNodes.length;
+    const readyCount = allNodes.filter((n) => n.status === 'Ready').length;
+    const cordonedCount = allNodes.filter((n) => n.unschedulable).length;
+    const pressureCount = allNodes.filter((n) => getNodePressures(n).length > 0).length;
+    const podsUsed = allNodes.reduce((s, n) => s + n.pod_count, 0);
+    const podsCap = allNodes.reduce((s, n) => s + n.pod_capacity, 0);
+    const cpuReq = allNodes.reduce((s, n) => s + n.cpu_requested_milli, 0);
+    const cpuLim = allNodes.reduce((s, n) => s + (n.cpu_limit_milli ?? 0), 0);
+    const cpuAlloc = allNodes.reduce((s, n) => s + n.cpu_allocatable_milli, 0);
+    const memReq = allNodes.reduce((s, n) => s + n.memory_requested_bytes, 0);
+    const memLim = allNodes.reduce((s, n) => s + (n.memory_limit_bytes ?? 0), 0);
+    const memAlloc = allNodes.reduce((s, n) => s + n.memory_allocatable_bytes, 0);
+    return {
+      totalCount,
+      readyCount,
+      cordonedCount,
+      pressureCount,
+      podsUsed,
+      podsCap,
+      cpuReq,
+      cpuLim,
+      cpuAlloc,
+      cpuOverPct: calcOversubscriptionPercent(cpuLim, cpuAlloc),
+      memReq,
+      memLim,
+      memAlloc,
+      memOverPct: calcOversubscriptionPercent(memLim, memAlloc),
+    };
+  }, [allNodes]);
 
   const goNodePods = (nodeName: string) =>
     navigate(`${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${ALL_NAMESPACES}&node=${encodeURIComponent(nodeName)}`);
@@ -96,9 +181,39 @@ export default function NodeListPage() {
     }
   };
 
+  const handleBatchCordon = async (unschedulable: boolean) => {
+    if (!selectedClusterId || selectedKeys.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const names = Array.from(selectedKeys);
+      const results = await Promise.allSettled(
+        names.map((name) => clustersApi.cordonNode(selectedClusterId, name, unschedulable)),
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      const succeeded = results.length - failed;
+      if (succeeded > 0) {
+        toast.success(
+          t(unschedulable ? 'nodes.toast.batchCordoned' : 'nodes.toast.batchUncordoned', {
+            defaultValue: unschedulable ? 'Cordoned {{count}} node(s)' : 'Uncordoned {{count}} node(s)',
+            count: succeeded,
+          }),
+        );
+      }
+      if (failed > 0) {
+        toast.error(t('nodes.toast.batchPartialFailed', { defaultValue: '{{count}} node(s) failed to update', count: failed }));
+      }
+      setSelectedKeys(new Set());
+      setDetailRefreshTick((v) => v + 1);
+      await loadNodes();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   const columns: K8sColumn<ClusterNode>[] = [
     {
-      header: t('clusters.detail.nodeColumns.name'), headClassName: 'w-[17%]',
+      header: t('clusters.detail.nodeColumns.name'), headClassName: 'w-[180px]', cellClassName: 'overflow-hidden',
+      sortKey: 'name', sortValue: (n) => n.name,
       render: (node) => (
         <>
           <button
@@ -112,18 +227,29 @@ export default function NodeListPage() {
         </>
       ),
     },
-    { header: t('clusters.detail.nodeColumns.roles'), headClassName: 'w-[10%]', render: (n) => <div className="flex flex-wrap gap-1">{n.roles.map((r) => <Badge key={r} variant="secondary" className="text-[10px]">{r}</Badge>)}</div> },
     {
-      header: t('clusters.detail.nodeColumns.status'), headClassName: 'w-[11%]',
-      render: (n) => (
-        <div className="flex flex-col items-start gap-1">
-          <StatusBadge status={n.status === 'Ready' ? 'ready' : 'notready'} dot label={n.status === 'Ready' ? t('clusters.detail.nodeReady') : t('clusters.detail.nodeNotReady')} />
-          {n.unschedulable && <Badge variant="outline" className="border-amber-500/50 text-[10px] text-amber-600 dark:text-amber-400">{t('clusters.detail.unschedulable')}</Badge>}
-        </div>
-      ),
+      header: t('clusters.detail.nodeColumns.roles'), headClassName: 'w-[100px]',
+      sortKey: 'roles', sortValue: (n) => n.roles.join(','),
+      render: (n) => <div className="flex flex-wrap gap-1">{n.roles.map((r) => <Badge key={r} variant="secondary" className="text-[10px]">{r}</Badge>)}</div>,
     },
     {
-      header: t('nodes.columns.taints'), headClassName: 'w-[16%]',
+      header: t('clusters.detail.nodeColumns.status'), headClassName: 'w-[104px]',
+      sortKey: 'status', sortValue: (n) => `${n.status}:${n.unschedulable ? '1' : '0'}`,
+      render: (n) => {
+        const pressures = getNodePressures(n);
+        return (
+          <div className="flex flex-col items-start gap-1">
+            <StatusBadge status={n.status === 'Ready' ? 'ready' : 'notready'} dot label={n.status === 'Ready' ? t('clusters.detail.nodeReady') : t('clusters.detail.nodeNotReady')} />
+            {n.unschedulable && <Badge variant="outline" className="border-amber-500/50 text-[10px] text-amber-600 dark:text-amber-400">{t('clusters.detail.unschedulable')}</Badge>}
+            {pressures.map((p) => (
+              <Badge key={p} variant="destructive" className="text-[10px]">{p}</Badge>
+            ))}
+          </div>
+        );
+      },
+    },
+    {
+      header: t('nodes.columns.taints'), headClassName: 'w-[136px]', cellClassName: 'overflow-hidden',
       render: (n) => {
         const taints = n.taints ?? [];
         return taints.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : (
@@ -135,7 +261,18 @@ export default function NodeListPage() {
       },
     },
     {
-      header: t('clusters.detail.nodeColumns.pods'), headClassName: 'w-[9%]', cellClassName: 'font-mono text-xs',
+      header: t('clusters.detail.nodeColumns.os'), headClassName: 'w-[164px]', cellClassName: 'overflow-hidden text-xs',
+      sortKey: 'os_image', sortValue: (n) => n.os_image || '',
+      render: (n) => (
+        <div className="min-w-0 space-y-0.5">
+          <div className="truncate">{n.os_image || '—'}</div>
+          <div className="truncate font-mono text-[11px] text-muted-foreground">{n.container_runtime || '—'} · {n.architecture}</div>
+        </div>
+      ),
+    },
+    {
+      header: t('clusters.detail.nodeColumns.pods'), headClassName: 'w-[88px]', cellClassName: 'whitespace-nowrap font-mono text-xs',
+      sortKey: 'pod_count', sortValue: (n) => n.pod_count,
       render: (n) => (
         <TooltipProvider delayDuration={150}>
           <Tooltip>
@@ -158,28 +295,82 @@ export default function NodeListPage() {
       ),
     },
     {
-      header: t('clusters.detail.nodeColumns.cpu'), headClassName: 'w-[15%]',
-      render: (n) => <NodeResourceUsageBar kind="cpu" liveValue={nodeMetrics?.available ? nodeMetrics.items[n.name]?.cpu_milli : undefined} requestedValue={n.cpu_requested_milli} allocatableValue={n.cpu_allocatable_milli} capacityValue={n.cpu_capacity_milli} />,
+      header: t('clusters.detail.nodeColumns.cpu'), headClassName: 'w-[172px]',
+      sortKey: 'cpu_requested_milli', sortValue: (n) => calcUsagePercent(n.cpu_requested_milli, n.cpu_allocatable_milli),
+      render: (n) => {
+        const overPct = calcOversubscriptionPercent(n.cpu_limit_milli ?? 0, n.cpu_allocatable_milli);
+        return (
+          <div className="space-y-1">
+            <NodeResourceUsageBar kind="cpu" liveValue={nodeMetrics?.available ? nodeMetrics.items[n.name]?.cpu_milli : undefined} requestedValue={n.cpu_requested_milli} allocatableValue={n.cpu_allocatable_milli} capacityValue={n.cpu_capacity_milli} />
+            {(n.cpu_limit_milli ?? 0) > 0 && (
+              <div className={`font-mono text-[10px] ${overPct > 100 ? 'font-semibold text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                Lim: {formatCPUMilli(n.cpu_limit_milli ?? 0)} ({overPct}%)
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
-      header: t('clusters.detail.nodeColumns.memory'), headClassName: 'w-[16%]',
-      render: (n) => <NodeResourceUsageBar kind="memory" liveValue={nodeMetrics?.available ? nodeMetrics.items[n.name]?.memory_bytes : undefined} requestedValue={n.memory_requested_bytes} allocatableValue={n.memory_allocatable_bytes} capacityValue={n.memory_capacity_bytes} />,
+      header: t('clusters.detail.nodeColumns.memory'), headClassName: 'w-[172px]',
+      sortKey: 'memory_requested_bytes', sortValue: (n) => calcUsagePercent(n.memory_requested_bytes, n.memory_allocatable_bytes),
+      render: (n) => {
+        const overPct = calcOversubscriptionPercent(n.memory_limit_bytes ?? 0, n.memory_allocatable_bytes);
+        return (
+          <div className="space-y-1">
+            <NodeResourceUsageBar kind="memory" liveValue={nodeMetrics?.available ? nodeMetrics.items[n.name]?.memory_bytes : undefined} requestedValue={n.memory_requested_bytes} allocatableValue={n.memory_allocatable_bytes} capacityValue={n.memory_capacity_bytes} />
+            {(n.memory_limit_bytes ?? 0) > 0 && (
+              <div className={`font-mono text-[10px] ${overPct > 100 ? 'font-semibold text-amber-600 dark:text-amber-400' : 'text-muted-foreground'}`}>
+                Lim: {formatBytes(n.memory_limit_bytes ?? 0)} ({overPct}%)
+              </div>
+            )}
+          </div>
+        );
+      },
     },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('nodes.columns.extendedAndVolumes', { defaultValue: 'GPU / Volumes' }), headClassName: 'w-[116px]', cellClassName: 'overflow-hidden text-[11px] font-mono',
+      render: (n) => {
+        const extEntries = Object.entries(n.extended_allocatable ?? {});
+        const attached = n.volumes_attached?.length ?? 0;
+        const inUse = n.volumes_in_use?.length ?? 0;
+        if (extEntries.length === 0 && attached === 0 && inUse === 0) return <span className="text-muted-foreground">—</span>;
+        return (
+          <div className="space-y-1">
+            {extEntries.map(([k, v]) => (
+              <Badge key={k} variant="outline" className="font-mono text-[10px]">{k.split('/').pop()}: {n.extended_requested?.[k] ?? '0'}/{v}</Badge>
+            ))}
+            {(attached > 0 || inUse > 0) && (
+              <div className="text-[10px] text-muted-foreground">Vol: {inUse}/{attached}</div>
+            )}
+          </div>
+        );
+      },
+    },
+    {
+      header: t('namespaces.columns.labels'), headClassName: 'w-[168px]', cellClassName: 'overflow-hidden',
+      render: (n) => <K8sLabelsCell labels={n.labels} maxVisible={1} />,
+    },
+    {
+      header: t('clusters.detail.nodeColumns.age', { defaultValue: 'Age' }), headClassName: 'w-[152px]', cellClassName: 'whitespace-nowrap font-mono text-[11px] text-muted-foreground tabular-nums',
+      sortKey: 'created_at', sortValue: (n) => n.created_at || '',
+      render: (n) => formatDateTime(n.created_at),
+    },
+    {
+      header: t('workloads.columns.actions'), headClassName: 'w-[64px] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (n) => (
         <ActionMenu ariaLabel={t('rbac.moreActions', { name: n.name })} contentClassName="w-48">
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setDetailTargetName(n.name)}>{t('nodes.actions.viewDetail')}</ActionMenuItem>
           {canReadWorkloads && <ActionMenuItem icon={<Box className="h-4 w-4" />} onClick={() => goNodePods(n.name)}>{t('nodes.actions.viewPods')}</ActionMenuItem>}
+          {canSSH && <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setSshTarget(n)}>{t('nodes.actions.ssh')}</ActionMenuItem>}
           {canWrite && (
             <>
               <ActionMenuSeparator />
               <ActionMenuItem icon={n.unschedulable ? <CheckCircle2 className="h-4 w-4" /> : <Ban className="h-4 w-4" />} onClick={() => void handleToggleCordon(n)}>
                 {n.unschedulable ? t('nodes.actions.uncordon') : t('nodes.actions.cordon')}
               </ActionMenuItem>
-              {canSSH && <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setSshTarget(n)}>{t('nodes.actions.ssh')}</ActionMenuItem>}
-              <ActionMenuItem icon={<Tags className="h-4 w-4" />} onClick={() => openMetaEditor(n)}>{t('nodes.actions.editMeta')}</ActionMenuItem>
-              <ActionMenuItem className="text-amber-600 focus:text-amber-600 dark:text-amber-400" icon={<LogOut className="h-4 w-4" />} onClick={() => { setDrainTarget(n); setDrainResult(null); setDrainCfg({ ignoreDS: true, emptyDir: false, force: false, grace: '30' }); }}>
+              <ActionMenuItem icon={<Tags className="h-4 w-4" />} onClick={() => setMetaTarget(n)}>{t('nodes.actions.editMeta')}</ActionMenuItem>
+              <ActionMenuItem className="text-amber-600 focus:text-amber-600 dark:text-amber-400" icon={<LogOut className="h-4 w-4" />} onClick={() => setDrainTarget(n)}>
                 {t('nodes.actions.drain')}
               </ActionMenuItem>
             </>
@@ -189,160 +380,171 @@ export default function NodeListPage() {
     },
   ];
 
-  const drainSwitches = [
-    ['ignoreDS', 'nodes.drainDialog.ignoreDaemonSets'],
-    ['emptyDir', 'nodes.drainDialog.deleteEmptyDir'],
-    ['force', 'nodes.drainDialog.force'],
-  ] as const;
-
   return (
     <div className="ui-page-stack">
       <PageHeader title={t('nodes.title')} description={t('nodes.subtitle')}>
         {clusters.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <ClusterOnlySelector clusters={clusters} selectedClusterId={selectedClusterId} onClusterChange={setClusterId} onRefresh={() => void loadNodes()} refreshing={loading} ariaLabel={t('namespaces.selectCluster')} refreshLabel={t('common.refresh')} />
+            <AutoRefreshControl value={autoRefresh} onChange={setAutoRefresh} onRefresh={() => void loadNodes()} />
+            <ClusterOnlySelector clusters={clusters} selectedClusterId={selectedClusterId} onClusterChange={handleClusterChange} onRefresh={() => void loadNodes()} refreshing={loading} ariaLabel={t('namespaces.selectCluster')} refreshLabel={t('common.refresh')} />
           </div>
         )}
       </PageHeader>
       <ErrorNotice error={error} retry={() => void loadNodes()} />
 
       {clustersLoaded && clusters.length === 0 ? <NoActiveClusterCard /> : (
-        <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
-            <SearchInput value={search} onChange={setSearch} placeholder={t('nodes.searchPlaceholder')} />
+        <>
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <Card>
+              <CardContent className="p-3.5">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{t('clusters.stats.totalNodes')}</span>
+                  <Server className="h-4 w-4 text-emerald-500" />
+                </div>
+                <div className="mt-1.5 text-xl font-bold tabular-nums">{kpi.readyCount} <span className="text-sm font-normal text-muted-foreground">/ {kpi.totalCount}</span></div>
+                <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
+                  <span>{t('clusters.detail.unschedulable')}: {kpi.cordonedCount}</span>
+                  {kpi.pressureCount > 0 && <span className="text-destructive">Pressure: {kpi.pressureCount}</span>}
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-3.5">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{t('clusters.detail.nodeColumns.pods')}</span>
+                  <Activity className="h-4 w-4 text-blue-500" />
+                </div>
+                <div className="mt-1.5 text-xl font-bold tabular-nums">{kpi.podsUsed} <span className="text-sm font-normal text-muted-foreground">/ {kpi.podsCap}</span></div>
+                <div className="mt-1 text-[11px] text-muted-foreground">{calcUsagePercent(kpi.podsUsed, kpi.podsCap)}%</div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-3.5">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{t('nodes.detail.cpu')}</span>
+                  <Cpu className="h-4 w-4 text-indigo-500" />
+                </div>
+                <div className="mt-1.5 text-base font-semibold tabular-nums">{formatCPUMilli(kpi.cpuReq)} <span className="text-xs font-normal text-muted-foreground">/ {formatCPUMilli(kpi.cpuAlloc)}</span></div>
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  Limits: {formatCPUMilli(kpi.cpuLim)} ({kpi.cpuOverPct}%)
+                </div>
+              </CardContent>
+            </Card>
+            <Card>
+              <CardContent className="p-3.5">
+                <div className="flex items-center justify-between text-xs text-muted-foreground">
+                  <span>{t('nodes.detail.memory')}</span>
+                  <HardDrive className="h-4 w-4 text-amber-500" />
+                </div>
+                <div className="mt-1.5 text-base font-semibold tabular-nums">{formatBytes(kpi.memReq)} <span className="text-xs font-normal text-muted-foreground">/ {formatBytes(kpi.memAlloc)}</span></div>
+                <div className="mt-1 text-[11px] text-muted-foreground">
+                  Limits: {formatBytes(kpi.memLim)} ({kpi.memOverPct}%)
+                </div>
+              </CardContent>
+            </Card>
           </div>
-          <K8sDataTable columns={columns} items={filtered} rowKey={(n) => n.name} loading={loading} minWidth="min-w-[1160px] table-fixed" emptyIcon={<Server className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('nodes.emptyTitle')} emptyDescription={t('nodes.emptyDescription')} />
-        </Card>
-      )}
 
-      <Dialog open={Boolean(drainTarget)} onOpenChange={(o) => { if (!o && !draining) { setDrainTarget(null); setDrainResult(null); } }}>
-        <DialogContent className="sm:max-w-lg">
-          <DialogHeader>
-            <DialogTitle>{t('nodes.drainDialog.title', { name: drainTarget?.name ?? '' })}</DialogTitle>
-            <DialogDescription>{t('nodes.drainDialog.description')}</DialogDescription>
-          </DialogHeader>
-          <div className="space-y-4 py-2">
-            <div className="space-y-3 rounded-lg border p-3.5">
-              {drainSwitches.map(([key, labelKey]) => (
-                <Label key={key} className="flex cursor-pointer items-center justify-between gap-3 text-sm font-normal">
-                  <span>{t(labelKey)}</span>
-                  <Switch checked={drainCfg[key]} onCheckedChange={(v) => setDrainCfg((p) => ({ ...p, [key]: v }))} />
-                </Label>
-              ))}
-              <div className="flex items-center justify-between gap-3 pt-1">
-                <Label htmlFor="drain-grace" className="text-sm font-normal">{t('nodes.drainDialog.gracePeriod')}</Label>
-                <Input id="drain-grace" type="number" min={0} max={600} value={drainCfg.grace} onChange={(e) => setDrainCfg((p) => ({ ...p, grace: e.target.value }))} className="w-24 font-mono text-xs" />
-              </div>
+          <Card className="overflow-hidden">
+            <div className="flex flex-wrap items-center gap-2.5 border-b bg-muted/20 p-4">
+              <SearchInput
+                value={search}
+                onChange={(v) => { setSearch(v); setPage(1); setSelectedKeys(new Set()); }}
+                placeholder={t('nodes.searchPlaceholder')}
+                className="min-w-[220px] flex-1"
+              />
+              <SelectFilter
+                value={statusFilter}
+                onChange={(v) => { setStatusFilter(v); setPage(1); setSelectedKeys(new Set()); }}
+                ariaLabel={t('clusters.allStatuses')}
+                width="w-36"
+                options={[
+                  { value: 'all', label: t('clusters.allStatuses') },
+                  { value: 'ready', label: t('clusters.detail.nodeReady') },
+                  { value: 'notready', label: t('clusters.detail.nodeNotReady') },
+                  { value: 'cordoned', label: t('clusters.detail.unschedulable') },
+                ]}
+              />
+              <SelectFilter
+                value={roleFilter}
+                onChange={(v) => { setRoleFilter(v); setPage(1); setSelectedKeys(new Set()); }}
+                ariaLabel={t('nodes.detail.role')}
+                width="w-36"
+                options={[
+                  { value: 'all', label: t('nodes.filters.allRoles', { defaultValue: 'All Roles' }) },
+                  ...availableRoles.map((r) => ({ value: r, label: r })),
+                ]}
+              />
+              <SelectFilter
+                value={pressureFilter}
+                onChange={(v) => { setPressureFilter(v); setPage(1); setSelectedKeys(new Set()); }}
+                ariaLabel={t('nodes.filters.pressure', { defaultValue: 'Pressure' })}
+                width="w-44"
+                options={[
+                  { value: 'all', label: t('nodes.filters.allPressures', { defaultValue: 'All Pressures' }) },
+                  { value: 'MemoryPressure', label: 'MemoryPressure' },
+                  { value: 'DiskPressure', label: 'DiskPressure' },
+                  { value: 'PIDPressure', label: 'PIDPressure' },
+                  { value: 'NetworkUnavailable', label: 'NetworkUnavailable' },
+                ]}
+              />
             </div>
-            {drainResult && (
-              <div className="space-y-2 rounded-lg border bg-muted/30 p-3 text-xs">
-                <div className="font-medium">{t('nodes.drainDialog.summary', { evicted: drainResult.evicted_pods.length, skipped: drainResult.skipped_pods.length, failed: drainResult.failed_pods.length })}</div>
-                {drainResult.failed_pods.length > 0 && (
-                  <div className="space-y-1 text-destructive">
-                    {drainResult.failed_pods.map((f) => <div key={`${f.namespace}/${f.name}`} className="font-mono">{f.namespace}/{f.name}: {f.reason}</div>)}
-                  </div>
-                )}
+
+            {canWrite && selectedKeys.size > 0 && (
+              <div className="border-b px-4 py-2">
+                <BatchActionBar selectedCount={selectedKeys.size} onClear={() => setSelectedKeys(new Set())}>
+                  <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={batchBusy} onClick={() => void handleBatchCordon(true)}>
+                    <Ban className="mr-1 h-3.5 w-3.5" />{t('nodes.actions.cordon')}
+                  </Button>
+                  <Button type="button" size="sm" variant="outline" className="h-7 text-xs" disabled={batchBusy} onClick={() => void handleBatchCordon(false)}>
+                    <CheckCircle2 className="mr-1 h-3.5 w-3.5" />{t('nodes.actions.uncordon')}
+                  </Button>
+                </BatchActionBar>
               </div>
             )}
-          </div>
-          <DialogFooter>
-            <Button variant="outline" disabled={draining} onClick={() => { setDrainTarget(null); setDrainResult(null); }}>{t('common.actions.cancel')}</Button>
-            <Button
-              variant="destructive" disabled={draining}
-              onClick={async () => {
-                if (!drainTarget || !selectedClusterId) return;
-                setDraining(true);
-                try {
-                  const gp = Number.parseInt(drainCfg.grace, 10);
-                  const res = await clustersApi.drainNode(selectedClusterId, drainTarget.name, {
-                    ignore_daemonsets: drainCfg.ignoreDS, delete_emptydir_data: drainCfg.emptyDir, force: drainCfg.force,
-                    grace_period_seconds: Number.isNaN(gp) ? undefined : gp,
-                  });
-                  setDrainResult(res);
-                  toast.success(t('nodes.toast.drained', { name: drainTarget.name, evicted: res.evicted_pods.length }));
-                  setDetailRefreshTick((v) => v + 1);
-                  void loadNodes();
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : t('common.error'));
-                } finally { setDraining(false); }
-              }}
-            >
-              {t('nodes.actions.drain')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
 
-      <Dialog open={Boolean(metaTarget)} onOpenChange={(o) => { if (!o && !savingMeta) setMetaTarget(null); }}>
-        <DialogContent className="sm:max-w-2xl">
-          <DialogHeader>
-            <DialogTitle>{t('nodes.metaDialog.title', { name: metaTarget?.name ?? '' })}</DialogTitle>
-            <DialogDescription>{t('nodes.metaDialog.description')}</DialogDescription>
-          </DialogHeader>
-          <Tabs defaultValue="taints" className="space-y-3">
-            <TabsList>
-              <TabsTrigger value="taints">{t('nodes.columns.taints')} ({taintRows.length})</TabsTrigger>
-              <TabsTrigger value="labels">{t('nodes.metaDialog.labelsTab')} ({labelRows.length})</TabsTrigger>
-            </TabsList>
-            <TabsContent value="taints" className="space-y-2.5">
-              <div className="max-h-[300px] space-y-2 overflow-y-auto pr-1">
-                {taintRows.map((row, idx) => (
-                  <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                    <Input value={row.key} onChange={(e) => setTaintRows((p) => p.map((x, i) => i === idx ? { ...x, key: e.target.value } : x))} placeholder="Key" className="col-span-4 font-mono text-xs" />
-                    <Input value={row.value} onChange={(e) => setTaintRows((p) => p.map((x, i) => i === idx ? { ...x, value: e.target.value } : x))} placeholder="Value" className="col-span-3 font-mono text-xs" />
-                    <div className="col-span-4">
-                      <Select value={row.effect} onValueChange={(val) => setTaintRows((p) => p.map((x, i) => i === idx ? { ...x, effect: val } : x))}>
-                        <SelectTrigger className="h-9 text-xs font-mono"><SelectValue /></SelectTrigger>
-                        <SelectContent>
-                          {['NoSchedule', 'PreferNoSchedule', 'NoExecute'].map((eff) => <SelectItem key={eff} value={eff}>{eff}</SelectItem>)}
-                        </SelectContent>
-                      </Select>
-                    </div>
-                    <Button type="button" variant="ghost" size="icon" className="col-span-1 h-8 w-8 text-destructive" onClick={() => setTaintRows((p) => p.filter((_, i) => i !== idx))}><Trash2 className="h-3.5 w-3.5" /></Button>
-                  </div>
-                ))}
-              </div>
-              <Button type="button" variant="outline" size="sm" onClick={() => setTaintRows((p) => [...p, { key: '', value: '', effect: 'NoSchedule' }])}><Plus className="mr-1.5 h-3.5 w-3.5" />{t('nodes.metaDialog.addTaint')}</Button>
-            </TabsContent>
-            <TabsContent value="labels" className="space-y-2.5">
-              <div className="max-h-[300px] space-y-2 overflow-y-auto pr-1">
-                {labelRows.map((row, idx) => (
-                  <div key={idx} className="grid grid-cols-12 items-center gap-2">
-                    <Input value={row.key} onChange={(e) => setLabelRows((p) => p.map((x, i) => i === idx ? { ...x, key: e.target.value } : x))} placeholder="Key" className="col-span-5 font-mono text-xs" />
-                    <Input value={row.value} onChange={(e) => setLabelRows((p) => p.map((x, i) => i === idx ? { ...x, value: e.target.value } : x))} placeholder="Value" className="col-span-6 font-mono text-xs" />
-                    <Button type="button" variant="ghost" size="icon" className="col-span-1 h-8 w-8 text-destructive" onClick={() => setLabelRows((p) => p.filter((_, i) => i !== idx))}><Trash2 className="h-3.5 w-3.5" /></Button>
-                  </div>
-                ))}
-              </div>
-              <Button type="button" variant="outline" size="sm" onClick={() => setLabelRows((p) => [...p, { key: '', value: '' }])}><Plus className="mr-1.5 h-3.5 w-3.5" />{t('nodes.metaDialog.addLabel')}</Button>
-            </TabsContent>
-          </Tabs>
-          <DialogFooter>
-            <Button variant="outline" disabled={savingMeta} onClick={() => setMetaTarget(null)}>{t('common.actions.cancel')}</Button>
-            <Button
-              disabled={savingMeta}
-              onClick={async () => {
-                if (!metaTarget || !selectedClusterId) return;
-                setSavingMeta(true);
-                try {
-                  const labels: Record<string, string> = {};
-                  labelRows.forEach((r) => { if (r.key.trim()) labels[r.key.trim()] = r.value.trim(); });
-                  const taints = taintRows.filter((x) => x.key.trim()).map((x) => ({ key: x.key.trim(), value: (x.value ?? '').trim(), effect: x.effect }));
-                  await clustersApi.updateNodeMetadata(selectedClusterId, metaTarget.name, { labels, taints });
-                  toast.success(t('nodes.toast.metaUpdated', { name: metaTarget.name }));
-                  setMetaTarget(null);
-                  setDetailRefreshTick((v) => v + 1);
-                  void loadNodes();
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : t('common.error'));
-                } finally { setSavingMeta(false); }
-              }}
-            >
-              {t('common.actions.saveChanges')}
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+            <K8sDataTable
+              columns={columns}
+              items={pagedNodes}
+              rowKey={(n) => n.name}
+              loading={loading}
+              minWidth="min-w-[1656px] table-fixed"
+              selectable={canWrite}
+              selectedKeys={selectedKeys}
+              onSelectionChange={setSelectedKeys}
+              emptyIcon={<Server className="h-6 w-6 text-muted-foreground" />}
+              emptyTitle={t('nodes.emptyTitle')}
+              emptyDescription={t('nodes.emptyDescription')}
+            />
+            {total > 0 && (
+              <ServerPaginationBar
+                page={effectivePage}
+                pageSize={pageSize}
+                total={total}
+                onPageChange={(p) => { setPage(p); setSelectedKeys(new Set()); }}
+                onPageSizeChange={(n) => { setPageSize(n); setPage(1); setSelectedKeys(new Set()); }}
+                className="bg-background px-5"
+              />
+            )}
+          </Card>
+        </>
+      )}
+
+      <NodeDrainDialog
+        open={Boolean(drainTarget)}
+        clusterId={selectedClusterId}
+        node={drainTarget}
+        onOpenChange={(o) => { if (!o) setDrainTarget(null); }}
+        onCompleted={() => { setDetailRefreshTick((v) => v + 1); void loadNodes(); }}
+        onNavigateToTasks={() => navigate(ROUTE_PATHS.TASKS)}
+      />
+
+      <NodeMetaDialog
+        open={Boolean(metaTarget)}
+        clusterId={selectedClusterId}
+        node={metaTarget}
+        onOpenChange={(o) => { if (!o) setMetaTarget(null); }}
+        onSaved={() => { setDetailRefreshTick((v) => v + 1); void loadNodes(); }}
+      />
 
       <NodeDetailSheet
         open={Boolean(detailTargetName)}
@@ -353,9 +555,10 @@ export default function NodeListPage() {
         onOpenChange={(o) => { if (!o) setDetailTargetName(null); }}
         onOpenPodsPage={canReadWorkloads ? goNodePods : undefined}
         onToggleCordon={canWrite ? handleToggleCordon : undefined}
-        onEditMeta={canWrite ? openMetaEditor : undefined}
-        onOpenSsh={canWrite && canSSH ? (n) => setSshTarget(n) : undefined}
-        onDrain={canWrite ? (n) => { setDrainTarget(n); setDrainResult(null); setDrainCfg({ ignoreDS: true, emptyDir: false, force: false, grace: '30' }); } : undefined}
+        onEditMeta={canWrite ? setMetaTarget : undefined}
+        onOpenSsh={canSSH ? (n) => setSshTarget(n) : undefined}
+        onDrain={canWrite ? setDrainTarget : undefined}
+        onUpdated={() => { setDetailRefreshTick((v) => v + 1); void loadNodes(); }}
       />
 
       <NodeWebSshSheet open={Boolean(sshTarget)} clusterId={selectedClusterId} node={sshTarget} onOpenChange={(o) => { if (!o) setSshTarget(null); }} />

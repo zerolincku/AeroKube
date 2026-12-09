@@ -79,12 +79,63 @@ async function loadTopologyNodeDetail(
         saveYaml: async (y) => (await k8sResourcesApi.applySecretYAML(clusterId, namespace, node.name, y)).yaml,
       };
     }
-    case 'PVC': {
+    case 'PVC':
+    case 'PersistentVolumeClaim': {
       const d = await k8sResourcesApi.getPVC(clusterId, namespace, node.name);
       return {
         yaml: d.yaml, labels: d.labels, canSaveYaml: canWrite,
         fields: [['Status', d.status], ['StorageClass', d.storage_class || '—'], ['Capacity', d.capacity || '—'], ['Volume', d.volume_name || '—'], [createdLabel, formatDateTime(d.created_at)]],
         saveYaml: async (y) => (await k8sResourcesApi.applyPVCYAML(clusterId, namespace, node.name, y)).yaml,
+      };
+    }
+    case 'HorizontalPodAutoscaler':
+    case 'HPA': {
+      const d = await k8sResourcesApi.getHPA(clusterId, namespace, node.name);
+      return {
+        yaml: d.yaml, labels: d.labels, canSaveYaml: canWrite,
+        fields: [['Target', `${d.target_kind}/${d.target_name}`], ['Min / Max', `${d.min_replicas} / ${d.max_replicas}`], ['Current / Desired', `${d.current_replicas} / ${d.desired_replicas}`], ['Metrics', d.metrics_summary.join(', ') || '—'], [createdLabel, formatDateTime(d.created_at)]],
+        saveYaml: async (y) => (await k8sResourcesApi.applyHPAYAML(clusterId, namespace, node.name, y)).yaml,
+      };
+    }
+    case 'PodDisruptionBudget':
+    case 'PDB': {
+      const d = await k8sResourcesApi.getPDB(clusterId, namespace, node.name);
+      return {
+        yaml: d.yaml, labels: d.labels, canSaveYaml: canWrite,
+        fields: [['Healthy / Desired', `${d.current_healthy} / ${d.desired_healthy}`], ['Disruptions Allowed', String(d.disruptions_allowed)], ['MinAvailable', d.min_available || '—'], ['MaxUnavailable', d.max_unavailable || '—'], [createdLabel, formatDateTime(d.created_at)]],
+        saveYaml: async (y) => (await k8sResourcesApi.applyPDBYAML(clusterId, namespace, node.name, y)).yaml,
+      };
+    }
+    case 'ReplicaSet': {
+      const d = await k8sResourcesApi.getReplicaSet(clusterId, namespace, node.name);
+      return {
+        yaml: d.yaml, labels: d.labels, canSaveYaml: canWrite,
+        fields: [['Replicas', `${d.ready_replicas} / ${d.desired_replicas}`], ['Owner', d.owner_kind ? `${d.owner_kind}/${d.owner_name}` : '—'], ['Revision', d.revision || '—'], [createdLabel, formatDateTime(d.created_at)]],
+        saveYaml: async (y) => (await k8sResourcesApi.applyReplicaSetYAML(clusterId, namespace, node.name, y)).yaml,
+      };
+    }
+    case 'GatewayClass': {
+      const d = await k8sResourcesApi.getGatewayClass(clusterId, node.name);
+      return {
+        yaml: d.yaml, labels: d.labels, canSaveYaml: canWrite,
+        fields: [['Controller', d.controller_name], ['Accepted', String(d.accepted)], ['Reason', d.status_reason || '—'], [createdLabel, formatDateTime(d.created_at)]],
+        saveYaml: async (y) => (await k8sResourcesApi.applyGatewayClassYAML(clusterId, node.name, y)).yaml,
+      };
+    }
+    case 'Gateway': {
+      const d = await k8sResourcesApi.getGateway(clusterId, namespace, node.name);
+      return {
+        yaml: d.yaml, labels: d.labels, canSaveYaml: canWrite,
+        fields: [['GatewayClass', d.gateway_class_name], ['Programmed', String(d.programmed)], ['Addresses', d.addresses.join(', ') || '—'], [createdLabel, formatDateTime(d.created_at)]],
+        saveYaml: async (y) => (await k8sResourcesApi.applyGatewayYAML(clusterId, namespace, node.name, y)).yaml,
+      };
+    }
+    case 'HTTPRoute': {
+      const d = await k8sResourcesApi.getHTTPRoute(clusterId, namespace, node.name);
+      return {
+        yaml: d.yaml, labels: d.labels, canSaveYaml: canWrite,
+        fields: [['Hostnames', d.hostnames.join(', ') || '—'], ['Accepted', String(d.accepted)], ['ResolvedRefs', String(d.resolved_refs)], [createdLabel, formatDateTime(d.created_at)]],
+        saveYaml: async (y) => (await k8sResourcesApi.applyHTTPRouteYAML(clusterId, namespace, node.name, y)).yaml,
       };
     }
     default:

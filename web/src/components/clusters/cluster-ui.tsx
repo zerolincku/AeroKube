@@ -32,6 +32,7 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
       title: t('clusters.stats.cpuAllocation'),
       req: formatCPUMilli(summary.cpu_requested_milli),
       alloc: formatCPUMilli(summary.cpu_allocatable_milli),
+      cap: formatCPUMilli(summary.cpu_capacity_milli),
       pct: calcUsagePercent(summary.cpu_requested_milli, summary.cpu_allocatable_milli),
       icon: Cpu,
       tone: 'bg-indigo-500/10 text-indigo-600 dark:text-indigo-400',
@@ -40,6 +41,7 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
       title: t('clusters.stats.memoryAllocation'),
       req: formatBytes(summary.memory_requested_bytes),
       alloc: formatBytes(summary.memory_allocatable_bytes),
+      cap: formatBytes(summary.memory_capacity_bytes),
       pct: calcUsagePercent(summary.memory_requested_bytes, summary.memory_allocatable_bytes),
       icon: HardDrive,
       tone: 'bg-amber-500/10 text-amber-600 dark:text-amber-400',
@@ -57,7 +59,7 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
             </div>
             <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400"><Server className="size-4" /></div>
           </div>
-          <div className="mt-3 flex items-center gap-2 text-xs text-muted-foreground tabular-nums">
+          <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
             <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
               <span className="size-1.5 rounded-full bg-emerald-500" />
               {t('clusters.stats.readyClusters')}: {summary.ready_clusters}
@@ -65,6 +67,10 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
             <span>·</span>
             <span className={summary.abnormal_clusters > 0 ? 'text-rose-600 dark:text-rose-400' : ''}>
               {t('clusters.stats.abnormalClusters')}: {summary.abnormal_clusters}
+            </span>
+            <span>·</span>
+            <span>
+              {t('clusters.stats.disabledClusters', { defaultValue: 'Disabled' })}: {summary.disabled_clusters}
             </span>
           </div>
         </CardContent>
@@ -87,7 +93,7 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
         </CardContent>
       </Card>
 
-      {allocCards.map(({ title, req, alloc, pct, icon: Icon, tone }) => (
+      {allocCards.map(({ title, req, alloc, cap, pct, icon: Icon, tone }) => (
         <Card key={title} className="transition-colors hover:border-primary/30">
           <CardContent className="p-4">
             <div className="flex items-start justify-between gap-2">
@@ -103,6 +109,9 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
               <Progress value={pct} variant={progressVariantForPercent(pct)} className="h-1.5 flex-1" />
               <span className="w-9 text-right text-[11px] font-medium text-muted-foreground tabular-nums">{pct}%</span>
             </div>
+            <p className="mt-1.5 truncate text-[11px] text-muted-foreground tabular-nums">
+              {t('clusters.stats.capacityLabel', { defaultValue: 'Capacity' })}: {cap}
+            </p>
           </CardContent>
         </Card>
       ))}

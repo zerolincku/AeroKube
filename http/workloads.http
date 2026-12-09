@@ -57,11 +57,11 @@ Content-Type: application/json
   "suspended": false
 }
 
-### 8. List Deployment rollout revisions
+### 8. List rollout revisions (supports deployments / statefulsets / daemonsets)
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/revisions
 Authorization: Bearer {{token}}
 
-### 9. Rollback Deployment (revision <= 0 rolls back to previous revision)
+### 9. Rollback workload (supports deployments / statefulsets / daemonsets; revision <= 0 rolls back to previous revision)
 POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/rollback
 Authorization: Bearer {{token}}
 Content-Type: application/json
@@ -70,16 +70,56 @@ Content-Type: application/json
   "revision": 0
 }
 
-### 10. Trigger CronJob manually
-POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/cronjobs/demo-cron/trigger
+### 9.1 List workload-owned Pods / Events / Aggregated Logs
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/pods?page=1&page_size=20
 Authorization: Bearer {{token}}
 
-### 11. Update workload via YAML
-PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/yaml
+### 9.2 List workload-scoped Kubernetes Events
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/events?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 9.3 Get workload aggregated Pod logs
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/logs?tail_lines=100
+Authorization: Bearer {{token}}
+
+### 9.4 Quick update workload (image / requests / limits / env without full YAML)
+PATCH {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/quick-update
 Authorization: Bearer {{token}}
 Content-Type: application/json
 
 {
+  "container_name": "nginx",
+  "image": "nginx:1.27.3-alpine"
+}
+
+### 10. Trigger CronJob manually & list its executed Jobs
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/cronjobs/demo-cron/trigger
+Authorization: Bearer {{token}}
+
+### 10.1 List Jobs spawned by CronJob
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/cronjobs/demo-cron/jobs?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 10.2 Rerun a Job or bulk cleanup finished Jobs
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/jobs/demo-job/rerun
+Authorization: Bearer {{token}}
+
+### 10.3 Cleanup finished Jobs (Completed / Failed)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/jobs/cleanup
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "statuses": ["Completed", "Failed"]
+}
+
+### 11. Update workload via YAML (supports ?dry_run=true or JSON dry_run: true)
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments/demo-nginx/yaml?dry_run=true
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "dry_run": true,
   "yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: demo-nginx\n  namespace: default\nspec:\n  replicas: 2\n  selector:\n    matchLabels:\n      app: demo-nginx\n  template:\n    metadata:\n      labels:\n        app: demo-nginx\n    spec:\n      containers:\n        - name: nginx\n          image: nginx:1.27-alpine\n"
 }
 
@@ -103,13 +143,44 @@ Authorization: Bearer {{token}}
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/topology
 Authorization: Bearer {{token}}
 
-### 16. Get Pod logs (HTTP snapshot)
+### 16. Get Pod logs (HTTP snapshot) & download full log file
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/logs?container=nginx&tail_lines=200&timestamps=true
 Authorization: Bearer {{token}}
 
-### 17. Delete Pod
-DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}
+### 16.1 Download Pod logs as text file
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/logs/download?container=nginx&timestamps=true
 Authorization: Bearer {{token}}
+
+### 17. Delete Pod (add ?force=true for immediate gracePeriodSeconds=0, or use POST .../force-delete)
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}?force=false
+Authorization: Bearer {{token}}
+
+### 17.1 Evict Pod via Policy/v1 Eviction API (respects PodDisruptionBudget)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/evict
+Authorization: Bearer {{token}}
+
+### 17.2 Attach ephemeral debug container (requires pods.exec)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/ephemeral-containers
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "name": "debugger",
+  "image": "busybox:1.36",
+  "target_container": "nginx",
+  "command": ["/bin/sh"]
+}
+
+### 17.3 HTTP probe via Pod port-forward (requires pods.exec)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/pods/{{podName}}/port-forward/http
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "port": 80,
+  "method": "GET",
+  "path": "/"
+}
 
 ### 18. List Kubernetes Events
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/events?page=1&page_size=50

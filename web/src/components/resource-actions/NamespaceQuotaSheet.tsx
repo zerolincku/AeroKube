@@ -32,9 +32,9 @@ function QuotaEditorForm({ namespaceName, initial, onClose, onSave }: {
   const { t } = useTranslation();
   const [enabled, setEnabled] = useState(initial.enabled);
   const [vals, setVals] = useState<Record<string, string>>({
-    cpu_request: initial.cpu_request ?? '2', cpu_limit: initial.cpu_limit ?? '4',
-    memory_request: initial.memory_request ?? '4Gi', memory_limit: initial.memory_limit ?? '8Gi',
-    pod_limit: initial.pod_limit ? String(initial.pod_limit) : '50',
+    cpu_request: initial.cpu_request ?? '', cpu_limit: initial.cpu_limit ?? '',
+    memory_request: initial.memory_request ?? '', memory_limit: initial.memory_limit ?? '',
+    pod_limit: initial.pod_limit && initial.pod_limit > 0 ? String(initial.pod_limit) : '',
     default_cpu_request: initial.default_cpu_request ?? '', default_cpu_limit: initial.default_cpu_limit ?? '',
     default_memory_request: initial.default_memory_request ?? '', default_memory_limit: initial.default_memory_limit ?? '',
   });
@@ -73,15 +73,15 @@ function QuotaEditorForm({ namespaceName, initial, onClose, onSave }: {
         <>
           <div className="grid gap-3 sm:grid-cols-2">
             {HARD_FIELDS.map(([key, labelKey, placeholder, cls]) => (
-              <FormField key={key} label={t(labelKey)} labelClassName="text-xs" className={cls || undefined}>
-                <Input type={key === 'pod_limit' ? 'number' : undefined} min={key === 'pod_limit' ? 1 : undefined} value={vals[key]} onChange={(e) => setVals((p) => ({ ...p, [key]: e.target.value }))} placeholder={placeholder} className="font-mono text-xs" />
+              <FormField key={key} htmlFor={`quota-${key}`} label={t(labelKey)} labelClassName="text-xs" className={cls || undefined}>
+                <Input id={`quota-${key}`} type={key === 'pod_limit' ? 'number' : undefined} min={key === 'pod_limit' ? 1 : undefined} value={vals[key]} onChange={(e) => setVals((p) => ({ ...p, [key]: e.target.value }))} placeholder={placeholder} className="font-mono text-xs" />
               </FormField>
             ))}
           </div>
           <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
             {DEFAULT_FIELDS.map(([key, labelKey, placeholder]) => (
-              <FormField key={key} label={t(labelKey)} labelClassName="text-xs">
-                <Input value={vals[key]} onChange={(e) => setVals((p) => ({ ...p, [key]: e.target.value }))} placeholder={placeholder} className="font-mono text-xs" />
+              <FormField key={key} htmlFor={`quota-${key}`} label={t(labelKey)} labelClassName="text-xs">
+                <Input id={`quota-${key}`} value={vals[key]} onChange={(e) => setVals((p) => ({ ...p, [key]: e.target.value }))} placeholder={placeholder} className="font-mono text-xs" />
               </FormField>
             ))}
           </div>

@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Eye, ListChecks, RefreshCw } from 'lucide-react';
 import { tasksApi, type AsyncTask } from '@/api/modules/tasks';
 import { ErrorNotice, PageHeader } from '@/components/rbac/shared';
-import { K8sDataTable, SearchInput, SelectFilter, type K8sColumn } from '@/components/k8s/K8sPrimitives';
+import { AutoRefreshControl, K8sDataTable, SearchInput, SelectFilter, type AutoRefreshInterval, type K8sColumn } from '@/components/k8s/K8sPrimitives';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { Progress } from '@/components/ui/progress';
@@ -26,6 +26,7 @@ export default function TaskListPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 250);
+  const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [selectedTask, setSelectedTask] = useState<AsyncTask | null>(null);
 
   const fetcher = useCallback(
@@ -56,6 +57,7 @@ export default function TaskListPage() {
   return (
     <div className="space-y-5">
       <PageHeader title={t('tasks.title')} description={t('tasks.description')}>
+        <AutoRefreshControl value={autoRefresh} onChange={setAutoRefresh} onRefresh={() => void refetch()} />
         <Button variant="outline" size="sm" onClick={() => void refetch()} disabled={loading}>
           <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />{t('common.refresh')}
         </Button>

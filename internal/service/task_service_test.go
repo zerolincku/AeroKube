@@ -12,6 +12,7 @@ import (
 
 	"aero-kube/internal/model"
 	"aero-kube/internal/repository"
+	"aero-kube/internal/response"
 	"aero-kube/pkg/queue"
 )
 
@@ -482,5 +483,98 @@ func TestExecuteTask_ActiveRunningVsStaleCrashRecovery(t *testing.T) {
 	gotDrain, _ := svc.GetTask(adminCtx, staleDrain.ID)
 	if gotDrain.Status != model.TaskStatusFailed || gotDrain.ErrorMessage == "" {
 		t.Fatalf("expected stale node_drain marked failed, got %+v", gotDrain)
+	}
+}
+
+type stubTaskAuth struct {
+	perms map[string][]string
+}
+
+func (a stubTaskAuth) Authorize(ctx context.Context, permission string) error {
+	u, _ := model.UserFromContext(ctx)
+	if slices.Contains(a.perms[u.UserID], permission) {
+		return nil
+	}
+	return response.Forbidden("missing permission: " + permission)
+}
+
+func TestTaskService_SubmitApplyYAMLPerGVKAuth(t *testing.T) {
+	clusterA := "22222222-2222-2222-2222-222222222222"
+	store := newMemTaskStore()
+	tq := &stubTaskQueue{}
+	exec := stubClusterExecutor{
+		scopeFunc: func(ctx context.Context) (UserDataScope, error) {
+			u, _ := model.UserFromContext(ctx)
+			if u.UserID == "ns-res-writer" {
+				return BuildUserDataScope(false, []model.RoleClusterScope{
+					{ClusterID: clusterA, Namespace: "dev", AccessLevel: "write"},
+				}), nil
+			}
+			return UserDataScope{Unrestricted: true}, nil
+		},
+	}
+	auth := stubTaskAuth{
+		perms: map[string][]string{
+			"ns-res-writer":   {"resources.write"},
+			"workloads-only":  {"workloads.write"},
+			"cluster-readers": {"clusters.read"},
+		},
+	}
+	svc := NewTaskService(store, tq, DefaultAsyncTaskQueue, exec).WithAuthorizer(auth)
+
+	nsResCtx := model.WithUser(context.Background(), model.UserContext{UserID: "ns-res-writer", Username: "ns-res-writer"})
+	wkCtx := model.WithUser(context.Background(), model.UserContext{UserID: "workloads-only", Username: "workloads-only"})
+	roCtx := model.WithUser(context.Background(), model.UserContext{UserID: "cluster-readers", Username: "cluster-readers"})
+
+	svcYAML := "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: dev\n"
+	secretYAML := "apiVersion: v1\nkind: Secret\nmetadata:\n  name: sec\n  namespace: dev\n"
+	deployYAML := "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  namespace: dev\n"
+
+	// 1. Namespace-scoped resources.write-only user can submit Service YAML (requireWrite stays false).
+	if task, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: svcYAML, DefaultNamespace: "dev"}); err != nil || task.ID == "" {
+		t.Fatalf("expected namespace-scoped resources.write user to submit Service YAML, got err=%v task=%+v", err, task)
+	}
+
+	// 2. resources.write-only user is rejected on Secret YAML.
+	if _, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: secretYAML}); err == nil {
+		t.Fatalf("expected resources.write-only user to be forbidden from Secret YAML")
+	}
+
+	// 3. Multi-doc Service + Secret is rejected if Secret perm is missing.
+	if _, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: svcYAML + "---\n" + secretYAML}); err == nil {
+		t.Fatalf("expected multi-doc Service+Secret to be forbidden for resources.write-only user")
+	}
+
+	// 4. workloads.write-only user can submit Deployment YAML, rejected on Service YAML; read-only user rejected on valid YAML.
+	if _, err := svc.SubmitApplyYAML(wkCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: deployYAML}); err != nil {
+		t.Fatalf("expected workloads.write user to submit Deployment YAML, got %v", err)
+	}
+	if _, err := svc.SubmitApplyYAML(wkCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: svcYAML}); err == nil {
+		t.Fatalf("expected workloads.write-only user to be forbidden from Service YAML")
+	}
+	if _, err := svc.SubmitApplyYAML(roCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: svcYAML}); err == nil {
+		t.Fatalf("expected read-only user to be forbidden from Service YAML")
+	}
+
+	// 5. Invalid/malformed or kindless YAML must fail fast with 400 BadRequest (never fall back to anyWritePerm).
+	if _, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: "{{ .InvalidTemplate }}"}); err == nil {
+		t.Fatalf("expected invalid YAML template to fail fast with 400")
+	}
+	if _, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: "foo: bar\n"}); err == nil {
+		t.Fatalf("expected kindless YAML to be rejected with 400")
+	}
+	mixedBroken := svcYAML + "---\nkind: [invalid\n---\n" + secretYAML
+	if _, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: mixedBroken}); err == nil {
+		t.Fatalf("expected mixed valid+invalid+secret YAML to fail fast instead of bypassing perm check")
+	}
+
+	// 6. Namespace-scoped user is rejected upfront when targeting an out-of-scope namespace or default.
+	outOfScopeYAML := "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: kube-system\n"
+	if _, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: outOfScopeYAML}); err == nil {
+		t.Fatalf("expected out-of-scope namespace YAML to be rejected upfront")
+	}
+	noNsYAML := "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n"
+	if _, err := svc.SubmitApplyYAML(nsResCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: noNsYAML}); err == nil {
+		t.Fatalf("expected Service defaulting to 'default' to be rejected for dev-only user")
 	}
 }

@@ -3,6 +3,7 @@ package kubeclient
 import (
 	"cmp"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"regexp"
@@ -134,13 +135,25 @@ type (
 		Labels      map[string]string `json:"labels"`
 		CreatedAt   time.Time         `json:"created_at"`
 	}
+	// ServiceMatchingPod 描述与 Service Selector 匹配的 Pod 摘要。
+	ServiceMatchingPod struct {
+		Name     string `json:"name"`
+		PodIP    string `json:"pod_ip,omitempty"`
+		NodeName string `json:"node_name,omitempty"`
+		Status   string `json:"status"`
+		Ready    bool   `json:"ready"`
+	}
 	// ServiceDetail 表示 Service 详情，含 Endpoints 就绪后端列表和干净 YAML。
 	ServiceDetail struct {
 		ServiceSummary
-		SessionAffinity string                   `json:"session_affinity"`
-		Annotations     map[string]string        `json:"annotations"`
-		Endpoints       []ServiceEndpointAddress `json:"endpoints"`
-		YAML            string                   `json:"yaml"`
+		SessionAffinity       string                   `json:"session_affinity"`
+		ExternalTrafficPolicy string                   `json:"external_traffic_policy,omitempty"`
+		InternalTrafficPolicy string                   `json:"internal_traffic_policy,omitempty"`
+		IPFamilies            []string                 `json:"ip_families,omitempty"`
+		Annotations           map[string]string        `json:"annotations"`
+		Endpoints             []ServiceEndpointAddress `json:"endpoints"`
+		MatchingPods          []ServiceMatchingPod     `json:"matching_pods,omitempty"`
+		YAML                  string                   `json:"yaml"`
 	}
 	// ConfigMapSummary 表示 ConfigMap 列表项。
 	ConfigMapSummary struct {
@@ -158,6 +171,7 @@ type (
 		ConfigMapSummary
 		Annotations map[string]string `json:"annotations"`
 		Data        map[string]string `json:"data"`
+		BinaryData  map[string]string `json:"binary_data,omitempty"`
 		YAML        string            `json:"yaml"`
 	}
 	// SecretSummary 表示默认脱敏的 Secret 列表项。
@@ -210,12 +224,22 @@ type (
 		Labels       map[string]string `json:"labels"`
 		CreatedAt    time.Time         `json:"created_at"`
 	}
+	// IngressBackendHealth 描述 Ingress 后端 Service 的健康可达检查结果。
+	IngressBackendHealth struct {
+		ServiceName    string `json:"service_name"`
+		ServicePort    string `json:"service_port,omitempty"`
+		Exists         bool   `json:"exists"`
+		ReadyEndpoints int    `json:"ready_endpoints"`
+		TotalEndpoints int    `json:"total_endpoints"`
+	}
 	// IngressDetail 表示 Ingress 详情与干净 YAML。
 	IngressDetail struct {
 		IngressSummary
-		TLSHosts    []string          `json:"tls_hosts"`
-		Annotations map[string]string `json:"annotations"`
-		YAML        string            `json:"yaml"`
+		TLSHosts       []string               `json:"tls_hosts"`
+		TLSSecrets     []string               `json:"tls_secrets,omitempty"`
+		BackendHealths []IngressBackendHealth `json:"backend_healths,omitempty"`
+		Annotations    map[string]string      `json:"annotations"`
+		YAML           string                 `json:"yaml"`
 	}
 	// PVCSummary 表示 PersistentVolumeClaim 列表摘要。
 	PVCSummary struct {
@@ -234,8 +258,10 @@ type (
 	// PVCDetail 表示 PVC 详情与干净 YAML。
 	PVCDetail struct {
 		PVCSummary
-		Annotations map[string]string `json:"annotations"`
-		YAML        string            `json:"yaml"`
+		RequestedStorage string              `json:"requested_storage,omitempty"`
+		Conditions       []WorkloadCondition `json:"conditions,omitempty"`
+		Annotations      map[string]string   `json:"annotations"`
+		YAML             string              `json:"yaml"`
 	}
 	// StorageClassSummary 表示集群级 StorageClass 列表摘要。
 	StorageClassSummary struct {
@@ -477,6 +503,10 @@ func getTypedDetail[T any, PT k8sObjPtr[T], D any](ctx context.Context, ns, name
 	})
 }
 func applyTypedYAML[T any, PT k8sObjPtr[T], D any](ctx context.Context, ns, name, rawYAML, expectedKind string, namespaced bool, rc k8sGetUpdater[T], needCur func(PT) bool, mergeCur func(obj, cur PT) error, fetchDetail func() (D, error)) (D, error) {
+	return applyTypedYAMLWithDryRun(ctx, ns, name, rawYAML, expectedKind, namespaced, rc, needCur, mergeCur, fetchDetail, nil)
+}
+
+func applyTypedYAMLWithDryRun[T any, PT k8sObjPtr[T], D any](ctx context.Context, ns, name, rawYAML, expectedKind string, namespaced bool, rc k8sGetUpdater[T], needCur func(PT) bool, mergeCur func(obj, cur PT) error, fetchDetail func() (D, error), buildDryRun func(PT) (D, error), dryRun ...bool) (D, error) {
 	var zero D
 	if namespaced && ValidateNamespaceName(ns) != nil {
 		return zero, ErrInvalidNamespaceName
@@ -511,8 +541,23 @@ func applyTypedYAML[T any, PT k8sObjPtr[T], D any](ctx context.Context, ns, name
 			}
 		}
 	}
-	u, err := rc.Update(ctx, (*T)(obj), metav1.UpdateOptions{})
-	return flatMapErr(u, err, func(*T) (D, error) { return fetchDetail() })
+	isDryRun := len(dryRun) > 0 && dryRun[0]
+	opts := metav1.UpdateOptions{}
+	if isDryRun {
+		opts.DryRun = []string{metav1.DryRunAll}
+	}
+	u, err := rc.Update(ctx, (*T)(obj), opts)
+	if err != nil {
+		return zero, err
+	}
+	if isDryRun && buildDryRun != nil {
+		target := PT(u)
+		if u == nil {
+			target = obj
+		}
+		return buildDryRun(target)
+	}
+	return fetchDetail()
 }
 func listPodsPtrs(ctx context.Context, c kubernetes.Interface, ns string) []*corev1.Pod {
 	if pl, _ := c.CoreV1().Pods(ns).List(ctx, metav1.ListOptions{}); pl != nil {
@@ -569,26 +614,11 @@ func GetNamespace(ctx context.Context, c kubernetes.Interface, name string) (Nam
 		func() { limits, lErr = c.CoreV1().LimitRanges(name).List(ctx, metav1.ListOptions{}) },
 	)
 	return flatMapErr(struct{}{}, cmp.Or(nsErr, qErr, lErr), func(struct{}) (NamespaceDetail, error) {
-		y, err := marshalCleanYAML(ns, "v1", "Namespace")
-		return mapErr(y, err, func(raw string) NamespaceDetail {
-			var cfg QuotaConfig
-			if i := slices.IndexFunc(quotas.Items, func(q corev1.ResourceQuota) bool { return q.Name == ManagedQuotaName }); i >= 0 {
-				h := quotas.Items[i].Spec.Hard
-				cfg.Enabled, cfg.PodLimit = true, qtyLookup(h, false, corev1.ResourcePods)
-				cfg.CPURequest, cfg.CPULimit = quantityString(h, corev1.ResourceRequestsCPU), quantityString(h, corev1.ResourceLimitsCPU)
-				cfg.MemoryRequest, cfg.MemoryLimit = quantityString(h, corev1.ResourceRequestsMemory), quantityString(h, corev1.ResourceLimitsMemory)
-			}
-			if i := slices.IndexFunc(limits.Items, func(l corev1.LimitRange) bool { return l.Name == ManagedLimitRangeName }); i >= 0 {
-				for _, item := range limits.Items[i].Spec.Limits {
-					if item.Type == corev1.LimitTypeContainer {
-						cfg.Enabled = true
-						cfg.DefaultCPURequest, cfg.DefaultCPULimit = quantityString(item.DefaultRequest, corev1.ResourceCPU), quantityString(item.Default, corev1.ResourceCPU)
-						cfg.DefaultMemRequest, cfg.DefaultMemLimit = quantityString(item.DefaultRequest, corev1.ResourceMemory), quantityString(item.Default, corev1.ResourceMemory)
-					}
-				}
-			}
-			return NamespaceDetail{toNamespaceSummary(ns, quotas.Items), copyStringMap(ns.Annotations), cfg, raw}
-		})
+		ext, err := BuildNamespaceExtendedDetail(ns, quotas.Items, limits.Items, nil)
+		if err != nil {
+			return NamespaceDetail{}, err
+		}
+		return ext.NamespaceDetail, nil
 	})
 }
 
@@ -789,53 +819,103 @@ func ListServices(ctx context.Context, c kubernetes.Interface, ns string) ([]Ser
 	return listNSClient(ctx, ns, metav1.ListOptions{}, c.CoreV1().Services, func(l *corev1.ServiceList) []corev1.Service { return l.Items }, toServiceSummary, sortCreatedNSName[ServiceSummary])
 }
 
+func listServiceEndpoints(ctx context.Context, c kubernetes.Interface, ns, name string) ([]ServiceEndpointAddress, error) {
+	endpoints := make([]ServiceEndpointAddress, 0)
+	addEP := func(ip string, node *string, ref *corev1.ObjectReference, ready bool) {
+		podName := ""
+		if ref != nil && ref.Kind == "Pod" {
+			podName = ref.Name
+		}
+		endpoints = append(endpoints, ServiceEndpointAddress{ip, derefOr(node, ""), podName, ready})
+	}
+	trimmed := strings.TrimSpace(name)
+	if esList, esErr := c.DiscoveryV1().EndpointSlices(ns).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{"kubernetes.io/service-name": trimmed}.AsSelector().String()}); esErr == nil && esList != nil {
+		type epKey struct {
+			ip    string
+			ready bool
+		}
+		seen := make(map[epKey]bool)
+		for i := range esList.Items {
+			for _, ep := range esList.Items[i].Endpoints {
+				ready := derefOr(ep.Conditions.Ready, true)
+				for _, addr := range ep.Addresses {
+					if k := (epKey{addr, ready}); !seen[k] {
+						seen[k] = true
+						addEP(addr, ep.NodeName, ep.TargetRef, ready)
+					}
+				}
+			}
+		}
+	} else if esErr != nil && !apierrors.IsNotFound(esErr) && !apierrors.IsForbidden(esErr) && !apierrors.IsMethodNotSupported(esErr) {
+		return nil, esErr
+	}
+	if len(endpoints) == 0 {
+		if ep, epErr := c.CoreV1().Endpoints(ns).Get(ctx, trimmed, metav1.GetOptions{}); epErr == nil && ep != nil {
+			for _, s := range ep.Subsets {
+				for _, a := range s.Addresses {
+					addEP(a.IP, a.NodeName, a.TargetRef, true)
+				}
+				for _, a := range s.NotReadyAddresses {
+					addEP(a.IP, a.NodeName, a.TargetRef, false)
+				}
+			}
+		} else if epErr != nil && !apierrors.IsNotFound(epErr) && !apierrors.IsForbidden(epErr) {
+			return nil, epErr
+		}
+	}
+	return endpoints, nil
+}
+
+func buildServiceDetail(ctx context.Context, c kubernetes.Interface, svc *corev1.Service, rawYAML string) (ServiceDetail, error) {
+	endpoints, err := listServiceEndpoints(ctx, c, svc.Namespace, svc.Name)
+	if err != nil {
+		return ServiceDetail{}, err
+	}
+	ipFamilies := make([]string, 0, len(svc.Spec.IPFamilies))
+	for _, fam := range svc.Spec.IPFamilies {
+		ipFamilies = append(ipFamilies, string(fam))
+	}
+	var matchingPods []ServiceMatchingPod
+	if len(svc.Spec.Selector) > 0 {
+		if pl, pErr := c.CoreV1().Pods(svc.Namespace).List(ctx, metav1.ListOptions{LabelSelector: labels.SelectorFromSet(svc.Spec.Selector).String()}); pErr == nil && pl != nil {
+			matchingPods = make([]ServiceMatchingPod, 0, len(pl.Items))
+			for i := range pl.Items {
+				p := &pl.Items[i]
+				ready := slices.ContainsFunc(p.Status.Conditions, func(cond corev1.PodCondition) bool {
+					return cond.Type == corev1.PodReady && cond.Status == corev1.ConditionTrue
+				})
+				matchingPods = append(matchingPods, ServiceMatchingPod{
+					Name:     p.Name,
+					PodIP:    p.Status.PodIP,
+					NodeName: p.Spec.NodeName,
+					Status:   computePodDisplayStatus(p),
+					Ready:    ready,
+				})
+			}
+			slices.SortFunc(matchingPods, func(a, b ServiceMatchingPod) int { return cmp.Compare(a.Name, b.Name) })
+		}
+	}
+	internalPolicy := ""
+	if svc.Spec.InternalTrafficPolicy != nil {
+		internalPolicy = string(*svc.Spec.InternalTrafficPolicy)
+	}
+	return ServiceDetail{
+		ServiceSummary:        toServiceSummary(svc),
+		SessionAffinity:       string(svc.Spec.SessionAffinity),
+		ExternalTrafficPolicy: string(svc.Spec.ExternalTrafficPolicy),
+		InternalTrafficPolicy: internalPolicy,
+		IPFamilies:            ipFamilies,
+		Annotations:           copyStringMap(svc.Annotations),
+		Endpoints:             endpoints,
+		MatchingPods:          matchingPods,
+		YAML:                  rawYAML,
+	}, nil
+}
+
 // GetService 获取单个 Service 详情、关联 Endpoints 与干净 YAML。
 func GetService(ctx context.Context, c kubernetes.Interface, ns, name string) (ServiceDetail, error) {
 	return getTypedDetail[corev1.Service](ctx, ns, name, "v1", "Service", true, false, c.CoreV1().Services(ns), func(svc *corev1.Service, y string) (ServiceDetail, error) {
-		endpoints := make([]ServiceEndpointAddress, 0)
-		addEP := func(ip string, node *string, ref *corev1.ObjectReference, ready bool) {
-			podName := ""
-			if ref != nil && ref.Kind == "Pod" {
-				podName = ref.Name
-			}
-			endpoints = append(endpoints, ServiceEndpointAddress{ip, derefOr(node, ""), podName, ready})
-		}
-		trimmed := strings.TrimSpace(name)
-		if esList, esErr := c.DiscoveryV1().EndpointSlices(ns).List(ctx, metav1.ListOptions{LabelSelector: labels.Set{"kubernetes.io/service-name": trimmed}.AsSelector().String()}); esErr == nil && esList != nil {
-			type epKey struct {
-				ip    string
-				ready bool
-			}
-			seen := make(map[epKey]bool)
-			for i := range esList.Items {
-				for _, ep := range esList.Items[i].Endpoints {
-					ready := derefOr(ep.Conditions.Ready, true)
-					for _, addr := range ep.Addresses {
-						if k := (epKey{addr, ready}); !seen[k] {
-							seen[k] = true
-							addEP(addr, ep.NodeName, ep.TargetRef, ready)
-						}
-					}
-				}
-			}
-		} else if esErr != nil && !apierrors.IsNotFound(esErr) && !apierrors.IsForbidden(esErr) && !apierrors.IsMethodNotSupported(esErr) {
-			return ServiceDetail{}, esErr
-		}
-		if len(endpoints) == 0 {
-			if ep, epErr := c.CoreV1().Endpoints(ns).Get(ctx, trimmed, metav1.GetOptions{}); epErr == nil && ep != nil {
-				for _, s := range ep.Subsets {
-					for _, a := range s.Addresses {
-						addEP(a.IP, a.NodeName, a.TargetRef, true)
-					}
-					for _, a := range s.NotReadyAddresses {
-						addEP(a.IP, a.NodeName, a.TargetRef, false)
-					}
-				}
-			} else if epErr != nil && !apierrors.IsNotFound(epErr) && !apierrors.IsForbidden(epErr) {
-				return ServiceDetail{}, epErr
-			}
-		}
-		return ServiceDetail{toServiceSummary(svc), string(svc.Spec.SessionAffinity), copyStringMap(svc.Annotations), endpoints, y}, nil
+		return buildServiceDetail(ctx, c, svc, y)
 	})
 }
 
@@ -844,10 +924,27 @@ func ListConfigMaps(ctx context.Context, c kubernetes.Interface, ns string) ([]C
 	return listNSClient(ctx, ns, metav1.ListOptions{}, c.CoreV1().ConfigMaps, func(l *corev1.ConfigMapList) []corev1.ConfigMap { return l.Items }, toConfigMapSummary, sortCreatedNSName[ConfigMapSummary])
 }
 
+func buildConfigMapDetail(cm *corev1.ConfigMap, rawYAML string) ConfigMapDetail {
+	var binData map[string]string
+	if len(cm.BinaryData) > 0 {
+		binData = make(map[string]string, len(cm.BinaryData))
+		for k, v := range cm.BinaryData {
+			binData[k] = base64.StdEncoding.EncodeToString(v)
+		}
+	}
+	return ConfigMapDetail{
+		ConfigMapSummary: toConfigMapSummary(cm),
+		Annotations:      copyStringMap(cm.Annotations),
+		Data:             copyStringMap(cm.Data),
+		BinaryData:       binData,
+		YAML:             rawYAML,
+	}
+}
+
 // GetConfigMap 获取 ConfigMap 完整数据与干净 YAML。
 func GetConfigMap(ctx context.Context, c kubernetes.Interface, ns, name string) (ConfigMapDetail, error) {
 	return getTypedDetail[corev1.ConfigMap](ctx, ns, name, "v1", "ConfigMap", true, false, c.CoreV1().ConfigMaps(ns), func(cm *corev1.ConfigMap, y string) (ConfigMapDetail, error) {
-		return ConfigMapDetail{toConfigMapSummary(cm), copyStringMap(cm.Annotations), copyStringMap(cm.Data), y}, nil
+		return buildConfigMapDetail(cm, y), nil
 	})
 }
 
@@ -856,27 +953,29 @@ func ListSecrets(ctx context.Context, c kubernetes.Interface, ns string) ([]Secr
 	return listNSClient(ctx, ns, metav1.ListOptions{}, c.CoreV1().Secrets, func(l *corev1.SecretList) []corev1.Secret { return l.Items }, toSecretSummary, sortCreatedNSName[SecretSummary])
 }
 
+func buildSecretMaskedDetail(s *corev1.Secret) (SecretDetail, error) {
+	clean, anns := s.DeepCopy(), copyStringMap(s.Annotations)
+	if len(clean.Data)+len(clean.StringData) > 0 {
+		redacted := make(map[string]string, len(clean.Data)+len(clean.StringData))
+		for k := range clean.Data {
+			redacted[k] = secretRedactedValue
+		}
+		for k := range clean.StringData {
+			redacted[k] = secretRedactedValue
+		}
+		clean.StringData, clean.Data = redacted, nil
+	}
+	if _, ok := anns[corev1.LastAppliedConfigAnnotation]; ok {
+		clean.Annotations[corev1.LastAppliedConfigAnnotation], anns[corev1.LastAppliedConfigAnnotation] = secretRedactedValue, secretRedactedValue
+	}
+	y, yErr := marshalCleanYAML(clean, "v1", "Secret")
+	return mapErr(y, yErr, func(raw string) SecretDetail { return SecretDetail{toSecretSummary(s), anns, raw} })
+}
+
 // GetSecretMasked 获取默认脱敏的 Secret 详情。
 func GetSecretMasked(ctx context.Context, c kubernetes.Interface, ns, name string) (SecretDetail, error) {
 	secret, err := getNSObj(ctx, ns, name, c.CoreV1().Secrets(ns))
-	return flatMapErr(secret, err, func(s *corev1.Secret) (SecretDetail, error) {
-		clean, anns := s.DeepCopy(), copyStringMap(s.Annotations)
-		if len(clean.Data)+len(clean.StringData) > 0 {
-			redacted := make(map[string]string, len(clean.Data)+len(clean.StringData))
-			for k := range clean.Data {
-				redacted[k] = secretRedactedValue
-			}
-			for k := range clean.StringData {
-				redacted[k] = secretRedactedValue
-			}
-			clean.StringData, clean.Data = redacted, nil
-		}
-		if _, ok := anns[corev1.LastAppliedConfigAnnotation]; ok {
-			clean.Annotations[corev1.LastAppliedConfigAnnotation], anns[corev1.LastAppliedConfigAnnotation] = secretRedactedValue, secretRedactedValue
-		}
-		y, yErr := marshalCleanYAML(clean, "v1", "Secret")
-		return mapErr(y, yErr, func(raw string) SecretDetail { return SecretDetail{toSecretSummary(s), anns, raw} })
-	})
+	return flatMapErr(secret, err, buildSecretMaskedDetail)
 }
 
 // RevealSecretValues 按需解码读取 Secret 键值对。
@@ -896,14 +995,71 @@ func ListIngresses(ctx context.Context, c kubernetes.Interface, ns string) ([]In
 	return listNSClient(ctx, ns, metav1.ListOptions{}, c.NetworkingV1().Ingresses, func(l *networkingv1.IngressList) []networkingv1.Ingress { return l.Items }, toIngressSummary, sortCreatedNSName[IngressSummary])
 }
 
+func buildIngressDetail(ctx context.Context, c kubernetes.Interface, ing *networkingv1.Ingress, rawYAML string) IngressDetail {
+	tlsHosts := make([]string, 0)
+	tlsSecrets := make([]string, 0)
+	seenSecrets := make(map[string]bool)
+	for _, t := range ing.Spec.TLS {
+		tlsHosts = append(tlsHosts, t.Hosts...)
+		if sn := strings.TrimSpace(t.SecretName); sn != "" && !seenSecrets[sn] {
+			seenSecrets[sn] = true
+			tlsSecrets = append(tlsSecrets, sn)
+		}
+	}
+	summary := toIngressSummary(ing)
+	type svcProbe struct {
+		exists     bool
+		ready, tot int
+	}
+	probes := make(map[string]svcProbe)
+	seenPair := make(map[string]bool)
+	backendHealths := make([]IngressBackendHealth, 0, len(summary.Rules))
+	for _, r := range summary.Rules {
+		if r.ServiceName == "" {
+			continue
+		}
+		pairKey := r.ServiceName + ":" + r.ServicePort
+		if seenPair[pairKey] {
+			continue
+		}
+		seenPair[pairKey] = true
+		p, ok := probes[r.ServiceName]
+		if !ok {
+			if _, sErr := c.CoreV1().Services(ing.Namespace).Get(ctx, r.ServiceName, metav1.GetOptions{}); sErr == nil {
+				p.exists = true
+			}
+			if eps, epErr := listServiceEndpoints(ctx, c, ing.Namespace, r.ServiceName); epErr == nil {
+				p.tot = len(eps)
+				for _, ep := range eps {
+					if ep.Ready {
+						p.ready++
+					}
+				}
+			}
+			probes[r.ServiceName] = p
+		}
+		backendHealths = append(backendHealths, IngressBackendHealth{
+			ServiceName:    r.ServiceName,
+			ServicePort:    r.ServicePort,
+			Exists:         p.exists,
+			ReadyEndpoints: p.ready,
+			TotalEndpoints: p.tot,
+		})
+	}
+	return IngressDetail{
+		IngressSummary: summary,
+		TLSHosts:       tlsHosts,
+		TLSSecrets:     tlsSecrets,
+		BackendHealths: backendHealths,
+		Annotations:    copyStringMap(ing.Annotations),
+		YAML:           rawYAML,
+	}
+}
+
 // GetIngress 获取单个 Ingress 详情与干净 YAML。
 func GetIngress(ctx context.Context, c kubernetes.Interface, ns, name string) (IngressDetail, error) {
 	return getTypedDetail[networkingv1.Ingress](ctx, ns, name, "networking.k8s.io/v1", "Ingress", true, true, c.NetworkingV1().Ingresses(ns), func(ing *networkingv1.Ingress, y string) (IngressDetail, error) {
-		tlsHosts := make([]string, 0)
-		for _, t := range ing.Spec.TLS {
-			tlsHosts = append(tlsHosts, t.Hosts...)
-		}
-		return IngressDetail{toIngressSummary(ing), tlsHosts, copyStringMap(ing.Annotations), y}, nil
+		return buildIngressDetail(ctx, c, ing, y), nil
 	})
 }
 
@@ -918,10 +1074,29 @@ func ListPVCs(ctx context.Context, c kubernetes.Interface, ns string) ([]PVCSumm
 	})
 }
 
+func buildPVCDetail(ctx context.Context, c kubernetes.Interface, pvc *corev1.PersistentVolumeClaim, rawYAML string) PVCDetail {
+	conds := make([]WorkloadCondition, 0, len(pvc.Status.Conditions))
+	for _, condItem := range pvc.Status.Conditions {
+		conds = append(conds, WorkloadCondition{
+			Type:    string(condItem.Type),
+			Status:  string(condItem.Status),
+			Reason:  condItem.Reason,
+			Message: condItem.Message,
+		})
+	}
+	return PVCDetail{
+		PVCSummary:       buildPVCSummaries([]*corev1.PersistentVolumeClaim{pvc}, listPodsPtrs(ctx, c, pvc.Namespace))[0],
+		RequestedStorage: quantityString(pvc.Spec.Resources.Requests, corev1.ResourceStorage),
+		Conditions:       conds,
+		Annotations:      copyStringMap(pvc.Annotations),
+		YAML:             rawYAML,
+	}
+}
+
 // GetPVC 获取单个 PVC 详情与干净 YAML。
 func GetPVC(ctx context.Context, c kubernetes.Interface, ns, name string) (PVCDetail, error) {
 	return getTypedDetail[corev1.PersistentVolumeClaim](ctx, ns, name, "v1", "PersistentVolumeClaim", true, true, c.CoreV1().PersistentVolumeClaims(ns), func(pvc *corev1.PersistentVolumeClaim, y string) (PVCDetail, error) {
-		return PVCDetail{buildPVCSummaries([]*corev1.PersistentVolumeClaim{pvc}, listPodsPtrs(ctx, c, ns))[0], copyStringMap(pvc.Annotations), y}, nil
+		return buildPVCDetail(ctx, c, pvc, y), nil
 	})
 }
 
@@ -935,10 +1110,14 @@ func ListStorageClasses(ctx context.Context, c kubernetes.Interface) ([]StorageC
 	})
 }
 
+func buildStorageClassDetail(sc *storagev1.StorageClass, rawYAML string) StorageClassDetail {
+	return StorageClassDetail{toStorageClassSummary(sc), copyStringMap(sc.Parameters), append([]string{}, sc.MountOptions...), copyStringMap(sc.Annotations), rawYAML}
+}
+
 // GetStorageClass 获取单个 StorageClass 详情与干净 YAML。
 func GetStorageClass(ctx context.Context, c kubernetes.Interface, name string) (StorageClassDetail, error) {
 	return getTypedDetail[storagev1.StorageClass](ctx, "", name, "storage.k8s.io/v1", "StorageClass", false, true, c.StorageV1().StorageClasses(), func(sc *storagev1.StorageClass, y string) (StorageClassDetail, error) {
-		return StorageClassDetail{toStorageClassSummary(sc), copyStringMap(sc.Parameters), append([]string{}, sc.MountOptions...), copyStringMap(sc.Annotations), y}, nil
+		return buildStorageClassDetail(sc, y), nil
 	})
 }
 
@@ -985,9 +1164,9 @@ func DeleteStorageClass(ctx context.Context, c kubernetes.Interface, name string
 	return c.StorageV1().StorageClasses().Delete(ctx, strings.TrimSpace(name), metav1.DeleteOptions{})
 }
 
-// ApplyServiceYAML 严格校验并更新 Service YAML。
-func ApplyServiceYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string) (ServiceDetail, error) {
-	return applyTypedYAML[corev1.Service](ctx, ns, name, rawYAML, "Service", true, c.CoreV1().Services(ns),
+// ApplyServiceYAML 严格校验并更新 Service YAML（支持可选 dryRun 参数）。
+func ApplyServiceYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string, dryRun ...bool) (ServiceDetail, error) {
+	return applyTypedYAMLWithDryRun[corev1.Service](ctx, ns, name, rawYAML, "Service", true, c.CoreV1().Services(ns),
 		func(o *corev1.Service) bool { return o.Spec.ClusterIP == "" || len(o.Spec.ClusterIPs) == 0 },
 		func(o, cur *corev1.Service) error {
 			o.Spec.ClusterIP = cmp.Or(o.Spec.ClusterIP, cur.Spec.ClusterIP)
@@ -995,22 +1174,43 @@ func ApplyServiceYAML(ctx context.Context, c kubernetes.Interface, ns, name, raw
 				o.Spec.ClusterIPs = append([]string(nil), cur.Spec.ClusterIPs...)
 			}
 			return nil
-		}, func() (ServiceDetail, error) { return GetService(ctx, c, ns, name) })
+		},
+		func() (ServiceDetail, error) { return GetService(ctx, c, ns, name) },
+		func(o *corev1.Service) (ServiceDetail, error) {
+			y, err := marshalCleanYAML(o, "v1", "Service")
+			if err != nil {
+				return ServiceDetail{}, err
+			}
+			return buildServiceDetail(ctx, c, o, y)
+		}, dryRun...)
 }
 
-// ApplyIngressYAML 严格校验并更新 Ingress YAML。
-func ApplyIngressYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string) (IngressDetail, error) {
-	return applyTypedYAML[networkingv1.Ingress](ctx, ns, name, rawYAML, "Ingress", true, c.NetworkingV1().Ingresses(ns), nil, nil, func() (IngressDetail, error) { return GetIngress(ctx, c, ns, name) })
+// ApplyIngressYAML 严格校验并更新 Ingress YAML（支持可选 dryRun 参数）。
+func ApplyIngressYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string, dryRun ...bool) (IngressDetail, error) {
+	return applyTypedYAMLWithDryRun[networkingv1.Ingress](ctx, ns, name, rawYAML, "Ingress", true, c.NetworkingV1().Ingresses(ns), nil, nil,
+		func() (IngressDetail, error) { return GetIngress(ctx, c, ns, name) },
+		func(o *networkingv1.Ingress) (IngressDetail, error) {
+			y, _ := marshalCleanYAML(o, "networking.k8s.io/v1", "Ingress")
+			return buildIngressDetail(ctx, c, o, y), nil
+		}, dryRun...)
 }
 
-// ApplyConfigMapYAML 严格校验并更新 ConfigMap YAML。
-func ApplyConfigMapYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string) (ConfigMapDetail, error) {
-	return applyTypedYAML[corev1.ConfigMap](ctx, ns, name, rawYAML, "ConfigMap", true, c.CoreV1().ConfigMaps(ns), nil, nil, func() (ConfigMapDetail, error) { return GetConfigMap(ctx, c, ns, name) })
+// ApplyConfigMapYAML 严格校验并更新 ConfigMap YAML（支持可选 dryRun 参数）。
+func ApplyConfigMapYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string, dryRun ...bool) (ConfigMapDetail, error) {
+	return applyTypedYAMLWithDryRun[corev1.ConfigMap](ctx, ns, name, rawYAML, "ConfigMap", true, c.CoreV1().ConfigMaps(ns), nil, nil,
+		func() (ConfigMapDetail, error) { return GetConfigMap(ctx, c, ns, name) },
+		func(o *corev1.ConfigMap) (ConfigMapDetail, error) {
+			y, err := marshalCleanYAML(o, "v1", "ConfigMap")
+			if err != nil {
+				return ConfigMapDetail{}, err
+			}
+			return buildConfigMapDetail(o, y), nil
+		}, dryRun...)
 }
 
-// ApplySecretYAML 严格校验并更新 Secret YAML，自动保护脱敏占位符不被回写覆盖生产密钥。
-func ApplySecretYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string) (SecretDetail, error) {
-	return applyTypedYAML[corev1.Secret](ctx, ns, name, rawYAML, "Secret", true, c.CoreV1().Secrets(ns), func(*corev1.Secret) bool { return true }, func(obj, cur *corev1.Secret) error {
+// ApplySecretYAML 严格校验并更新 Secret YAML，自动保护脱敏占位符不被回写覆盖生产密钥（支持可选 dryRun 参数）。
+func ApplySecretYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string, dryRun ...bool) (SecretDetail, error) {
+	return applyTypedYAMLWithDryRun[corev1.Secret](ctx, ns, name, rawYAML, "Secret", true, c.CoreV1().Secrets(ns), func(*corev1.Secret) bool { return true }, func(obj, cur *corev1.Secret) error {
 		restore := func(k string) error {
 			orig, ok := cur.Data[k]
 			if !ok {
@@ -1045,21 +1245,49 @@ func ApplySecretYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawY
 			}
 		}
 		return nil
-	}, func() (SecretDetail, error) { return GetSecretMasked(ctx, c, ns, name) })
+	},
+		func() (SecretDetail, error) { return GetSecretMasked(ctx, c, ns, name) },
+		buildSecretMaskedDetail, dryRun...)
 }
 
-// ApplyPVCYAML 严格校验并更新 PVC YAML。
-func ApplyPVCYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string) (PVCDetail, error) {
-	return applyTypedYAML[corev1.PersistentVolumeClaim](ctx, ns, name, rawYAML, "PersistentVolumeClaim", true, c.CoreV1().PersistentVolumeClaims(ns), nil, nil, func() (PVCDetail, error) { return GetPVC(ctx, c, ns, name) })
+// ApplyPVCYAML 严格校验并更新 PVC YAML（支持可选 dryRun 参数）。
+func ApplyPVCYAML(ctx context.Context, c kubernetes.Interface, ns, name, rawYAML string, dryRun ...bool) (PVCDetail, error) {
+	return applyTypedYAMLWithDryRun[corev1.PersistentVolumeClaim](ctx, ns, name, rawYAML, "PersistentVolumeClaim", true, c.CoreV1().PersistentVolumeClaims(ns), nil, nil,
+		func() (PVCDetail, error) { return GetPVC(ctx, c, ns, name) },
+		func(o *corev1.PersistentVolumeClaim) (PVCDetail, error) {
+			y, _ := marshalCleanYAML(o, "v1", "PersistentVolumeClaim")
+			return buildPVCDetail(ctx, c, o, y), nil
+		}, dryRun...)
 }
 
-// ApplyStorageClassYAML 严格校验并更新 StorageClass YAML。
-func ApplyStorageClassYAML(ctx context.Context, c kubernetes.Interface, name, rawYAML string) (StorageClassDetail, error) {
-	return applyTypedYAML[storagev1.StorageClass](ctx, "", name, rawYAML, "StorageClass", false, c.StorageV1().StorageClasses(), nil, nil, func() (StorageClassDetail, error) { return GetStorageClass(ctx, c, name) })
+// ApplyStorageClassYAML 严格校验并更新 StorageClass YAML（支持可选 dryRun 参数）。
+func ApplyStorageClassYAML(ctx context.Context, c kubernetes.Interface, name, rawYAML string, dryRun ...bool) (StorageClassDetail, error) {
+	return applyTypedYAMLWithDryRun[storagev1.StorageClass](ctx, "", name, rawYAML, "StorageClass", false, c.StorageV1().StorageClasses(), nil, nil,
+		func() (StorageClassDetail, error) { return GetStorageClass(ctx, c, name) },
+		func(o *storagev1.StorageClass) (StorageClassDetail, error) {
+			y, _ := marshalCleanYAML(o, "storage.k8s.io/v1", "StorageClass")
+			return buildStorageClassDetail(o, y), nil
+		}, dryRun...)
 }
 
-// UpdateConfigMapData 可视化替换 ConfigMap 的字符串键值对。
-func UpdateConfigMapData(ctx context.Context, c kubernetes.Interface, ns, name string, data map[string]string) (ConfigMapDetail, error) {
+// UpdateConfigMapData 可视化替换 ConfigMap 的字符串与可选二进制（Base64 编码）键值对；binaryData 为 nil 时保留原有 BinaryData。
+func UpdateConfigMapData(ctx context.Context, c kubernetes.Interface, ns, name string, data map[string]string, binaryData ...map[string]string) (ConfigMapDetail, error) {
+	var decodedBin map[string][]byte
+	hasBinaryUpdate := len(binaryData) > 0 && binaryData[0] != nil
+	if hasBinaryUpdate {
+		decodedBin = make(map[string][]byte, len(binaryData[0]))
+		for k, v := range binaryData[0] {
+			k = strings.TrimSpace(k)
+			if k == "" {
+				continue
+			}
+			rawBytes, err := base64.StdEncoding.DecodeString(strings.TrimSpace(v))
+			if err != nil {
+				return ConfigMapDetail{}, fmt.Errorf("%w: invalid base64 value for binary_data key %q: %w", ErrInvalidYAMLPayload, k, err)
+			}
+			decodedBin[k] = rawBytes
+		}
+	}
 	return retryUpdateNS(ctx, ns, name, c.CoreV1().ConfigMaps(ns), func(cm *corev1.ConfigMap) *corev1.ConfigMap {
 		updated, clean := cm.DeepCopy(), make(map[string]string, len(data))
 		for k, v := range data {
@@ -1068,6 +1296,9 @@ func UpdateConfigMapData(ctx context.Context, c kubernetes.Interface, ns, name s
 			}
 		}
 		updated.Data = clean
+		if hasBinaryUpdate {
+			updated.BinaryData = decodedBin
+		}
 		return updated
 	}, func() (ConfigMapDetail, error) { return GetConfigMap(ctx, c, ns, name) })
 }

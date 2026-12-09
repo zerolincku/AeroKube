@@ -593,13 +593,13 @@ func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, q
 	return paginateItems(filtered, query.Page, query.PageSize, 200), nil
 }
 
-// GetNamespace 查询单个原生命名空间的详情与 YAML。
+// GetNamespace 查询单个原生命名空间的完整详情（含 LimitRange、扩展配额、PSA 标签、Finalizers/Conditions 与资源统计）及 YAML。
 func (s *ClusterService) GetNamespace(ctx context.Context, clusterID, name string) (model.ClusterNamespaceDetail, error) {
 	return getScopedResource(ctx, s, clusterID, name,
-		func(c kubernetes.Interface) (kubeclient.NamespaceDetail, error) {
-			return kubeclient.GetNamespace(ctx, c, strings.TrimSpace(name))
+		func(c kubernetes.Interface) (kubeclient.NamespaceExtendedDetail, error) {
+			return kubeclient.GetNamespaceExtendedDetail(ctx, c, strings.TrimSpace(name))
 		},
-		toModelNamespaceDetail)
+		ToModelNamespaceExtended)
 }
 
 func (s *ClusterService) auditNamespace(ctx context.Context, action, code, nsName, display string, before, after map[string]any) {
@@ -646,6 +646,9 @@ func (s *ClusterService) CreateNamespace(ctx context.Context, clusterID string, 
 	s.invalidateHandleCache(cluster, "", res...)
 	target := fmt.Sprintf("%s/%s", cluster.Code, nsName)
 	s.auditNamespace(ctx, "namespaces.create", cluster.Code, nsName, created.DisplayName, nil, map[string]any{"code": target, "name": firstNonEmpty(created.DisplayName, nsName), "description": created.Description})
+	if detail, extErr := kubeclient.GetNamespaceExtendedDetail(ctx, client, nsName); extErr == nil {
+		return ToModelNamespaceExtended(detail), nil
+	}
 	return toModelNamespaceDetail(created), nil
 }
 
@@ -678,6 +681,9 @@ func (s *ClusterService) PatchNamespace(ctx context.Context, clusterID, name str
 	s.auditNamespace(ctx, "namespaces.update", cluster.Code, nsName, updated.DisplayName,
 		map[string]any{"code": target, "name": firstNonEmpty(before.DisplayName, nsName), "description": before.Description},
 		map[string]any{"code": target, "name": firstNonEmpty(updated.DisplayName, nsName), "description": updated.Description})
+	if detail, extErr := kubeclient.GetNamespaceExtendedDetail(ctx, client, nsName); extErr == nil {
+		return ToModelNamespaceExtended(detail), nil
+	}
 	return toModelNamespaceDetail(updated), nil
 }
 
@@ -695,12 +701,12 @@ func (s *ClusterService) UpdateNamespaceQuota(ctx context.Context, clusterID, na
 		return model.ClusterNamespaceDetail{}, mapK8sAPIErr(err)
 	}
 	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNamespaces, kubeclient.CacheResourceResourceQuotas)
-	detail, err := kubeclient.GetNamespace(ctx, client, nsName)
+	detail, err := kubeclient.GetNamespaceExtendedDetail(ctx, client, nsName)
 	if err != nil {
 		return model.ClusterNamespaceDetail{}, mapK8sAPIErr(err)
 	}
 	s.auditNamespace(ctx, "namespaces.quota.update", cluster.Code, nsName, detail.DisplayName, nil, nil)
-	return toModelNamespaceDetail(detail), nil
+	return ToModelNamespaceExtended(detail), nil
 }
 
 // DeleteNamespace 删除非系统保护的原生命名空间。
@@ -875,7 +881,8 @@ func (s *ClusterService) syncClusterRecord(ctx context.Context, cluster model.Cl
 func toModelNamespace(n kubeclient.NamespaceSummary) model.ClusterNamespace {
 	return model.ClusterNamespace{
 		Name: n.Name, DisplayName: n.DisplayName, Description: n.Description, Creator: n.Creator,
-		Status: n.Status, IsSystem: n.IsSystem, Labels: nonNilMap(n.Labels), CreatedAt: n.CreatedAt,
+		Status: n.Status, IsSystem: n.IsSystem, Labels: nonNilMap(n.Labels),
+		PSALabels: kubeclient.ExtractNamespacePSALabels(n.Labels), CreatedAt: n.CreatedAt,
 		QuotaUsage: model.NamespaceQuotaUsage(n.QuotaUsage),
 	}
 }

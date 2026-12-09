@@ -10,16 +10,110 @@ type ResourceListQuery struct {
 	Status   string `form:"status"`
 }
 
+// ContainerEnvVar 描述容器环境变量（支持直填值或 ConfigMap/Secret/FieldRef 来源）。
+type ContainerEnvVar struct {
+	Name      string `json:"name"`
+	Value     string `json:"value,omitempty"`
+	ValueFrom string `json:"value_from,omitempty"`
+}
+
+// ContainerEnvFromSource 描述容器批量引入环境变量的 ConfigMap/Secret 来源。
+type ContainerEnvFromSource struct {
+	Kind     string `json:"kind"`
+	Name     string `json:"name"`
+	Prefix   string `json:"prefix,omitempty"`
+	Optional bool   `json:"optional,omitempty"`
+}
+
+// ContainerProbeSpec 描述容器存活性、就绪性或启动探针摘要。
+type ContainerProbeSpec struct {
+	Type                string `json:"type"`
+	Summary             string `json:"summary"`
+	InitialDelaySeconds int32  `json:"initial_delay_seconds,omitempty"`
+	PeriodSeconds       int32  `json:"period_seconds,omitempty"`
+	TimeoutSeconds      int32  `json:"timeout_seconds,omitempty"`
+	FailureThreshold    int32  `json:"failure_threshold,omitempty"`
+	SuccessThreshold    int32  `json:"success_threshold,omitempty"`
+}
+
+// ContainerVolumeMount 描述容器挂载卷路径配置。
+type ContainerVolumeMount struct {
+	Name      string `json:"name"`
+	MountPath string `json:"mount_path"`
+	SubPath   string `json:"sub_path,omitempty"`
+	ReadOnly  bool   `json:"read_only,omitempty"`
+}
+
+// ContainerSecuritySummary 描述容器安全上下文摘要。
+type ContainerSecuritySummary struct {
+	Privileged               *bool    `json:"privileged,omitempty"`
+	RunAsUser                *int64   `json:"run_as_user,omitempty"`
+	RunAsNonRoot             *bool    `json:"run_as_non_root,omitempty"`
+	ReadOnlyRootFilesystem   *bool    `json:"read_only_root_filesystem,omitempty"`
+	AllowPrivilegeEscalation *bool    `json:"allow_privilege_escalation,omitempty"`
+	CapabilitiesAdd          []string `json:"capabilities_add,omitempty"`
+	CapabilitiesDrop         []string `json:"capabilities_drop,omitempty"`
+}
+
+// PodVolumeMountRef 描述数据卷在具体容器内的挂载路径与读写权限。
+type PodVolumeMountRef struct {
+	Container string `json:"container"`
+	MountPath string `json:"mount_path"`
+	SubPath   string `json:"sub_path,omitempty"`
+	ReadOnly  bool   `json:"read_only,omitempty"`
+}
+
+// PodVolumeSpec 描述 Pod 模板或 Pod 声明的数据卷摘要。
+type PodVolumeSpec struct {
+	Name     string              `json:"name"`
+	Type     string              `json:"type"`
+	Source   string              `json:"source,omitempty"`
+	ReadOnly bool                `json:"read_only,omitempty"`
+	Mounts   []PodVolumeMountRef `json:"mounts,omitempty"`
+}
+
+// PodTolerationSpec 描述 Pod 容忍调度规则。
+type PodTolerationSpec struct {
+	Key               string `json:"key,omitempty"`
+	Operator          string `json:"operator,omitempty"`
+	Value             string `json:"value,omitempty"`
+	Effect            string `json:"effect,omitempty"`
+	TolerationSeconds *int64 `json:"toleration_seconds,omitempty"`
+}
+
+// VolumeClaimTemplateSpec 描述 StatefulSet 的 PVC 模板摘要。
+type VolumeClaimTemplateSpec struct {
+	Name         string   `json:"name"`
+	StorageClass string   `json:"storage_class,omitempty"`
+	AccessModes  []string `json:"access_modes,omitempty"`
+	Storage      string   `json:"storage,omitempty"`
+	BoundPVCs    []string `json:"bound_pvcs,omitempty"`
+}
+
 // WorkloadContainerSpec 描述工作负载容器规格摘要。
 type WorkloadContainerSpec struct {
-	Name          string   `json:"name"`
-	Image         string   `json:"image"`
-	Ports         []string `json:"ports"`
-	Init          bool     `json:"init,omitempty"`
-	CPURequest    string   `json:"cpu_request,omitempty"`
-	CPULimit      string   `json:"cpu_limit,omitempty"`
-	MemoryRequest string   `json:"memory_request,omitempty"`
-	MemoryLimit   string   `json:"memory_limit,omitempty"`
+	Name                    string                    `json:"name"`
+	Image                   string                    `json:"image"`
+	ImagePullPolicy         string                    `json:"image_pull_policy,omitempty"`
+	Ports                   []string                  `json:"ports"`
+	Init                    bool                      `json:"init,omitempty"`
+	Sidecar                 bool                      `json:"sidecar,omitempty"`
+	Command                 []string                  `json:"command,omitempty"`
+	Args                    []string                  `json:"args,omitempty"`
+	Env                     []ContainerEnvVar         `json:"env,omitempty"`
+	EnvFrom                 []ContainerEnvFromSource  `json:"env_from,omitempty"`
+	LivenessProbe           *ContainerProbeSpec       `json:"liveness_probe,omitempty"`
+	ReadinessProbe          *ContainerProbeSpec       `json:"readiness_probe,omitempty"`
+	StartupProbe            *ContainerProbeSpec       `json:"startup_probe,omitempty"`
+	VolumeMounts            []ContainerVolumeMount    `json:"volume_mounts,omitempty"`
+	SecurityContext         *ContainerSecuritySummary `json:"security_context,omitempty"`
+	CPURequest              string                    `json:"cpu_request,omitempty"`
+	CPULimit                string                    `json:"cpu_limit,omitempty"`
+	MemoryRequest           string                    `json:"memory_request,omitempty"`
+	MemoryLimit             string                    `json:"memory_limit,omitempty"`
+	EphemeralStorageRequest string                    `json:"ephemeral_storage_request,omitempty"`
+	EphemeralStorageLimit   string                    `json:"ephemeral_storage_limit,omitempty"`
+	GPULimit                string                    `json:"gpu_limit,omitempty"`
 }
 
 // K8sCondition 描述 Kubernetes 控制器或 Pod 的状态条件。
@@ -62,10 +156,31 @@ type WorkloadItem struct {
 // WorkloadDetail 表示单个工作负载的详情与干净 YAML。
 type WorkloadDetail struct {
 	WorkloadItem
-	Annotations map[string]string       `json:"annotations"`
-	Containers  []WorkloadContainerSpec `json:"containers"`
-	Conditions  []K8sCondition          `json:"conditions"`
-	YAML        string                  `json:"yaml"`
+	Annotations                map[string]string         `json:"annotations"`
+	Containers                 []WorkloadContainerSpec   `json:"containers"`
+	Conditions                 []K8sCondition            `json:"conditions"`
+	Volumes                    []PodVolumeSpec           `json:"volumes,omitempty"`
+	MaxSurge                   string                    `json:"max_surge,omitempty"`
+	MaxUnavailable             string                    `json:"max_unavailable,omitempty"`
+	PodManagementPolicy        string                    `json:"pod_management_policy,omitempty"`
+	Partition                  *int32                    `json:"partition,omitempty"`
+	VolumeClaimTemplates       []VolumeClaimTemplateSpec `json:"volume_claim_templates,omitempty"`
+	NumberMisscheduled         int32                     `json:"number_misscheduled,omitempty"`
+	NumberUnavailable          int32                     `json:"number_unavailable,omitempty"`
+	Parallelism                *int32                    `json:"parallelism,omitempty"`
+	BackoffLimit               *int32                    `json:"backoff_limit,omitempty"`
+	ActiveDeadlineSeconds      *int64                    `json:"active_deadline_seconds,omitempty"`
+	TTLSecondsAfterFinished    *int32                    `json:"ttl_seconds_after_finished,omitempty"`
+	OwnerCronJob               string                    `json:"owner_cronjob,omitempty"`
+	TimeZone                   string                    `json:"timezone,omitempty"`
+	SuccessfulJobsHistoryLimit *int32                    `json:"successful_jobs_history_limit,omitempty"`
+	FailedJobsHistoryLimit     *int32                    `json:"failed_jobs_history_limit,omitempty"`
+	NextScheduleTime           *time.Time                `json:"next_schedule_time,omitempty"`
+	NodeSelector               map[string]string         `json:"node_selector,omitempty"`
+	AffinitySummary            []string                  `json:"affinity_summary,omitempty"`
+	Tolerations                []PodTolerationSpec       `json:"tolerations,omitempty"`
+	ServiceAccountName         string                    `json:"service_account_name,omitempty"`
+	YAML                       string                    `json:"yaml"`
 }
 
 // WorkloadScaleInput 定义工作负载扩缩容参数。
@@ -83,21 +198,25 @@ type WorkloadRollbackInput struct {
 	Revision int64 `json:"revision"`
 }
 
-// ResourceYAMLInput 定义在线编辑应用 YAML 的请求体。
+// ResourceYAMLInput 定义在线编辑应用 YAML 的请求体（支持 Dry-Run 预检）。
 type ResourceYAMLInput struct {
-	YAML string `json:"yaml"`
+	YAML   string `json:"yaml"`
+	DryRun bool   `json:"dry_run,omitempty"`
 }
 
-// DeploymentRevisionItem 描述 Deployment 历史版本条目。
+// DeploymentRevisionItem 描述 Deployment / StatefulSet / DaemonSet 历史版本条目。
 type DeploymentRevisionItem struct {
-	Revision    int64     `json:"revision"`
-	ReplicaSet  string    `json:"replica_set"`
-	Images      []string  `json:"images"`
-	Replicas    int32     `json:"replicas"`
-	Ready       int32     `json:"ready"`
-	Current     bool      `json:"current"`
-	ChangeCause string    `json:"change_cause,omitempty"`
-	CreatedAt   time.Time `json:"created_at"`
+	Revision           int64     `json:"revision"`
+	ReplicaSet         string    `json:"replica_set"`
+	ControllerRevision string    `json:"controller_revision,omitempty"`
+	Kind               string    `json:"kind,omitempty"`
+	Images             []string  `json:"images"`
+	Replicas           int32     `json:"replicas"`
+	Ready              int32     `json:"ready"`
+	Current            bool      `json:"current"`
+	ChangeCause        string    `json:"change_cause,omitempty"`
+	PodTemplateYAML    string    `json:"pod_template_yaml,omitempty"`
+	CreatedAt          time.Time `json:"created_at"`
 }
 
 // PodQuery 定义 Pod 列表过滤条件。
@@ -110,20 +229,35 @@ type PodQuery struct {
 	LabelSelector string `form:"label_selector"`
 }
 
+// ContainerTerminationInfo 描述容器最近一次终止原因与退出码。
+type ContainerTerminationInfo struct {
+	Reason     string     `json:"reason,omitempty"`
+	Message    string     `json:"message,omitempty"`
+	ExitCode   int32      `json:"exit_code"`
+	Signal     int32      `json:"signal,omitempty"`
+	StartedAt  *time.Time `json:"started_at,omitempty"`
+	FinishedAt *time.Time `json:"finished_at,omitempty"`
+}
+
 // PodContainerStatus 描述 Pod 内单个容器的实时状态。
 type PodContainerStatus struct {
-	Name               string `json:"name"`
-	Image              string `json:"image"`
-	Ready              bool   `json:"ready"`
-	RestartCount       int32  `json:"restart_count"`
-	State              string `json:"state"`
-	Reason             string `json:"reason,omitempty"`
-	Message            string `json:"message,omitempty"`
-	Init               bool   `json:"init,omitempty"`
-	CPURequestMilli    int64  `json:"cpu_request_milli,omitempty"`
-	CPULimitMilli      int64  `json:"cpu_limit_milli,omitempty"`
-	MemoryRequestBytes int64  `json:"memory_request_bytes,omitempty"`
-	MemoryLimitBytes   int64  `json:"memory_limit_bytes,omitempty"`
+	Name                 string                    `json:"name"`
+	Image                string                    `json:"image"`
+	Ready                bool                      `json:"ready"`
+	RestartCount         int32                     `json:"restart_count"`
+	State                string                    `json:"state"`
+	Reason               string                    `json:"reason,omitempty"`
+	Message              string                    `json:"message,omitempty"`
+	Init                 bool                      `json:"init,omitempty"`
+	Ephemeral            bool                      `json:"ephemeral,omitempty"`
+	ExitCode             *int32                    `json:"exit_code,omitempty"`
+	StartedAt            *time.Time                `json:"started_at,omitempty"`
+	ContainerID          string                    `json:"container_id,omitempty"`
+	LastTerminationState *ContainerTerminationInfo `json:"last_termination_state,omitempty"`
+	CPURequestMilli      int64                     `json:"cpu_request_milli,omitempty"`
+	CPULimitMilli        int64                     `json:"cpu_limit_milli,omitempty"`
+	MemoryRequestBytes   int64                     `json:"memory_request_bytes,omitempty"`
+	MemoryLimitBytes     int64                     `json:"memory_limit_bytes,omitempty"`
 }
 
 // PodItem 表示 Pod 列表项。
@@ -153,11 +287,21 @@ type PodItem struct {
 // PodDetail 表示单个 Pod 详情、调度条件与干净 YAML。
 type PodDetail struct {
 	PodItem
-	Annotations map[string]string `json:"annotations"`
-	Conditions  []K8sCondition    `json:"conditions"`
-	Reason      string            `json:"reason,omitempty"`
-	Message     string            `json:"message,omitempty"`
-	YAML        string            `json:"yaml"`
+	Annotations         map[string]string    `json:"annotations"`
+	Conditions          []K8sCondition       `json:"conditions"`
+	Reason              string               `json:"reason,omitempty"`
+	Message             string               `json:"message,omitempty"`
+	PodIPs              []string             `json:"pod_ips,omitempty"`
+	HostIPs             []string             `json:"host_ips,omitempty"`
+	StartTime           *time.Time           `json:"start_time,omitempty"`
+	DeletionTimestamp   *time.Time           `json:"deletion_timestamp,omitempty"`
+	Finalizers          []string             `json:"finalizers,omitempty"`
+	ServiceAccountName  string               `json:"service_account_name,omitempty"`
+	NodeSelector        map[string]string    `json:"node_selector,omitempty"`
+	Tolerations         []PodTolerationSpec  `json:"tolerations,omitempty"`
+	Volumes             []PodVolumeSpec      `json:"volumes,omitempty"`
+	EphemeralContainers []PodContainerStatus `json:"ephemeral_containers,omitempty"`
+	YAML                string               `json:"yaml"`
 }
 
 // PodLogsQuery 定义容器日志查询参数。
@@ -234,13 +378,26 @@ type ServiceItem struct {
 	CreatedAt   time.Time         `json:"created_at"`
 }
 
+// ServiceMatchingPod 描述与 Service Selector 匹配的 Pod 摘要。
+type ServiceMatchingPod struct {
+	Name     string `json:"name"`
+	PodIP    string `json:"pod_ip,omitempty"`
+	NodeName string `json:"node_name,omitempty"`
+	Status   string `json:"status"`
+	Ready    bool   `json:"ready"`
+}
+
 // ServiceDetail 表示 Service 完整详情（含 Endpoints）。
 type ServiceDetail struct {
 	ServiceItem
-	SessionAffinity string                   `json:"session_affinity"`
-	Annotations     map[string]string        `json:"annotations"`
-	Endpoints       []ServiceEndpointAddress `json:"endpoints"`
-	YAML            string                   `json:"yaml"`
+	SessionAffinity       string                   `json:"session_affinity"`
+	ExternalTrafficPolicy string                   `json:"external_traffic_policy,omitempty"`
+	InternalTrafficPolicy string                   `json:"internal_traffic_policy,omitempty"`
+	IPFamilies            []string                 `json:"ip_families,omitempty"`
+	Annotations           map[string]string        `json:"annotations"`
+	Endpoints             []ServiceEndpointAddress `json:"endpoints"`
+	MatchingPods          []ServiceMatchingPod     `json:"matching_pods,omitempty"`
+	YAML                  string                   `json:"yaml"`
 }
 
 // ConfigMapItem 表示 ConfigMap 列表项。
@@ -260,6 +417,7 @@ type ConfigMapDetail struct {
 	ConfigMapItem
 	Annotations map[string]string `json:"annotations"`
 	Data        map[string]string `json:"data"`
+	BinaryData  map[string]string `json:"binary_data,omitempty"`
 	YAML        string            `json:"yaml"`
 }
 
@@ -319,12 +477,23 @@ type IngressItem struct {
 	CreatedAt    time.Time         `json:"created_at"`
 }
 
+// IngressBackendHealth 描述 Ingress 后端 Service 的健康可达检查结果。
+type IngressBackendHealth struct {
+	ServiceName    string `json:"service_name"`
+	ServicePort    string `json:"service_port,omitempty"`
+	Exists         bool   `json:"exists"`
+	ReadyEndpoints int    `json:"ready_endpoints"`
+	TotalEndpoints int    `json:"total_endpoints"`
+}
+
 // IngressDetail 表示 Ingress 详情与 YAML。
 type IngressDetail struct {
 	IngressItem
-	TLSHosts    []string          `json:"tls_hosts"`
-	Annotations map[string]string `json:"annotations"`
-	YAML        string            `json:"yaml"`
+	TLSHosts       []string               `json:"tls_hosts"`
+	TLSSecrets     []string               `json:"tls_secrets,omitempty"`
+	BackendHealths []IngressBackendHealth `json:"backend_healths,omitempty"`
+	Annotations    map[string]string      `json:"annotations"`
+	YAML           string                 `json:"yaml"`
 }
 
 // PVCItem 表示 PersistentVolumeClaim 列表项。
@@ -345,8 +514,10 @@ type PVCItem struct {
 // PVCDetail 表示 PVC 详情与 YAML。
 type PVCDetail struct {
 	PVCItem
-	Annotations map[string]string `json:"annotations"`
-	YAML        string            `json:"yaml"`
+	RequestedStorage string            `json:"requested_storage,omitempty"`
+	Conditions       []K8sCondition    `json:"conditions,omitempty"`
+	Annotations      map[string]string `json:"annotations"`
+	YAML             string            `json:"yaml"`
 }
 
 // StorageClassItem 表示集群级 StorageClass 列表项。
@@ -400,7 +571,8 @@ type ApplyYAMLResult struct {
 
 // ResourceDataInput 定义 ConfigMap / Secret 可视化键值对更新参数。
 type ResourceDataInput struct {
-	Data map[string]string `json:"data"`
+	Data       map[string]string `json:"data"`
+	BinaryData map[string]string `json:"binary_data,omitempty"`
 }
 
 // CRDQuery 定义集群级 CRD 列表查询参数。
@@ -412,19 +584,37 @@ type CRDQuery struct {
 	PageSize int    `form:"page_size"`
 }
 
+// CRDPrinterColumn 描述 CRD 定义的 additionalPrinterColumns 列定义。
+type CRDPrinterColumn struct {
+	Name        string `json:"name"`
+	Type        string `json:"type"`
+	JSONPath    string `json:"json_path"`
+	Description string `json:"description,omitempty"`
+	Priority    int32  `json:"priority,omitempty"`
+}
+
 // CRDItem 表示集群内已安装的 CustomResourceDefinition 列表项。
 type CRDItem struct {
-	Name             string    `json:"name"`
-	Group            string    `json:"group"`
-	Kind             string    `json:"kind"`
-	Plural           string    `json:"plural"`
-	Scope            string    `json:"scope"`
-	PreferredVersion string    `json:"preferred_version"`
-	Versions         []string  `json:"versions"`
-	ShortNames       []string  `json:"short_names"`
-	Categories       []string  `json:"categories"`
-	Established      bool      `json:"established"`
-	CreatedAt        time.Time `json:"created_at"`
+	Name                     string             `json:"name"`
+	Group                    string             `json:"group"`
+	Kind                     string             `json:"kind"`
+	Plural                   string             `json:"plural"`
+	Scope                    string             `json:"scope"`
+	PreferredVersion         string             `json:"preferred_version"`
+	Versions                 []string           `json:"versions"`
+	ShortNames               []string           `json:"short_names"`
+	Categories               []string           `json:"categories"`
+	Established              bool               `json:"established"`
+	AdditionalPrinterColumns []CRDPrinterColumn `json:"additional_printer_columns,omitempty"`
+	CreatedAt                time.Time          `json:"created_at"`
+}
+
+// CRDDetail 表示单个 CustomResourceDefinition 的完整详情（含 Schema、打印列与原生 YAML）。
+type CRDDetail struct {
+	CRDItem
+	OpenAPIV3Schema map[string]any    `json:"openapi_v3_schema,omitempty"`
+	Annotations     map[string]string `json:"annotations"`
+	YAML            string            `json:"yaml"`
 }
 
 // CustomObjectQuery 定义指定 CRD 下 CR 实例列表的查询参数。
@@ -438,18 +628,20 @@ type CustomObjectQuery struct {
 
 // CustomObjectItem 表示单个 CR 自定义资源实例列表项。
 type CustomObjectItem struct {
-	Name       string            `json:"name"`
-	Namespace  string            `json:"namespace,omitempty"`
-	APIVersion string            `json:"api_version"`
-	Kind       string            `json:"kind"`
-	Status     string            `json:"status,omitempty"`
-	Labels     map[string]string `json:"labels"`
-	CreatedAt  time.Time         `json:"created_at"`
+	Name           string            `json:"name"`
+	Namespace      string            `json:"namespace,omitempty"`
+	APIVersion     string            `json:"api_version"`
+	Kind           string            `json:"kind"`
+	Status         string            `json:"status,omitempty"`
+	PrinterColumns map[string]string `json:"printer_columns,omitempty"`
+	Labels         map[string]string `json:"labels"`
+	CreatedAt      time.Time         `json:"created_at"`
 }
 
 // CustomObjectDetail 表示单个 CR 自定义资源实例详情与原生 YAML。
 type CustomObjectDetail struct {
 	CustomObjectItem
+	Conditions  []K8sCondition    `json:"conditions,omitempty"`
 	Annotations map[string]string `json:"annotations"`
 	YAML        string            `json:"yaml"`
 }
@@ -514,7 +706,8 @@ type TopologyEdge struct {
 
 // WorkloadTopology 汇总以指定工作负载为中心的多层资源关系拓扑图。
 type WorkloadTopology struct {
-	RootID string         `json:"root_id"`
-	Nodes  []TopologyNode `json:"nodes"`
-	Edges  []TopologyEdge `json:"edges"`
+	RootID    string         `json:"root_id"`
+	Nodes     []TopologyNode `json:"nodes"`
+	Edges     []TopologyEdge `json:"edges"`
+	Truncated bool           `json:"truncated,omitempty"`
 }

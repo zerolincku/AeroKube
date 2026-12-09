@@ -1,7 +1,7 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { Activity, Box, Eye, Network, SquareTerminal, Terminal, Trash2, X } from 'lucide-react';
+import { Activity, Box, Bug, Eye, FolderUp, Network, Plug, ShieldAlert, SquareTerminal, Terminal, Trash2, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { k8sResourcesApi, type K8sEventItem, type PodItem, type PodMetricsSnapshot, type PodUsageMetric } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
@@ -13,11 +13,16 @@ import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-contex
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { PodDetailSheet, type PodDetailTab } from '@/components/resource-actions/PodDetailSheet';
+import { PodDebugContainerDialog, PodPortForwardDialog } from '@/components/resource-actions/PodActionDialogs';
 import { PodWebTerminalModal } from '@/components/resource-actions/PodWebTerminalModal';
+import { RemoteFileManagerDialog } from '@/components/resource-actions/RemoteFileManagerDialog';
 import {
-  ConfirmDeleteDialog, K8sDataTable, SearchInput, SelectFilter, TopologyDialog, type K8sColumn,
+  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, SearchInput,
+  SelectFilter, TopologyDialog, type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Card } from '@/components/ui/card';
 import { StatusBadge } from '@/components/ui/status-badge';
@@ -26,12 +31,14 @@ import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/Ac
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
-const POD_STATUSES = ['Running', 'Pending', 'Terminating', 'CrashLoopBackOff', 'ImagePullBackOff', 'Succeeded', 'Failed'] as const;
+const POD_STATUSES = ['Running', 'NotReady', 'Pending', 'Terminating', 'CrashLoopBackOff', 'ImagePullBackOff', 'Succeeded', 'Failed'] as const;
 
 function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsageMetric }) {
   const { t } = useTranslation();
   const fmtReqLim = (req?: number, lim?: number, fmt?: (n: number) => string) =>
     `${req ? fmt!(req) : t('metrics.tooltip.unset')} / ${lim ? fmt!(lim) : t('metrics.tooltip.unlimited')}`;
+
+  const hasStatic = Boolean(pod.cpu_request_milli || pod.cpu_limit_milli || pod.memory_request_bytes || pod.memory_limit_bytes);
 
   return (
     <TooltipProvider delayDuration={150}>
@@ -41,6 +48,11 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
             <div className="inline-block cursor-help space-y-0.5">
               <div className="text-emerald-600 dark:text-emerald-400">{formatCPUMilli(liveMetric.cpu_milli)}</div>
               <div className="text-muted-foreground">{formatBytes(liveMetric.memory_bytes)}</div>
+            </div>
+          ) : hasStatic ? (
+            <div className="inline-block cursor-help space-y-0.5 text-[10px] text-muted-foreground">
+              <div>CPU: {pod.cpu_request_milli ? formatCPUMilli(pod.cpu_request_milli) : '—'}/{pod.cpu_limit_milli ? formatCPUMilli(pod.cpu_limit_milli) : '∞'}</div>
+              <div>Mem: {pod.memory_request_bytes ? formatBytes(pod.memory_request_bytes) : '—'}/{pod.memory_limit_bytes ? formatBytes(pod.memory_limit_bytes) : '∞'}</div>
             </div>
           ) : (
             <span className="cursor-help text-muted-foreground">—</span>
@@ -113,8 +125,8 @@ export default function PodListPage() {
   const canWrite = can(identity, 'workloads.write');
   const canExec = can(identity, 'pods.exec');
   const [searchParams, setSearchParams] = useSearchParams();
-  const labelSelector = searchParams.get('label_selector') ?? '';
-  const nodeFilter = searchParams.get('node') ?? '';
+  const urlLabelSelector = searchParams.get('label_selector') ?? '';
+  const urlNodeFilter = searchParams.get('node') ?? '';
   const initialView = searchParams.get('view') === 'events' ? 'events' : 'pods';
 
   const {
@@ -125,21 +137,82 @@ export default function PodListPage() {
   const [view, setView] = useState<'pods' | 'events'>(initialView);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 250);
+  const [nodeInput, setNodeInput] = useState(urlNodeFilter);
+  const [selectorInput, setSelectorInput] = useState(urlLabelSelector);
+  const debouncedNode = useDebouncedValue(nodeInput, 250);
+  const debouncedSelector = useDebouncedValue(selectorInput, 250);
+  const syncedUrlRef = useRef({ node: urlNodeFilter, selector: urlLabelSelector });
+
+  useEffect(() => {
+    if (syncedUrlRef.current.node !== urlNodeFilter) {
+      syncedUrlRef.current.node = urlNodeFilter;
+      queueMicrotask(() => setNodeInput(urlNodeFilter));
+    }
+    if (syncedUrlRef.current.selector !== urlLabelSelector) {
+      syncedUrlRef.current.selector = urlLabelSelector;
+      queueMicrotask(() => setSelectorInput(urlLabelSelector));
+    }
+  }, [urlNodeFilter, urlLabelSelector]);
+
+  useEffect(() => {
+    const settledNode = debouncedNode.trim();
+    const settledSelector = debouncedSelector.trim();
+    const nodeSettled = settledNode === nodeInput.trim();
+    const selectorSettled = settledSelector === selectorInput.trim();
+    const shouldSyncNode = nodeSettled && settledNode !== urlNodeFilter;
+    const shouldSyncSelector = selectorSettled && settledSelector !== urlLabelSelector;
+    if (!shouldSyncNode && !shouldSyncSelector) return;
+
+    const next = new URLSearchParams(searchParams);
+    if (shouldSyncNode) {
+      syncedUrlRef.current.node = settledNode;
+      if (settledNode) next.set('node', settledNode);
+      else next.delete('node');
+    }
+    if (shouldSyncSelector) {
+      syncedUrlRef.current.selector = settledSelector;
+      if (settledSelector) next.set('label_selector', settledSelector);
+      else next.delete('label_selector');
+    }
+    setSearchParams(next, { replace: true });
+  }, [debouncedNode, debouncedSelector, nodeInput, selectorInput, urlNodeFilter, urlLabelSelector, searchParams, setSearchParams]);
+
   const [statusFilter, setStatusFilter] = useState('all');
   const [eventTypeFilter, setEventTypeFilter] = useState('all');
+  const [eventKindFilter, setEventKindFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(initialView === 'events' ? 50 : 20);
+  const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+
   const [inspectPod, setInspectPod] = useState<{ name: string; namespace: string; tab: PodDetailTab } | null>(null);
   const [topologyTarget, setTopologyTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [terminalPod, setTerminalPod] = useState<PodItem | null>(null);
+  const [filePod, setFilePod] = useState<PodItem | null>(null);
+  const [debugPod, setDebugPod] = useState<PodItem | null>(null);
+  const [portForwardPod, setPortForwardPod] = useState<{ name: string; namespace: string } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{ name: string; namespace: string } | null>(null);
+  const [forceDeleteTarget, setForceDeleteTarget] = useState<{ name: string; namespace: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
+
+  const effectiveNodeFilter = debouncedNode.trim();
+  const effectiveLabelSelector = debouncedSelector.trim();
 
   const clearParam = (key: string) => {
     const next = new URLSearchParams(searchParams);
     next.delete(key);
+    if (key === 'node') {
+      syncedUrlRef.current.node = '';
+      setNodeInput('');
+    }
+    if (key === 'label_selector') {
+      syncedUrlRef.current.selector = '';
+      setSelectorInput('');
+    }
     setSearchParams(next);
     setPage(1);
+    setSelectedKeys(new Set());
   };
 
   const fetchPodOrEvents = useCallback(async () => {
@@ -150,20 +223,25 @@ export default function PodListPage() {
         k8sResourcesApi.listPods(selectedClusterId, selectedNamespace, {
           page, page_size: pageSize, search: debouncedSearch.trim() || undefined,
           status: statusFilter === 'all' ? undefined : statusFilter,
-          node: nodeFilter || undefined, label_selector: labelSelector || undefined,
+          node: effectiveNodeFilter || undefined,
+          label_selector: effectiveLabelSelector || undefined,
         }),
         k8sResourcesApi.getPodMetrics(selectedClusterId, selectedNamespace).catch(() => emptyMetrics),
       ]);
       return { pods: res.items, events: [] as K8sEventItem[], total: res.total, podMetrics: metricsRes };
     }
     const res = await k8sResourcesApi.listEvents(selectedClusterId, selectedNamespace, {
-      page, page_size: pageSize, type: eventTypeFilter === 'all' ? undefined : eventTypeFilter, search: debouncedSearch.trim() || undefined,
+      page,
+      page_size: pageSize,
+      type: eventTypeFilter === 'all' ? undefined : eventTypeFilter,
+      involved_kind: eventKindFilter === 'all' ? undefined : eventKindFilter,
+      search: debouncedSearch.trim() || undefined,
     });
     return { pods: [] as PodItem[], events: res.items, total: res.total, podMetrics: emptyMetrics };
-  }, [selectedClusterId, selectedNamespace, view, page, pageSize, debouncedSearch, statusFilter, eventTypeFilter, nodeFilter, labelSelector]);
+  }, [selectedClusterId, selectedNamespace, view, page, pageSize, debouncedSearch, statusFilter, eventTypeFilter, eventKindFilter, effectiveNodeFilter, effectiveLabelSelector]);
 
   const { data: pageData, loading, error, refetch: loadData, mutate } = useFetchData(fetchPodOrEvents, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${eventTypeFilter}:${nodeFilter}:${labelSelector}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${eventTypeFilter}:${eventKindFilter}:${effectiveNodeFilter}:${effectiveLabelSelector}`,
   });
 
   const pods = pageData?.pods ?? [];
@@ -172,9 +250,45 @@ export default function PodListPage() {
   const podMetrics = pageData?.podMetrics;
   const showPodMetrics = Boolean(podMetrics?.available);
 
+  const handleBatchDeletePods = async () => {
+    if (!selectedClusterId || selectedKeys.size === 0) return;
+    setBatchBusy(true);
+    try {
+      const targets = Array.from(selectedKeys).map((k) => {
+        const idx = k.indexOf('/');
+        return { namespace: k.slice(0, idx), name: k.slice(idx + 1) };
+      });
+      const res = await Promise.allSettled(
+        targets.map((p) => k8sResourcesApi.deletePod(selectedClusterId, p.namespace, p.name)),
+      );
+      const failed = res.filter((r) => r.status === 'rejected').length;
+      const ok = res.length - failed;
+      if (ok > 0) toast.success(t('pods.toast.batchDeleted', { defaultValue: 'Deleted {{count}} Pod(s)', count: ok }));
+      if (failed > 0) toast.error(t('pods.toast.batchPartialFailed', { defaultValue: '{{count}} Pod(s) failed to delete', count: failed }));
+      setSelectedKeys(new Set());
+      await loadData();
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  const handleEvictPod = async (pod: PodItem) => {
+    if (!selectedClusterId) return;
+    try {
+      await k8sResourcesApi.evictPod(selectedClusterId, pod.namespace, pod.name);
+      toast.success(t('pods.toast.evicted', { defaultValue: 'Evicted Pod "{{name}}"', name: pod.name }));
+      await loadData();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('common.error'));
+    }
+  };
+
+  const fileContainer = filePod ? (filePod.containers.find((c) => !c.init)?.name || filePod.containers[0]?.name || '') : '';
+
   const podCols: K8sColumn<PodItem>[] = [
     {
-      header: t('pods.columns.name'), headClassName: 'w-[20%]',
+      header: t('pods.columns.name'), headClassName: 'w-[17%]',
+      sortKey: 'name', sortValue: (p) => p.name,
       render: (pod) => (
         <>
           <TruncatedText text={pod.name} mono onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })} className="font-medium hover:text-primary hover:underline" />
@@ -182,30 +296,72 @@ export default function PodListPage() {
         </>
       ),
     },
-    { header: t('pods.columns.namespace'), headClassName: 'w-[12%]', render: (p) => <TruncatedBadge variant="secondary" text={p.namespace} className="font-mono text-[11px] font-normal" /> },
     {
-      header: t('pods.columns.status'), headClassName: 'w-[12%]',
+      header: t('pods.columns.namespace'), headClassName: 'w-[10%]',
+      sortKey: 'namespace', sortValue: (p) => p.namespace,
+      render: (p) => <TruncatedBadge variant="secondary" text={p.namespace} className="font-mono text-[11px] font-normal" />,
+    },
+    {
+      header: t('pods.columns.status'), headClassName: 'w-[11%]',
+      sortKey: 'status', sortValue: (p) => p.status,
       render: (p) => { const s = p.status.toLowerCase(); return <StatusBadge status={s} dot label={t(`pods.status.${s}`, { defaultValue: p.status })} />; },
     },
-    { header: t('pods.columns.ready'), headClassName: 'w-[8%]', cellClassName: 'font-mono text-xs', render: (p) => `${p.ready_containers} / ${p.total_containers}` },
-    { header: t('pods.columns.restarts'), headClassName: 'w-[6%]', cellClassName: 'font-mono text-xs', render: (p) => <span className={p.restarts > 0 ? 'font-semibold text-amber-600 dark:text-amber-400' : ''}>{p.restarts}</span> },
-    ...(showPodMetrics ? [{ header: t('metrics.cpuMemColumn'), headClassName: 'w-[12%]', cellClassName: 'font-mono text-[11px]', render: (p: PodItem) => <PodMetricCell pod={p} liveMetric={podMetrics?.items[`${p.namespace}/${p.name}`]} /> }] : []),
-    { header: t('pods.columns.podIP'), headClassName: 'w-[11%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (p) => p.pod_ip || '—' },
-    { header: t('pods.columns.node'), headClassName: 'w-[11%]', cellClassName: 'text-xs text-muted-foreground', render: (p) => <TruncatedText text={p.node_name || '—'} mono /> },
-    { header: t('pods.columns.createdAt'), headClassName: 'w-[12%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (p) => formatDateTime(p.created_at) },
     {
-      header: t('pods.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('pods.columns.ready'), headClassName: 'w-[7%]', cellClassName: 'font-mono text-xs',
+      sortKey: 'ready_containers', sortValue: (p) => p.ready_containers,
+      render: (p) => `${p.ready_containers} / ${p.total_containers}`,
+    },
+    {
+      header: t('pods.columns.restarts'), headClassName: 'w-[6%]', cellClassName: 'font-mono text-xs',
+      sortKey: 'restarts', sortValue: (p) => p.restarts,
+      render: (p) => <span className={p.restarts > 0 ? 'font-semibold text-amber-600 dark:text-amber-400' : ''}>{p.restarts}</span>,
+    },
+    {
+      header: showPodMetrics ? t('metrics.cpuMemColumn') : t('nodes.detail.requestsLimits'),
+      headClassName: 'w-[13%]', cellClassName: 'font-mono text-[11px]',
+      render: (p: PodItem) => <PodMetricCell pod={p} liveMetric={showPodMetrics ? podMetrics?.items[`${p.namespace}/${p.name}`] : undefined} />,
+    },
+    {
+      header: t('pods.columns.podIP'), headClassName: 'w-[10%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
+      sortKey: 'pod_ip', sortValue: (p) => p.pod_ip || '',
+      render: (p) => p.pod_ip || '—',
+    },
+    {
+      header: t('pods.columns.node'), headClassName: 'w-[10%]', cellClassName: 'text-xs text-muted-foreground',
+      sortKey: 'node_name', sortValue: (p) => p.node_name || '',
+      render: (p) => <TruncatedText text={p.node_name || '—'} mono />,
+    },
+    {
+      header: t('pods.columns.createdAt'), headClassName: 'w-[11%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground',
+      sortKey: 'created_at', sortValue: (p) => p.created_at || '',
+      render: (p) => formatDateTime(p.created_at),
+    },
+    {
+      header: t('pods.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (pod) => (
-        <ActionMenu ariaLabel={t('rbac.moreActions', { name: pod.name })}>
+        <ActionMenu ariaLabel={t('rbac.moreActions', { name: pod.name })} contentClassName="w-48">
           <ActionMenuItem icon={<Terminal className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'logs' })}>{t('pods.actions.logs')}</ActionMenuItem>
-          {canExec && <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setTerminalPod(pod)}>{t('pods.actions.terminal')}</ActionMenuItem>}
+          {canExec && (
+            <>
+              <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setTerminalPod(pod)}>{t('pods.actions.terminal')}</ActionMenuItem>
+              <ActionMenuItem icon={<FolderUp className="h-4 w-4" />} onClick={() => setFilePod(pod)}>{t('fileTransfer.openButton')}</ActionMenuItem>
+              <ActionMenuItem icon={<Bug className="h-4 w-4" />} onClick={() => setDebugPod(pod)}>{t('pods.actions.debugContainer', { defaultValue: 'Debug Container' })}</ActionMenuItem>
+              <ActionMenuItem icon={<Plug className="h-4 w-4" />} onClick={() => setPortForwardPod({ name: pod.name, namespace: pod.namespace })}>{t('pods.actions.portForward', { defaultValue: 'Port-Forward' })}</ActionMenuItem>
+            </>
+          )}
           <ActionMenuItem icon={<Activity className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'events' })}>{t('pods.actions.events')}</ActionMenuItem>
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })}>{t('pods.actions.detail')}</ActionMenuItem>
           <ActionMenuItem icon={<Network className="h-4 w-4" />} onClick={() => setTopologyTarget({ name: pod.name, namespace: pod.namespace })}>{t('workloads.detail.tabTopology')}</ActionMenuItem>
           {canWrite && (
             <>
               <ActionMenuSeparator />
+              <ActionMenuItem className="text-amber-600 focus:text-amber-600 dark:text-amber-400" icon={<ShieldAlert className="h-4 w-4" />} onClick={() => void handleEvictPod(pod)}>
+                {t('pods.actions.evict', { defaultValue: 'Evict' })}
+              </ActionMenuItem>
               <ActionMenuItem variant="destructive" icon={<Trash2 className="h-4 w-4" />} onClick={() => setDeleteTarget({ name: pod.name, namespace: pod.namespace })}>{t('pods.actions.delete')}</ActionMenuItem>
+              <ActionMenuItem variant="destructive" icon={<Zap className="h-4 w-4" />} onClick={() => setForceDeleteTarget({ name: pod.name, namespace: pod.namespace })}>
+                {t('pods.actions.forceDelete', { defaultValue: 'Force Delete' })}
+              </ActionMenuItem>
             </>
           )}
         </ActionMenu>
@@ -214,29 +370,41 @@ export default function PodListPage() {
   ];
 
   const eventCols: K8sColumn<K8sEventItem>[] = [
-    { header: t('pods.eventColumns.type'), headClassName: 'w-[9%]', render: (ev) => <StatusBadge status={ev.type.toLowerCase()} dot label={ev.type} /> },
-    { header: t('pods.eventColumns.namespace'), headClassName: 'w-[11%]', render: (ev) => <TruncatedBadge variant="secondary" text={ev.namespace} className="font-mono text-[11px] font-normal" /> },
+    { header: t('pods.eventColumns.type'), headClassName: 'w-[8%]', sortKey: 'type', sortValue: (e) => e.type, render: (ev) => <StatusBadge status={ev.type.toLowerCase()} dot label={ev.type} /> },
+    { header: t('pods.eventColumns.namespace'), headClassName: 'w-[10%]', sortKey: 'namespace', sortValue: (e) => e.namespace, render: (ev) => <TruncatedBadge variant="secondary" text={ev.namespace} className="font-mono text-[11px] font-normal" /> },
     {
       header: t('pods.eventColumns.reason'), headClassName: 'w-[20%]',
-      render: (ev) => (<><div className="truncate font-mono text-xs font-semibold">{ev.reason}</div><div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">{ev.involved_kind}/{ev.involved_name}</div></>),
+      render: (ev) => (
+        <>
+          <div className="truncate font-mono text-xs font-semibold">{ev.reason}</div>
+          <div className="mt-0.5 truncate font-mono text-[11px] text-muted-foreground">
+            <Badge variant="outline" className="mr-1 font-mono text-[10px]">{ev.involved_kind}</Badge>
+            {ev.involved_name}
+          </div>
+        </>
+      ),
     },
-    { header: t('pods.eventColumns.message'), headClassName: 'w-[30%]', cellClassName: 'text-xs leading-relaxed whitespace-normal', render: (ev) => ev.message },
-    { header: t('pods.eventColumns.count'), headClassName: 'w-[6%]', cellClassName: 'font-mono text-xs', render: (ev) => `×${ev.count}` },
-    { header: t('pods.eventColumns.source'), headClassName: 'w-[11%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (ev) => ev.source || '—' },
-    { header: t('pods.eventColumns.lastSeen'), headClassName: 'w-[13%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (ev) => formatDateTime(ev.last_seen) },
+    { header: t('pods.eventColumns.message'), headClassName: 'w-[28%]', cellClassName: 'text-xs leading-relaxed whitespace-normal', render: (ev) => ev.message },
+    { header: t('pods.eventColumns.count'), headClassName: 'w-[6%]', cellClassName: 'font-mono text-xs', sortKey: 'count', sortValue: (e) => e.count, render: (ev) => `×${ev.count}` },
+    { header: t('pods.eventColumns.source'), headClassName: 'w-[10%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (ev) => ev.source || '—' },
+    { header: t('pods.eventColumns.firstSeen', { defaultValue: 'First' }), headClassName: 'w-[9%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (ev) => formatDateTime(ev.first_seen) },
+    { header: t('pods.eventColumns.lastSeen'), headClassName: 'w-[9%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', sortKey: 'last_seen', sortValue: (e) => e.last_seen, render: (ev) => formatDateTime(ev.last_seen) },
   ];
 
   return (
     <div className="ui-page-stack">
       <PageHeader title={t('pods.title')} description={t('pods.subtitle')}>
         {clusters.length > 0 && (
-          <ClusterNamespaceSelector
-            clusters={clusters} namespaces={namespaces} selectedClusterId={selectedClusterId}
-            selectedNamespace={selectedNamespace} namespacesLoading={namespacesLoading}
-            onClusterChange={(id) => { setClusterId(id); setPage(1); }}
-            onNamespaceChange={(ns) => { setNamespace(ns); setPage(1); }}
-            onRefresh={() => void loadData()} refreshing={loading}
-          />
+          <div className="flex flex-wrap items-center gap-2">
+            <AutoRefreshControl value={autoRefresh} onChange={setAutoRefresh} onRefresh={() => void loadData()} />
+            <ClusterNamespaceSelector
+              clusters={clusters} namespaces={namespaces} selectedClusterId={selectedClusterId}
+              selectedNamespace={selectedNamespace} namespacesLoading={namespacesLoading}
+              onClusterChange={(id) => { setClusterId(id); setPage(1); setSelectedKeys(new Set()); }}
+              onNamespaceChange={(ns) => { setNamespace(ns); setPage(1); setSelectedKeys(new Set()); }}
+              onRefresh={() => void loadData()} refreshing={loading}
+            />
+          </div>
         )}
       </PageHeader>
 
@@ -248,68 +416,186 @@ export default function PodListPage() {
         <Card className="overflow-hidden">
           <div className="flex flex-col gap-3 border-b bg-muted/20 p-4 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
-              <Tabs value={view} onValueChange={(next) => { setView(next as 'pods' | 'events'); setPage(1); }}>
+              <Tabs value={view} onValueChange={(next) => { setView(next as 'pods' | 'events'); setPage(1); setSelectedKeys(new Set()); }}>
                 <TabsList>
                   <TabsTrigger value="pods">{t('pods.viewPods')}</TabsTrigger>
                   <TabsTrigger value="events">{t('pods.viewEvents')}</TabsTrigger>
                 </TabsList>
               </Tabs>
-              {nodeFilter && view === 'pods' && (
+              {urlNodeFilter && view === 'pods' && (
                 <Badge variant="secondary" className="max-w-full gap-1.5 font-mono text-xs sm:max-w-[260px]">
-                  <span className="truncate" title={nodeFilter}>{t('pods.nodeFilter', { node: nodeFilter })}</span>
+                  <span className="truncate" title={urlNodeFilter}>{t('pods.nodeFilter', { node: urlNodeFilter })}</span>
                   <button type="button" aria-label={t('pods.clearFilter')} onClick={() => clearParam('node')} className="shrink-0 rounded-full p-0.5 hover:bg-muted"><X className="h-3 w-3" /></button>
                 </Badge>
               )}
-              {labelSelector && view === 'pods' && (
+              {urlLabelSelector && view === 'pods' && (
                 <TooltipProvider delayDuration={150}>
                   <Tooltip>
                     <TooltipTrigger asChild>
                       <Badge variant="secondary" className="max-w-full cursor-help gap-1.5 font-mono text-xs sm:max-w-[360px]">
-                        <span className="truncate">{t('pods.selectorFilter', { selector: labelSelector })}</span>
+                        <span className="truncate">{t('pods.selectorFilter', { selector: urlLabelSelector })}</span>
                         <button type="button" aria-label={t('pods.clearFilter')} onClick={() => clearParam('label_selector')} className="shrink-0 rounded-full p-0.5 hover:bg-muted"><X className="h-3 w-3" /></button>
                       </Badge>
                     </TooltipTrigger>
                     <TooltipContent side="bottom" align="start" className="max-w-md break-all font-mono text-xs">
-                      {labelSelector.split(',').map((pair, idx) => <div key={idx}>{pair}</div>)}
+                      {urlLabelSelector.split(',').map((pair, idx) => <div key={idx}>{pair}</div>)}
                     </TooltipContent>
                   </Tooltip>
                 </TooltipProvider>
               )}
             </div>
-            <div className="flex shrink-0 flex-wrap items-center gap-2.5">
-              <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={view === 'pods' ? t('pods.searchPlaceholder') : t('pods.eventsSearchPlaceholder')} />
+            <div className="flex shrink-0 flex-wrap items-center gap-2">
+              <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); setSelectedKeys(new Set()); }} placeholder={view === 'pods' ? t('pods.searchPlaceholder') : t('pods.eventsSearchPlaceholder')} className="w-full sm:w-96" />
               {view === 'pods' ? (
-                <SelectFilter
-                  value={statusFilter} onChange={(v) => { setStatusFilter(v); setPage(1); }} ariaLabel={t('pods.columns.status')}
-                  options={[{ value: 'all', label: t('pods.allStatuses') }, ...POD_STATUSES.map((s) => ({ value: s, label: t(`pods.status.${s.toLowerCase()}`) }))]}
-                />
+                <>
+                  <Input
+                    value={nodeInput}
+                    onChange={(e) => { setNodeInput(e.target.value); setPage(1); setSelectedKeys(new Set()); }}
+                    placeholder={t('pods.filters.nodePlaceholder', { defaultValue: 'Filter node...' })}
+                    aria-label={t('pods.columns.node')}
+                    className="h-9 w-36 font-mono text-xs"
+                  />
+                  <Input
+                    value={selectorInput}
+                    onChange={(e) => { setSelectorInput(e.target.value); setPage(1); setSelectedKeys(new Set()); }}
+                    placeholder={t('pods.filters.selectorPlaceholder', { defaultValue: 'app=nginx,...' })}
+                    aria-label={t('workloads.detail.selector')}
+                    className="h-9 w-40 font-mono text-xs"
+                  />
+                  <SelectFilter
+                    value={statusFilter} onChange={(v) => { setStatusFilter(v); setPage(1); setSelectedKeys(new Set()); }} ariaLabel={t('pods.columns.status')}
+                    options={[{ value: 'all', label: t('pods.allStatuses') }, ...POD_STATUSES.map((s) => ({ value: s, label: t(`pods.status.${s.toLowerCase()}`) }))]}
+                  />
+                </>
               ) : (
-                <SelectFilter
-                  value={eventTypeFilter} onChange={(v) => { setEventTypeFilter(v); setPage(1); }} ariaLabel={t('pods.eventColumns.type')} width="w-36"
-                  options={[{ value: 'all', label: t('pods.allEventTypes') }, { value: 'Warning', label: t('pods.eventTypes.warning') }, { value: 'Normal', label: t('pods.eventTypes.normal') }]}
-                />
+                <>
+                  <SelectFilter
+                    value={eventKindFilter} onChange={(v) => { setEventKindFilter(v); setPage(1); }} ariaLabel={t('pods.events.filterInvolvedKind', { defaultValue: 'Filter by resource kind' })} width="w-40"
+                    options={[
+                      { value: 'all', label: t('pods.events.allInvolvedKinds', { defaultValue: 'All Kinds' }) },
+                      { value: 'Pod', label: 'Pod' },
+                      { value: 'Deployment', label: 'Deployment' },
+                      { value: 'ReplicaSet', label: 'ReplicaSet' },
+                      { value: 'StatefulSet', label: 'StatefulSet' },
+                      { value: 'DaemonSet', label: 'DaemonSet' },
+                      { value: 'Job', label: 'Job' },
+                      { value: 'PersistentVolumeClaim', label: 'PVC' },
+                      { value: 'Node', label: 'Node' },
+                    ]}
+                  />
+                  <SelectFilter
+                    value={eventTypeFilter} onChange={(v) => { setEventTypeFilter(v); setPage(1); }} ariaLabel={t('pods.eventColumns.type')} width="w-36"
+                    options={[{ value: 'all', label: t('pods.allEventTypes') }, { value: 'Warning', label: t('pods.eventTypes.warning') }, { value: 'Normal', label: t('pods.eventTypes.normal') }]}
+                  />
+                </>
               )}
             </div>
           </div>
 
-          {view === 'pods' ? (
-            <K8sDataTable columns={podCols} items={pods} rowKey={(p) => `${p.namespace}/${p.name}`} loading={loading} minWidth="min-w-[1140px] table-fixed" dimOnLoading emptyIcon={<Box className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('pods.emptyTitle')} emptyDescription={t('pods.emptyDescription')} />
-          ) : (
-            <K8sDataTable columns={eventCols} items={events} rowKey={(ev) => `${ev.namespace}/${ev.name}`} loading={loading} minWidth="min-w-[1080px] table-fixed" emptyIcon={<Activity className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('pods.emptyEventsTitle')} emptyDescription={t('pods.emptyEventsDescription')} />
+          {view === 'pods' && canWrite && selectedKeys.size > 0 && (
+            <div className="border-b px-4 py-2">
+              <BatchActionBar selectedCount={selectedKeys.size} onClear={() => setSelectedKeys(new Set())}>
+                <Button type="button" size="sm" variant="destructive" className="h-7 text-xs" disabled={batchBusy} onClick={() => void handleBatchDeletePods()}>
+                  <Trash2 className="mr-1 h-3.5 w-3.5" />{t('pods.actions.delete')}
+                </Button>
+              </BatchActionBar>
+            </div>
           )}
 
-          {total > 0 && <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />}
+          {view === 'pods' ? (
+            <K8sDataTable
+              columns={podCols}
+              items={pods}
+              rowKey={(p) => `${p.namespace}/${p.name}`}
+              loading={loading}
+              minWidth="min-w-[1220px] table-fixed"
+              dimOnLoading
+              selectable={canWrite}
+              selectedKeys={selectedKeys}
+              onSelectionChange={setSelectedKeys}
+              emptyIcon={<Box className="h-6 w-6 text-muted-foreground" />}
+              emptyTitle={t('pods.emptyTitle')}
+              emptyDescription={t('pods.emptyDescription')}
+            />
+          ) : (
+            <K8sDataTable
+              columns={eventCols}
+              items={events}
+              rowKey={(ev) => `${ev.namespace}/${ev.name}:${ev.last_seen}:${ev.reason}`}
+              loading={loading}
+              minWidth="min-w-[1140px] table-fixed"
+              emptyIcon={<Activity className="h-6 w-6 text-muted-foreground" />}
+              emptyTitle={t('pods.emptyEventsTitle')}
+              emptyDescription={t('pods.emptyEventsDescription')}
+            />
+          )}
+
+          {total > 0 && (
+            <ServerPaginationBar
+              page={page}
+              pageSize={pageSize}
+              total={total}
+              onPageChange={(p) => { setPage(p); setSelectedKeys(new Set()); }}
+              onPageSizeChange={(n) => { setPageSize(n); setPage(1); setSelectedKeys(new Set()); }}
+              className="bg-background px-5"
+            />
+          )}
         </Card>
       )}
 
-      <PodDetailSheet open={Boolean(inspectPod)} clusterId={selectedClusterId} namespace={inspectPod?.namespace ?? ''} podName={inspectPod?.name ?? ''} initialTab={inspectPod?.tab ?? 'info'} onOpenChange={(o) => { if (!o) setInspectPod(null); }} />
+      <PodDetailSheet
+        open={Boolean(inspectPod)}
+        clusterId={selectedClusterId}
+        namespace={inspectPod?.namespace ?? ''}
+        podName={inspectPod?.name ?? ''}
+        initialTab={inspectPod?.tab ?? 'info'}
+        onOpenChange={(o) => { if (!o) setInspectPod(null); }}
+        onUpdated={() => void loadData()}
+      />
       <PodWebTerminalModal open={Boolean(terminalPod)} clusterId={selectedClusterId} namespace={terminalPod?.namespace ?? ''} podName={terminalPod?.name ?? ''} initialContainers={terminalPod?.containers} onOpenChange={(o) => { if (!o) setTerminalPod(null); }} />
+
+      {filePod && (
+        <RemoteFileManagerDialog
+          open={Boolean(filePod)}
+          onOpenChange={(o) => { if (!o) setFilePod(null); }}
+          title={t('fileTransfer.podTitle', { name: filePod.name })}
+          subtitle={fileContainer ? `${filePod.namespace} · ${fileContainer}` : filePod.namespace}
+          initialPath="/"
+          listFiles={(p) => k8sResourcesApi.listPodFiles(selectedClusterId, filePod.namespace, filePod.name, fileContainer, p)}
+          uploadFile={(d, f, onP) => k8sResourcesApi.uploadPodFile(selectedClusterId, filePod.namespace, filePod.name, fileContainer, d, f, onP)}
+          downloadFile={(p) => k8sResourcesApi.downloadPodFile(selectedClusterId, filePod.namespace, filePod.name, fileContainer, p)}
+          onMkdir={async (p) => { await k8sResourcesApi.mkdirPodFile(selectedClusterId, filePod.namespace, filePod.name, fileContainer, p); }}
+          onDeleteFile={async (p) => { await k8sResourcesApi.deletePodFile(selectedClusterId, filePod.namespace, filePod.name, fileContainer, p); }}
+          onRenameFile={async (o, n) => { await k8sResourcesApi.renamePodFile(selectedClusterId, filePod.namespace, filePod.name, fileContainer, o, n); }}
+          onReadFile={(p) => k8sResourcesApi.readPodFile(selectedClusterId, filePod.namespace, filePod.name, fileContainer, p)}
+          onWriteFile={async (p, c) => { await k8sResourcesApi.writePodFile(selectedClusterId, filePod.namespace, filePod.name, fileContainer, p, c); }}
+          onDownloadArchive={(p) => k8sResourcesApi.downloadPodArchive(selectedClusterId, filePod.namespace, filePod.name, fileContainer, p)}
+        />
+      )}
 
       <TopologyDialog
         open={Boolean(topologyTarget)} clusterId={selectedClusterId} namespace={topologyTarget?.namespace}
         titleSuffix={topologyTarget?.name ?? ''} podName={topologyTarget?.name}
         onClose={() => setTopologyTarget(null)}
-        onInspectPod={(podName, podNs) => setInspectPod({ name: podName, namespace: podNs || topologyTarget?.namespace || '', tab: 'logs' })}
+        onInspectPod={(podName, podNs) => setInspectPod({ name: podName, namespace: podNs || topologyTarget?.namespace || '', tab: 'info' })}
+      />
+
+      <PodDebugContainerDialog
+        open={Boolean(debugPod)}
+        clusterId={selectedClusterId}
+        namespace={debugPod?.namespace ?? ''}
+        podName={debugPod?.name ?? ''}
+        containers={debugPod?.containers ?? []}
+        onOpenChange={(o) => { if (!o) setDebugPod(null); }}
+        onCreated={() => void loadData()}
+      />
+
+      <PodPortForwardDialog
+        open={Boolean(portForwardPod)}
+        clusterId={selectedClusterId}
+        namespace={portForwardPod?.namespace ?? ''}
+        podName={portForwardPod?.name ?? ''}
+        onOpenChange={(o) => { if (!o) setPortForwardPod(null); }}
       />
 
       <ConfirmDeleteDialog
@@ -331,6 +617,34 @@ export default function PodListPage() {
             });
             toast.success(t('pods.toast.deleted', { name: deleteTarget.name }));
             setDeleteTarget(null);
+            void loadData();
+          } catch (err) {
+            toast.error(err instanceof Error ? err.message : t('common.error'));
+          } finally {
+            setDeleting(false);
+          }
+        }}
+      />
+
+      <ConfirmDeleteDialog
+        open={Boolean(forceDeleteTarget)}
+        title={t('pods.forceDeleteDialog.title', { defaultValue: 'Force Delete Pod' })}
+        description={t('pods.forceDeleteDialog.description', { defaultValue: 'Immediately force delete Pod "{{name}}" with gracePeriodSeconds=0?', name: forceDeleteTarget?.name ?? '' })}
+        confirmLabel={t('pods.actions.forceDelete', { defaultValue: 'Force Delete' })}
+        busy={deleting}
+        onClose={() => setForceDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!forceDeleteTarget || !selectedClusterId) return;
+          setDeleting(true);
+          try {
+            await k8sResourcesApi.forceDeletePod(selectedClusterId, forceDeleteTarget.namespace, forceDeleteTarget.name);
+            mutate((prev) => {
+              if (!prev) return prev;
+              const nextPods = prev.pods.filter((p) => !(p.namespace === forceDeleteTarget.namespace && p.name === forceDeleteTarget.name));
+              return { ...prev, pods: nextPods, total: Math.max(0, prev.total - (prev.pods.length - nextPods.length)) };
+            });
+            toast.success(t('pods.toast.forceDeleted', { defaultValue: 'Force deleted Pod "{{name}}"', name: forceDeleteTarget.name }));
+            setForceDeleteTarget(null);
             void loadData();
           } catch (err) {
             toast.error(err instanceof Error ? err.message : t('common.error'));

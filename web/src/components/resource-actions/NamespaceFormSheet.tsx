@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Plus, Trash2 } from 'lucide-react';
+import { Lock, Plus, Trash2 } from 'lucide-react';
 import type { ClusterNamespace, NamespaceCreateInput, NamespacePatchInput, NamespaceQuotaConfig } from '@/api/modules/namespaces';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -20,12 +21,26 @@ interface NamespaceFormSheetProps {
   onPatch: (name: string, data: NamespacePatchInput) => Promise<void>;
 }
 
+const PROTECTED_NS_LABEL_PREFIXES = ['kubernetes.io/', 'pod-security.kubernetes.io/'] as const;
+
+function isProtectedNamespaceLabelKey(key: string): boolean {
+  const trimmed = key.trim();
+  return PROTECTED_NS_LABEL_PREFIXES.some((prefix) => trimmed.startsWith(prefix));
+}
+
 const QUOTA_FIELDS = [
   ['cpuRequest', 'namespaces.form.cpuRequest', '2', ''],
   ['cpuLimit', 'namespaces.form.cpuLimit', '4', ''],
   ['memRequest', 'namespaces.form.memRequest', '4Gi', ''],
   ['memLimit', 'namespaces.form.memLimit', '8Gi', ''],
   ['podLimit', 'namespaces.form.podLimit', '50', 'sm:col-span-2'],
+] as const;
+
+const DEFAULT_LIMIT_FIELDS = [
+  ['defaultCpuRequest', 'namespaces.form.defaultCpuReq', '100m'],
+  ['defaultCpuLimit', 'namespaces.form.defaultCpuLim', '500m'],
+  ['defaultMemRequest', 'namespaces.form.defaultMemReq', '128Mi'],
+  ['defaultMemLimit', 'namespaces.form.defaultMemLim', '512Mi'],
 ] as const;
 
 function NamespaceFormInner({ mode, target, onClose, onCreate, onPatch }: {
@@ -37,9 +52,27 @@ function NamespaceFormInner({ mode, target, onClose, onCreate, onPatch }: {
   const [name, setName] = useState(isEdit ? target.name : '');
   const [displayName, setDisplayName] = useState(isEdit ? target.display_name || '' : '');
   const [description, setDescription] = useState(isEdit ? target.description || '' : '');
-  const [labelPairs, setLabelPairs] = useState(() => isEdit ? Object.entries(target.labels || {}).map(([key, value]) => ({ key, value })) : []);
+  const [labelPairs, setLabelPairs] = useState<Array<{ key: string; value: string; locked: boolean }>>(() =>
+    isEdit
+      ? Object.entries(target.labels || {}).map(([key, value]) => ({
+        key,
+        value,
+        locked: isProtectedNamespaceLabelKey(key),
+      }))
+      : [],
+  );
   const [enableQuota, setEnableQuota] = useState(false);
-  const [q, setQ] = useState({ cpuRequest: '2', cpuLimit: '4', memRequest: '4Gi', memLimit: '8Gi', podLimit: '50' });
+  const [q, setQ] = useState({
+    cpuRequest: '2',
+    cpuLimit: '4',
+    memRequest: '4Gi',
+    memLimit: '8Gi',
+    podLimit: '50',
+    defaultCpuRequest: '',
+    defaultCpuLimit: '',
+    defaultMemRequest: '',
+    defaultMemLimit: '',
+  });
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
@@ -55,6 +88,10 @@ function NamespaceFormInner({ mode, target, onClose, onCreate, onPatch }: {
           cpu_request: q.cpuRequest.trim() || undefined, cpu_limit: q.cpuLimit.trim() || undefined,
           memory_request: q.memRequest.trim() || undefined, memory_limit: q.memLimit.trim() || undefined,
           pod_limit: Number.isFinite(parsedPods) && parsedPods > 0 ? parsedPods : undefined,
+          default_cpu_request: q.defaultCpuRequest.trim() || undefined,
+          default_cpu_limit: q.defaultCpuLimit.trim() || undefined,
+          default_memory_request: q.defaultMemRequest.trim() || undefined,
+          default_memory_limit: q.defaultMemLimit.trim() || undefined,
         } : undefined;
         await onCreate({ name: name.trim(), display_name: displayName.trim() || undefined, description: description.trim() || undefined, labels, quota });
       } else if (target) {
@@ -79,15 +116,41 @@ function NamespaceFormInner({ mode, target, onClose, onCreate, onPatch }: {
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <Label>{t('namespaces.form.labels')}</Label>
-          <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => setLabelPairs((p) => [...p, { key: '', value: '' }])}>
+          <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => setLabelPairs((p) => [...p, { key: '', value: '', locked: false }])}>
             <Plus className="mr-1 h-3.5 w-3.5" />{t('namespaces.form.addLabel')}
           </Button>
         </div>
         {labelPairs.map((pair, idx) => (
           <div key={idx} className="flex items-center gap-2">
-            <Input value={pair.key} onChange={(e) => setLabelPairs((p) => p.map((it, i) => (i === idx ? { ...it, key: e.target.value } : it)))} placeholder={t('namespaces.form.labelKeyPlaceholder')} className="font-mono text-xs" />
-            <Input value={pair.value} onChange={(e) => setLabelPairs((p) => p.map((it, i) => (i === idx ? { ...it, value: e.target.value } : it)))} placeholder={t('namespaces.form.labelValPlaceholder')} className="font-mono text-xs" />
-            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive" onClick={() => setLabelPairs((p) => p.filter((_, i) => i !== idx))}>
+            <Input
+              value={pair.key}
+              disabled={pair.locked}
+              onChange={(e) => setLabelPairs((p) => p.map((it, i) => (i === idx ? { ...it, key: e.target.value } : it)))}
+              placeholder={t('namespaces.form.labelKeyPlaceholder')}
+              className="font-mono text-xs"
+            />
+            <Input
+              value={pair.value}
+              disabled={pair.locked}
+              onChange={(e) => setLabelPairs((p) => p.map((it, i) => (i === idx ? { ...it, value: e.target.value } : it)))}
+              placeholder={t('namespaces.form.labelValPlaceholder')}
+              className="font-mono text-xs"
+            />
+            {pair.locked && (
+              <Badge variant="outline" title={t('namespaces.form.systemLabelReadOnly', { defaultValue: 'System protected (read-only)' })} className="shrink-0 gap-1 text-[10px] text-muted-foreground">
+                <Lock className="h-3 w-3" />
+                <span className="hidden sm:inline">{t('namespaces.systemBadge')}</span>
+              </Badge>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              disabled={pair.locked}
+              title={pair.locked ? t('namespaces.form.systemLabelReadOnly', { defaultValue: 'System protected (read-only)' }) : undefined}
+              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-destructive disabled:opacity-40"
+              onClick={() => !pair.locked && setLabelPairs((p) => p.filter((_, i) => i !== idx))}
+            >
               <Trash2 className="h-4 w-4" />
             </Button>
           </div>
@@ -104,19 +167,35 @@ function NamespaceFormInner({ mode, target, onClose, onCreate, onPatch }: {
             <Switch id="ns-enable-quota" checked={enableQuota} onCheckedChange={setEnableQuota} />
           </div>
           {enableQuota && (
-            <div className="grid gap-3 pt-2 sm:grid-cols-2">
-              {QUOTA_FIELDS.map(([key, labelKey, placeholder, cls]) => (
-                <FormField key={key} label={t(labelKey)} labelClassName="text-xs" className={cls || undefined}>
-                  <Input
-                    type={key === 'podLimit' ? 'number' : undefined}
-                    min={key === 'podLimit' ? 1 : undefined}
-                    value={q[key]}
-                    onChange={(e) => setQ((prev) => ({ ...prev, [key]: e.target.value }))}
-                    placeholder={placeholder}
-                    className="h-8 font-mono text-xs"
-                  />
-                </FormField>
-              ))}
+            <div className="space-y-3 pt-2">
+              <div className="grid gap-3 sm:grid-cols-2">
+                {QUOTA_FIELDS.map(([key, labelKey, placeholder, cls]) => (
+                  <FormField key={key} htmlFor={`ns-quota-${key}`} label={t(labelKey)} labelClassName="text-xs" className={cls || undefined}>
+                    <Input
+                      id={`ns-quota-${key}`}
+                      type={key === 'podLimit' ? 'number' : undefined}
+                      min={key === 'podLimit' ? 1 : undefined}
+                      value={q[key]}
+                      onChange={(e) => setQ((prev) => ({ ...prev, [key]: e.target.value }))}
+                      placeholder={placeholder}
+                      className="h-8 font-mono text-xs"
+                    />
+                  </FormField>
+                ))}
+              </div>
+              <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
+                {DEFAULT_LIMIT_FIELDS.map(([key, labelKey, placeholder]) => (
+                  <FormField key={key} htmlFor={`ns-quota-${key}`} label={t(labelKey)} labelClassName="text-xs">
+                    <Input
+                      id={`ns-quota-${key}`}
+                      value={q[key]}
+                      onChange={(e) => setQ((prev) => ({ ...prev, [key]: e.target.value }))}
+                      placeholder={placeholder}
+                      className="h-8 font-mono text-xs"
+                    />
+                  </FormField>
+                ))}
+              </div>
             </div>
           )}
         </div>

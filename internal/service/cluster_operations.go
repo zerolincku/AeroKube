@@ -56,11 +56,7 @@ func (s *ClusterService) ListDeploymentRevisions(ctx context.Context, clusterID,
 			return kubeclient.ListDeploymentRevisions(ctx, c, namespace, name)
 		},
 		func(raw []kubeclient.DeploymentRevision) []model.DeploymentRevisionItem {
-			return mapSlice(raw, func(r kubeclient.DeploymentRevision) model.DeploymentRevisionItem {
-				m := model.DeploymentRevisionItem(r)
-				m.Images = nonNilSlice(m.Images)
-				return m
-			})
+			return mapSlice(raw, ToModelDeploymentRevisionItem)
 		})
 }
 
@@ -73,17 +69,9 @@ func (s *ClusterService) RollbackDeployment(ctx context.Context, clusterID, name
 		}, toModelWorkloadItem, workloadCacheResources(kubeclient.WorkloadKindDeployments)...)
 }
 
-// ApplyWorkloadYAML 在线更新工作负载 YAML 并记录操作审计。
+// ApplyWorkloadYAML 在线更新工作负载 YAML（支持 Dry-Run 预检）并记录操作审计。
 func (s *ClusterService) ApplyWorkloadYAML(ctx context.Context, clusterID, namespace, kindRaw, name string, input model.ResourceYAMLInput) (model.WorkloadDetail, error) {
-	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
-	if err != nil {
-		return model.WorkloadDetail{}, mapResourceErr(err)
-	}
-	return applyScopedResource(ctx, s, clusterID, namespace, name, string(kind), string(kind), "workloads.yaml.apply",
-		func(c kubernetes.Interface) (kubeclient.WorkloadDetail, map[string]any, error) {
-			d, err := kubeclient.ApplyWorkloadYAML(ctx, c, kind, namespace, name, input.YAML)
-			return d, nil, err
-		}, toModelWorkloadDetail, workloadCacheResources(kind)...)
+	return s.ApplyWorkloadYAMLWithDryRun(ctx, clusterID, namespace, kindRaw, name, input)
 }
 
 // StreamPodLogs 通过长连接客户端持续拉取 Pod 实时日志流（Follow=true）。

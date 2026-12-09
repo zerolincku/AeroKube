@@ -231,7 +231,7 @@ func (a *App) registerRoutes(r *gin.Engine) {
 	if a.queueRuntime != nil {
 		taskQueue = a.queueRuntime.Tasks
 	}
-	taskService := service.NewTaskService(repository.NewTaskRepository(a.pool), taskQueue, service.DefaultAsyncTaskQueue, clusterService)
+	taskService := service.NewTaskService(repository.NewTaskRepository(a.pool), taskQueue, service.DefaultAsyncTaskQueue, clusterService).WithAuthorizer(rbacService)
 	if taskQueue != nil && a.appCtx != nil && a.pool != nil {
 		if tw, err := worker.NewTaskWorker(taskQueue, taskService.QueueName(), taskService); err != nil {
 			slog.Warn("failed to initialize async task worker", "err", err)

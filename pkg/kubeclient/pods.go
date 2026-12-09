@@ -36,20 +36,34 @@ const (
 )
 
 type (
+	// ContainerTerminationInfo 描述容器最近一次终止原因与退出码。
+	ContainerTerminationInfo struct {
+		Reason     string     `json:"reason,omitempty"`
+		Message    string     `json:"message,omitempty"`
+		ExitCode   int32      `json:"exit_code"`
+		Signal     int32      `json:"signal,omitempty"`
+		StartedAt  *time.Time `json:"started_at,omitempty"`
+		FinishedAt *time.Time `json:"finished_at,omitempty"`
+	}
 	// PodContainerStatus 描述单个容器的就绪状态、重启次数及当前原因。
 	PodContainerStatus struct {
-		Name               string `json:"name"`
-		Image              string `json:"image"`
-		Ready              bool   `json:"ready"`
-		RestartCount       int32  `json:"restart_count"`
-		State              string `json:"state"`
-		Reason             string `json:"reason,omitempty"`
-		Message            string `json:"message,omitempty"`
-		Init               bool   `json:"init,omitempty"`
-		CPURequestMilli    int64  `json:"cpu_request_milli,omitempty"`
-		CPULimitMilli      int64  `json:"cpu_limit_milli,omitempty"`
-		MemoryRequestBytes int64  `json:"memory_request_bytes,omitempty"`
-		MemoryLimitBytes   int64  `json:"memory_limit_bytes,omitempty"`
+		Name                 string                    `json:"name"`
+		Image                string                    `json:"image"`
+		Ready                bool                      `json:"ready"`
+		RestartCount         int32                     `json:"restart_count"`
+		State                string                    `json:"state"`
+		Reason               string                    `json:"reason,omitempty"`
+		Message              string                    `json:"message,omitempty"`
+		Init                 bool                      `json:"init,omitempty"`
+		Ephemeral            bool                      `json:"ephemeral,omitempty"`
+		ExitCode             *int32                    `json:"exit_code,omitempty"`
+		StartedAt            *time.Time                `json:"started_at,omitempty"`
+		ContainerID          string                    `json:"container_id,omitempty"`
+		LastTerminationState *ContainerTerminationInfo `json:"last_termination_state,omitempty"`
+		CPURequestMilli      int64                     `json:"cpu_request_milli,omitempty"`
+		CPULimitMilli        int64                     `json:"cpu_limit_milli,omitempty"`
+		MemoryRequestBytes   int64                     `json:"memory_request_bytes,omitempty"`
+		MemoryLimitBytes     int64                     `json:"memory_limit_bytes,omitempty"`
 	}
 	// PodSummary 表示 Pod 列表项。
 	PodSummary struct {
@@ -77,11 +91,21 @@ type (
 	// PodDetail 表示单个 Pod 的完整排障信息与干净 YAML。
 	PodDetail struct {
 		PodSummary
-		Annotations map[string]string   `json:"annotations"`
-		Conditions  []WorkloadCondition `json:"conditions"`
-		Reason      string              `json:"reason,omitempty"`
-		Message     string              `json:"message,omitempty"`
-		YAML        string              `json:"yaml"`
+		Annotations         map[string]string    `json:"annotations"`
+		Conditions          []WorkloadCondition  `json:"conditions"`
+		Reason              string               `json:"reason,omitempty"`
+		Message             string               `json:"message,omitempty"`
+		PodIPs              []string             `json:"pod_ips,omitempty"`
+		HostIPs             []string             `json:"host_ips,omitempty"`
+		StartTime           *time.Time           `json:"start_time,omitempty"`
+		DeletionTimestamp   *time.Time           `json:"deletion_timestamp,omitempty"`
+		Finalizers          []string             `json:"finalizers,omitempty"`
+		ServiceAccountName  string               `json:"service_account_name,omitempty"`
+		NodeSelector        map[string]string    `json:"node_selector,omitempty"`
+		Tolerations         []PodTolerationSpec  `json:"tolerations,omitempty"`
+		Volumes             []PodVolumeSpec      `json:"volumes,omitempty"`
+		EphemeralContainers []PodContainerStatus `json:"ephemeral_containers,omitempty"`
+		YAML                string               `json:"yaml"`
 	}
 	// PodLogsParams 控制容器日志拉取参数。
 	PodLogsParams struct {
@@ -169,10 +193,67 @@ func ListPods(ctx context.Context, c kubernetes.Interface, ns, labelSelector str
 // GetPod 获取单个 Pod 详情、容器运行状态、调度条件与干净 YAML。
 func GetPod(ctx context.Context, c kubernetes.Interface, ns, name string) (PodDetail, error) {
 	return getTypedDetail[corev1.Pod](ctx, ns, name, "v1", "Pod", true, false, c.CoreV1().Pods(ns), func(pod *corev1.Pod, y string) (PodDetail, error) {
-		return PodDetail{toPodSummary(pod), copyStringMap(pod.Annotations), mapSlice(pod.Status.Conditions, func(x *corev1.PodCondition) WorkloadCondition {
-			return WorkloadCondition{string(x.Type), string(x.Status), x.Reason, x.Message}
-		}), pod.Status.Reason, pod.Status.Message, y}, nil
+		return buildPodDetail(pod, y), nil
 	})
+}
+
+func buildPodDetail(pod *corev1.Pod, y string) PodDetail {
+	podIPs := make([]string, 0, len(pod.Status.PodIPs))
+	for _, p := range pod.Status.PodIPs {
+		if p.IP != "" {
+			podIPs = append(podIPs, p.IP)
+		}
+	}
+	if len(podIPs) == 0 && pod.Status.PodIP != "" {
+		podIPs = append(podIPs, pod.Status.PodIP)
+	}
+	hostIPs := make([]string, 0, len(pod.Status.HostIPs))
+	for _, h := range pod.Status.HostIPs {
+		if h.IP != "" {
+			hostIPs = append(hostIPs, h.IP)
+		}
+	}
+	if len(hostIPs) == 0 && pod.Status.HostIP != "" {
+		hostIPs = append(hostIPs, pod.Status.HostIP)
+	}
+	ephemStatuses := make(map[string]corev1.ContainerStatus, len(pod.Status.EphemeralContainerStatuses))
+	for i := range pod.Status.EphemeralContainerStatuses {
+		ephemStatuses[pod.Status.EphemeralContainerStatuses[i].Name] = pod.Status.EphemeralContainerStatuses[i]
+	}
+	var ephemContainers []PodContainerStatus
+	for i := range pod.Spec.EphemeralContainers {
+		ec := &pod.Spec.EphemeralContainers[i]
+		item := PodContainerStatus{
+			Name:      ec.Name,
+			Image:     ec.Image,
+			Ephemeral: true,
+			State:     "Waiting",
+		}
+		if st, ok := ephemStatuses[ec.Name]; ok {
+			populateContainerStatusFields(&item, st)
+		}
+		ephemContainers = append(ephemContainers, item)
+	}
+	return PodDetail{
+		PodSummary:  toPodSummary(pod),
+		Annotations: copyStringMap(pod.Annotations),
+		Conditions: mapSlice(pod.Status.Conditions, func(x *corev1.PodCondition) WorkloadCondition {
+			return WorkloadCondition{string(x.Type), string(x.Status), x.Reason, x.Message}
+		}),
+		Reason:              pod.Status.Reason,
+		Message:             pod.Status.Message,
+		PodIPs:              podIPs,
+		HostIPs:             hostIPs,
+		StartTime:           metaTimePtr(pod.Status.StartTime),
+		DeletionTimestamp:   metaTimePtr(pod.DeletionTimestamp),
+		Finalizers:          slices.Clone(pod.Finalizers),
+		ServiceAccountName:  cmp.Or(pod.Spec.ServiceAccountName, pod.Spec.DeprecatedServiceAccount),
+		NodeSelector:        copyStringMap(pod.Spec.NodeSelector),
+		Tolerations:         extractPodTolerations(pod.Spec.Tolerations),
+		Volumes:             extractPodVolumesFromSpec(pod.Spec),
+		EphemeralContainers: ephemContainers,
+		YAML:                y,
+	}
 }
 func openPodLogStream(ctx context.Context, c kubernetes.Interface, ns, podName string, params PodLogsParams, follow bool, limitBytes int64) (string, string, int64, io.ReadCloser, error) {
 	if err := ValidateNamespaceName(ns); err != nil {
@@ -198,8 +279,11 @@ func openPodLogStream(ctx context.Context, c kubernetes.Interface, ns, podName s
 	return podName, container, tailLines, stream, err
 }
 
-// GetPodLogs 拉取指定 Pod 与容器的标准输出日志。
+// GetPodLogs 拉取指定 Pod 与容器的标准输出日志（支持 container="__all__" 多容器聚合）。
 func GetPodLogs(ctx context.Context, c kubernetes.Interface, ns, podName string, params PodLogsParams) (PodLogsResult, error) {
+	if strings.TrimSpace(params.Container) == "__all__" {
+		return getAllPodContainersLogs(ctx, c, ns, podName, params)
+	}
 	podName, container, tailLines, stream, err := openPodLogStream(ctx, c, ns, podName, params, false, maxPodLogBytes+1)
 	if err != nil {
 		return PodLogsResult{}, err
@@ -209,6 +293,82 @@ func GetPodLogs(ctx context.Context, c kubernetes.Interface, ns, podName string,
 	return mapErr(raw, err, func(b []byte) PodLogsResult {
 		return PodLogsResult{podName, ns, container, tailLines, int64(len(b)) > maxPodLogBytes, string(b[:min(int64(len(b)), maxPodLogBytes)])}
 	})
+}
+
+func getAllPodContainersLogs(ctx context.Context, c kubernetes.Interface, ns, podName string, params PodLogsParams) (PodLogsResult, error) {
+	if err := ValidateNamespaceName(ns); err != nil {
+		return PodLogsResult{}, err
+	}
+	podName = strings.TrimSpace(podName)
+	if podName == "" {
+		return PodLogsResult{}, errors.New("pod name is required")
+	}
+	pod, err := c.CoreV1().Pods(ns).Get(ctx, podName, metav1.GetOptions{})
+	if err != nil {
+		return PodLogsResult{}, err
+	}
+	specs := pod.Spec.Containers
+	if len(specs) == 0 {
+		specs = pod.Spec.InitContainers
+	}
+	tailLines := cmp.Or(min(max(params.TailLines, 0), 2000), int64(200))
+	if len(specs) == 0 {
+		return PodLogsResult{PodName: podName, Namespace: ns, Container: "__all__", TailLines: tailLines}, nil
+	}
+
+	var combined bytes.Buffer
+	var truncated bool
+	var firstErr error
+	succeeded := 0
+	for _, sp := range specs {
+		cParams := params
+		cParams.Container = sp.Name
+		_, _, _, stream, sErr := openPodLogStream(ctx, c, ns, podName, cParams, false, maxPodLogBytes+1)
+		if sErr != nil {
+			if firstErr == nil {
+				firstErr = sErr
+			}
+			continue
+		}
+		raw, readErr := io.ReadAll(io.LimitReader(stream, maxPodLogBytes+1))
+		_ = stream.Close()
+		if readErr != nil {
+			if firstErr == nil {
+				firstErr = readErr
+			}
+			continue
+		}
+		succeeded++
+		if int64(len(raw)) > maxPodLogBytes {
+			truncated = true
+			raw = raw[:maxPodLogBytes]
+		}
+		text := string(raw)
+		if text == "" {
+			continue
+		}
+		prefix := "[" + sp.Name + "] "
+		for _, line := range strings.Split(strings.TrimSuffix(text, "\n"), "\n") {
+			if int64(combined.Len()+len(prefix)+len(line)+1) > maxPodLogBytes {
+				truncated = true
+				break
+			}
+			combined.WriteString(prefix)
+			combined.WriteString(line)
+			combined.WriteByte('\n')
+		}
+	}
+	if succeeded == 0 && firstErr != nil {
+		return PodLogsResult{}, firstErr
+	}
+	return PodLogsResult{
+		PodName:   podName,
+		Namespace: ns,
+		Container: "__all__",
+		TailLines: tailLines,
+		Truncated: truncated,
+		Content:   combined.String(),
+	}, nil
 }
 
 // StreamPodLogs 通过 PodLogs(Follow: true) 持续流式推送日志行。
@@ -266,7 +426,11 @@ func ListEvents(ctx context.Context, c kubernetes.Interface, ns, involvedKind, i
 				count = ev.Series.Count
 			}
 			src := cond(ev.Source.Component != "" && ev.Source.Host != "", fmt.Sprintf("%s (%s)", ev.Source.Component, ev.Source.Host), cmp.Or(ev.Source.Component, ev.ReportingController))
-			return K8sEventItem{ev.Name, ev.Namespace, ev.Type, ev.Reason, ev.Message, max(count, 1), src, ev.InvolvedObject.Kind, ev.InvolvedObject.Name, firstSeen, firstNonZeroTime(ev.LastTimestamp.Time, ev.EventTime.Time, firstSeen)}
+			var seriesLastObserved time.Time
+			if ev.Series != nil {
+				seriesLastObserved = ev.Series.LastObservedTime.Time
+			}
+			return K8sEventItem{ev.Name, ev.Namespace, ev.Type, ev.Reason, ev.Message, max(count, 1), src, ev.InvolvedObject.Kind, ev.InvolvedObject.Name, firstSeen, firstNonZeroTime(ev.LastTimestamp.Time, seriesLastObserved, ev.EventTime.Time, firstSeen)}
 		},
 		func(items []K8sEventItem) {
 			sortByCreatedNSName(items, func(e K8sEventItem) (time.Time, string, string) { return e.LastSeen, e.Namespace, e.Name })
@@ -280,6 +444,32 @@ func firstNonZeroTime(ts ...time.Time) time.Time {
 	}
 	return time.Time{}
 }
+func populateContainerStatusFields(item *PodContainerStatus, st corev1.ContainerStatus) {
+	item.Ready, item.RestartCount, item.ContainerID = st.Ready, st.RestartCount, st.ContainerID
+	switch {
+	case st.State.Running != nil:
+		item.State = "Running"
+		item.StartedAt = metaTimePtr(&st.State.Running.StartedAt)
+	case st.State.Waiting != nil:
+		item.State, item.Reason, item.Message = "Waiting", st.State.Waiting.Reason, st.State.Waiting.Message
+	case st.State.Terminated != nil:
+		item.State, item.Reason, item.Message = "Terminated", st.State.Terminated.Reason, st.State.Terminated.Message
+		ec := st.State.Terminated.ExitCode
+		item.ExitCode = &ec
+		item.StartedAt = metaTimePtr(&st.State.Terminated.StartedAt)
+	}
+	if last := st.LastTerminationState.Terminated; last != nil {
+		item.LastTerminationState = &ContainerTerminationInfo{
+			Reason:     last.Reason,
+			Message:    last.Message,
+			ExitCode:   last.ExitCode,
+			Signal:     last.Signal,
+			StartedAt:  metaTimePtr(&last.StartedAt),
+			FinishedAt: metaTimePtr(&last.FinishedAt),
+		}
+	}
+}
+
 func toPodSummary(pod *corev1.Pod) PodSummary {
 	containers := make([]PodContainerStatus, 0, len(pod.Spec.InitContainers)+len(pod.Spec.Containers))
 	var restarts int32
@@ -297,19 +487,11 @@ func toPodSummary(pod *corev1.Pod) PodSummary {
 		for _, c := range g.specs {
 			item := PodContainerStatus{Name: c.Name, Image: c.Image, Init: g.isInit, State: "Waiting"}
 			if st, ok := statuses[c.Name]; ok {
-				item.Ready, item.RestartCount = st.Ready, st.RestartCount
-				switch {
-				case st.State.Running != nil:
-					item.State = "Running"
-				case st.State.Waiting != nil:
-					item.State, item.Reason, item.Message = "Waiting", st.State.Waiting.Reason, st.State.Waiting.Message
-				case st.State.Terminated != nil:
-					item.State, item.Reason, item.Message = "Terminated", st.State.Terminated.Reason, st.State.Terminated.Message
-				}
+				populateContainerStatusFields(&item, st)
 			}
+			item.CPURequestMilli, item.CPULimitMilli = qtyLookup(c.Resources.Requests, true, corev1.ResourceCPU), qtyLookup(c.Resources.Limits, true, corev1.ResourceCPU)
+			item.MemoryRequestBytes, item.MemoryLimitBytes = qtyLookup(c.Resources.Requests, false, corev1.ResourceMemory), qtyLookup(c.Resources.Limits, false, corev1.ResourceMemory)
 			if !g.isInit {
-				item.CPURequestMilli, item.CPULimitMilli = qtyLookup(c.Resources.Requests, true, corev1.ResourceCPU), qtyLookup(c.Resources.Limits, true, corev1.ResourceCPU)
-				item.MemoryRequestBytes, item.MemoryLimitBytes = qtyLookup(c.Resources.Requests, false, corev1.ResourceMemory), qtyLookup(c.Resources.Limits, false, corev1.ResourceMemory)
 				totalCPUReq, totalCPULim, totalMemReq, totalMemLim = totalCPUReq+item.CPURequestMilli, totalCPULim+item.CPULimitMilli, totalMemReq+item.MemoryRequestBytes, totalMemLim+item.MemoryLimitBytes
 				readyCount += cond(item.Ready, 1, 0)
 			}
@@ -349,7 +531,7 @@ func computePodDisplayStatus(pod *corev1.Pod) string {
 			return fmt.Sprintf("Init:%d/%d", i, len(pod.Spec.InitContainers))
 		}
 	}
-	hasRunning := false
+	hasRunning, hasUnreadyRunning := false, false
 	for i := len(pod.Status.ContainerStatuses) - 1; i >= 0; i-- {
 		cs := pod.Status.ContainerStatuses[i]
 		switch {
@@ -359,12 +541,19 @@ func computePodDisplayStatus(pod *corev1.Pod) string {
 			reason = cs.State.Terminated.Reason
 		case cs.State.Terminated != nil && cs.State.Terminated.ExitCode != 0:
 			reason = fmt.Sprintf("ExitCode:%d", cs.State.Terminated.ExitCode)
-		case cs.Ready && cs.State.Running != nil:
-			hasRunning = true
+		case cs.State.Running != nil:
+			if cs.Ready {
+				hasRunning = true
+			} else {
+				hasUnreadyRunning = true
+			}
 		}
 	}
-	if reason == "Completed" && hasRunning {
+	if reason == "Completed" && (hasRunning || hasUnreadyRunning) {
 		return cond(slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue }), "Running", "NotReady")
+	}
+	if reason == "Running" && (hasUnreadyRunning || slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool { return c.Type == corev1.PodReady && c.Status == corev1.ConditionFalse })) {
+		return "NotReady"
 	}
 	return cmp.Or(reason, "Unknown")
 }

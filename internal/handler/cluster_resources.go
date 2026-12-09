@@ -34,7 +34,14 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 	clusters.POST(wkItem+"/restart", perm("workloads.write"), workloadActionHandler(http.StatusOK, s.RestartWorkload))
 	clusters.POST(wkItem+"/trigger", perm("workloads.write"), workloadActionHandler(http.StatusCreated, s.TriggerCronJob))
 	clusters.PUT(wkItem+"/suspend", perm("workloads.write"), workloadJSONHandler(16<<10, s.SetWorkloadSuspended))
-	clusters.PUT(wkItem+"/yaml", perm("workloads.write"), workloadJSONHandler(512<<10, s.ApplyWorkloadYAML))
+	clusters.PUT(wkItem+"/yaml", perm("workloads.write"), func(ctx *gin.Context) {
+		var in model.ResourceYAMLInput
+		if cid, ns, name, ok := parseClusterNsResource(ctx, "resourceName"); ok && bindClusterJSON(ctx, &in, 512<<10) {
+			applyDryRunQueryFlag(ctx, &in)
+			res, err := s.ApplyWorkloadYAML(ctx.Request.Context(), cid, ns, strings.TrimSpace(ctx.Param("kind")), name, in)
+			writeResult(ctx, http.StatusOK, res, err)
+		}
+	})
 	clusters.DELETE(wkItem, perm("workloads.write"), func(ctx *gin.Context) {
 		if cid, ns, name, ok := parseClusterNsResource(ctx, "resourceName"); ok {
 			writeDeleted(ctx, s.DeleteWorkload(ctx.Request.Context(), cid, ns, strings.TrimSpace(ctx.Param("kind")), name))
@@ -45,37 +52,49 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 		if !ok {
 			return
 		}
-		if !strings.EqualFold(strings.TrimSpace(ctx.Param("kind")), "deployments") {
-			response.Error(ctx, response.BadRequest("仅 Deployment 支持历史版本查询", nil))
-			return
+		kind := strings.TrimSpace(ctx.Param("kind"))
+		switch strings.ToLower(kind) {
+		case "deployments", "deployment", "statefulsets", "statefulset", "daemonsets", "daemonset":
+			items, err := s.ListWorkloadRevisions(ctx.Request.Context(), cid, ns, kind, name)
+			writeResult(ctx, http.StatusOK, gin.H{"items": items}, err)
+		default:
+			response.Error(ctx, response.BadRequest("仅 Deployment、StatefulSet 与 DaemonSet 支持历史版本查询", nil))
 		}
-		items, err := s.ListDeploymentRevisions(ctx.Request.Context(), cid, ns, name)
-		writeResult(ctx, http.StatusOK, gin.H{"items": items}, err)
 	})
 	clusters.POST(wkItem+"/rollback", perm("workloads.write"), func(ctx *gin.Context) {
 		cid, ns, name, ok := parseClusterNsResource(ctx, "resourceName")
 		if !ok {
 			return
 		}
-		if !strings.EqualFold(strings.TrimSpace(ctx.Param("kind")), "deployments") {
-			response.Error(ctx, response.BadRequest("仅 Deployment 支持版本回滚", nil))
-			return
-		}
-		var in model.WorkloadRollbackInput
-		if bindClusterJSON(ctx, &in, 16<<10) {
-			res, err := s.RollbackDeployment(ctx.Request.Context(), cid, ns, name, in)
-			writeResult(ctx, http.StatusOK, res, err)
+		kind := strings.TrimSpace(ctx.Param("kind"))
+		switch strings.ToLower(kind) {
+		case "deployments", "deployment", "statefulsets", "statefulset", "daemonsets", "daemonset":
+			var in model.WorkloadRollbackInput
+			if bindClusterJSON(ctx, &in, 16<<10) {
+				res, err := s.RollbackWorkload(ctx.Request.Context(), cid, ns, kind, name, in)
+				writeResult(ctx, http.StatusOK, res, err)
+			}
+		default:
+			response.Error(ctx, response.BadRequest("仅 Deployment、StatefulSet 与 DaemonSet 支持版本回滚", nil))
 		}
 	})
 
-	clusters.POST("/:clusterId/apply-yaml", perm("workloads.write"), clusterJSONHandler(1<<20, http.StatusOK, s.ApplyClusterYAML))
+	clusters.POST("/:clusterId/apply-yaml", clusterJSONHandler(1<<20, http.StatusOK, s.ApplyClusterYAML))
 
 	podBase := "/:clusterId/namespaces/:name/pods"
 	podItem := podBase + "/:podName"
 	clusters.GET(podBase, perm("workloads.read"), nsQueryHandler("查询参数非法", s.ListPods))
 	clusters.GET(podItem, perm("workloads.read"), nsResourceGetHandler("podName", s.GetPod))
 	clusters.GET(podItem+"/topology", perm("workloads.read"), nsResourceGetHandler("podName", s.GetPodTopology))
-	clusters.DELETE(podItem, perm("workloads.write"), nsResourceDeleteHandler("podName", s.DeletePod))
+	clusters.DELETE(podItem, perm("workloads.write"), func(ctx *gin.Context) {
+		if cid, ns, pod, ok := parseClusterNsResource(ctx, "podName"); ok {
+			if force := strings.TrimSpace(ctx.Query("force")); strings.EqualFold(force, "true") || force == "1" {
+				writeDeleted(ctx, s.ForceDeletePod(ctx.Request.Context(), cid, ns, pod))
+				return
+			}
+			writeDeleted(ctx, s.DeletePod(ctx.Request.Context(), cid, ns, pod))
+		}
+	})
 	clusters.GET(podItem+"/logs", perm("workloads.read"), func(ctx *gin.Context) {
 		var q model.PodLogsQuery
 		if cid, ns, pod, ok := parseClusterNsResource(ctx, "podName"); ok && bindQuery(ctx, &q, "日志查询参数非法") {
@@ -117,6 +136,7 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 	clusters.PUT(crItem+"/yaml", perm("resources.write"), func(ctx *gin.Context) {
 		var in model.ResourceYAMLInput
 		if cid, crd, obj, ver, ns, ok := parseCustomObjParams(ctx); ok && bindClusterJSON(ctx, &in, 1<<20) {
+			applyDryRunQueryFlag(ctx, &in)
 			res, err := s.ApplyCustomObjectYAML(ctx.Request.Context(), cid, crd, ver, ns, obj, in)
 			writeResult(ctx, http.StatusOK, res, err)
 		}
@@ -147,7 +167,14 @@ func regNSResourceCRUD[L, D any](
 	item := base + "/:resourceName"
 	g.GET(base, perm(readPerm), nsQueryHandler("查询参数非法", listFn))
 	g.GET(item, perm(readPerm), nsResourceGetHandler("resourceName", getFn))
-	g.PUT(item+"/yaml", perm(writePerm), nsResourceJSONHandler("resourceName", 512<<10, applyFn))
+	g.PUT(item+"/yaml", perm(writePerm), func(ctx *gin.Context) {
+		var in model.ResourceYAMLInput
+		if cid, ns, name, ok := parseClusterNsResource(ctx, "resourceName"); ok && bindClusterJSON(ctx, &in, 512<<10) {
+			applyDryRunQueryFlag(ctx, &in)
+			res, err := applyFn(ctx.Request.Context(), cid, ns, name, in)
+			writeResult(ctx, http.StatusOK, res, err)
+		}
+	})
 	g.DELETE(item, perm(writePerm), nsResourceDeleteHandler("resourceName", delFn))
 }
 
@@ -170,6 +197,7 @@ func regClusterResourceCRUD[L, D any](
 	g.PUT(item+"/yaml", perm(writePerm), func(ctx *gin.Context) {
 		var in model.ResourceYAMLInput
 		if cid, name, ok := parseClusterAndParam(ctx, "resourceName", 253, "资源名称不合法"); ok && bindClusterJSON(ctx, &in, 512<<10) {
+			applyDryRunQueryFlag(ctx, &in)
 			res, err := applyFn(ctx.Request.Context(), cid, name, in)
 			writeResult(ctx, http.StatusOK, res, err)
 		}

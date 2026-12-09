@@ -1,5 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { toast } from 'sonner';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Input } from '@/components/ui/input';
 import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
@@ -12,12 +14,23 @@ function NamespaceDeleteInner({ namespaceName, onClose, onConfirm }: {
   const { t } = useTranslation();
   const [typedName, setTypedName] = useState('');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const canDelete = typedName.trim() === namespaceName && !loading;
 
   const handleConfirm = async () => {
     if (!canDelete) return;
     setLoading(true);
-    try { await onConfirm(namespaceName); onClose(); } finally { setLoading(false); }
+    setErrorMsg(null);
+    try {
+      await onConfirm(namespaceName);
+      onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : t('common.error');
+      setErrorMsg(msg);
+      toast.error(msg);
+    } finally {
+      setLoading(false);
+    }
   };
 
   return (
@@ -26,8 +39,13 @@ function NamespaceDeleteInner({ namespaceName, onClose, onConfirm }: {
         <AlertDialogTitle>{t('namespaces.deleteDialog.title')}</AlertDialogTitle>
         <AlertDialogDescription>{t('namespaces.deleteDialog.description', { name: namespaceName })}</AlertDialogDescription>
       </AlertDialogHeader>
-      <div className="py-2">
+      <div className="space-y-3 py-2">
         <Input value={typedName} onChange={(e) => setTypedName(e.target.value)} placeholder={t('namespaces.deleteDialog.inputPlaceholder', { name: namespaceName })} className="font-mono" autoFocus />
+        {errorMsg && (
+          <Alert variant="destructive">
+            <AlertDescription className="text-xs">{errorMsg}</AlertDescription>
+          </Alert>
+        )}
       </div>
       <AlertDialogFooter>
         <AlertDialogCancel disabled={loading}>{t('clusters.form.cancel')}</AlertDialogCancel>

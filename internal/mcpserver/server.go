@@ -44,6 +44,10 @@ type ClusterService interface {
 	ListNodes(ctx context.Context, clusterID string) ([]model.ClusterNode, error)
 	GetNode(ctx context.Context, clusterID, nodeName string) (model.ClusterNodeDetail, error)
 	GetNodeMetrics(ctx context.Context, clusterID string) (model.NodeMetricsSnapshot, error)
+	GetClusterDiagnostics(ctx context.Context, clusterID string) (model.ClusterDiagnostics, error)
+	ListClusterEvents(ctx context.Context, clusterID string, query model.ClusterEventQuery) (model.ClusterEventList, error)
+	ListNodeEvents(ctx context.Context, clusterID, nodeName string, query model.EventQuery) (model.ClusterEventList, error)
+	PreviewNodeDrain(ctx context.Context, clusterID, nodeName string) (model.NodeDrainPreview, error)
 	SetNodeUnschedulable(ctx context.Context, clusterID, nodeName string, input model.NodeCordonInput) (model.ClusterNode, error)
 	DrainNode(ctx context.Context, clusterID, nodeName string, input model.NodeDrainInput) (model.NodeDrainResult, error)
 	UpdateNodeMetadata(ctx context.Context, clusterID, nodeName string, input model.NodeMetadataInput) (model.ClusterNode, error)
@@ -58,11 +62,15 @@ type ClusterService interface {
 	GetWorkload(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadDetail, error)
 	GetWorkloadTopology(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadTopology, error)
 	ListDeploymentRevisions(ctx context.Context, clusterID, namespace, name string) ([]model.DeploymentRevisionItem, error)
+	ListWorkloadRevisions(ctx context.Context, clusterID, namespace, kind, name string) ([]model.DeploymentRevisionItem, error)
 	ScaleWorkload(ctx context.Context, clusterID, namespace, kind, name string, input model.WorkloadScaleInput) (model.WorkloadItem, error)
 	RestartWorkload(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadItem, error)
 	SetWorkloadSuspended(ctx context.Context, clusterID, namespace, kind, name string, input model.WorkloadSuspendInput) (model.WorkloadItem, error)
 	TriggerCronJob(ctx context.Context, clusterID, namespace, kind, name string) (model.WorkloadItem, error)
 	RollbackDeployment(ctx context.Context, clusterID, namespace, name string, input model.WorkloadRollbackInput) (model.WorkloadItem, error)
+	RollbackWorkload(ctx context.Context, clusterID, namespace, kind, name string, input model.WorkloadRollbackInput) (model.WorkloadItem, error)
+	RerunJob(ctx context.Context, clusterID, namespace, name string) (model.WorkloadItem, error)
+	CleanupJobs(ctx context.Context, clusterID, namespace string, input model.JobCleanupInput) (model.JobCleanupResult, error)
 	DeleteWorkload(ctx context.Context, clusterID, namespace, kind, name string) error
 	ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error)
 	GetPod(ctx context.Context, clusterID, namespace, podName string) (model.PodDetail, error)
@@ -102,12 +110,99 @@ type ClusterService interface {
 	ListHTTPRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HTTPRouteItem], error)
 	GetHTTPRoute(ctx context.Context, clusterID, namespace, name string) (model.HTTPRouteDetail, error)
 	DeleteHTTPRoute(ctx context.Context, clusterID, namespace, name string) error
+	ListGRPCRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.GRPCRouteItem], error)
+	GetGRPCRoute(ctx context.Context, clusterID, namespace, name string) (model.GRPCRouteDetail, error)
+	DeleteGRPCRoute(ctx context.Context, clusterID, namespace, name string) error
+	ListTCPRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.TCPRouteItem], error)
+	GetTCPRoute(ctx context.Context, clusterID, namespace, name string) (model.TCPRouteDetail, error)
+	DeleteTCPRoute(ctx context.Context, clusterID, namespace, name string) error
+	ListTLSRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.TLSRouteItem], error)
+	GetTLSRoute(ctx context.Context, clusterID, namespace, name string) (model.TLSRouteDetail, error)
+	DeleteTLSRoute(ctx context.Context, clusterID, namespace, name string) error
+	ListReferenceGrants(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ReferenceGrantItem], error)
+	GetReferenceGrant(ctx context.Context, clusterID, namespace, name string) (model.ReferenceGrantDetail, error)
+	DeleteReferenceGrant(ctx context.Context, clusterID, namespace, name string) error
+	ListBackendTLSPolicies(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.BackendTLSPolicyItem], error)
+	GetBackendTLSPolicy(ctx context.Context, clusterID, namespace, name string) (model.BackendTLSPolicyDetail, error)
+	DeleteBackendTLSPolicy(ctx context.Context, clusterID, namespace, name string) error
 	ListCRDs(ctx context.Context, clusterID string, query model.CRDQuery) (model.RBACPage[model.CRDItem], error)
+	GetCRD(ctx context.Context, clusterID, crdName string) (model.CRDDetail, error)
+	DeleteCRD(ctx context.Context, clusterID, crdName string) error
 	ListCustomObjects(ctx context.Context, clusterID, crdName string, query model.CustomObjectQuery) (model.RBACPage[model.CustomObjectItem], error)
 	GetCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.CustomObjectDetail, error)
 	GetCustomObjectTopology(ctx context.Context, clusterID, crdName, version, namespace, objectName string) (model.WorkloadTopology, error)
 	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
 	ApplyClusterYAML(ctx context.Context, clusterID string, input model.ApplyYAMLInput) (model.ApplyYAMLResult, error)
+	ListPVs(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.PVItem], error)
+	GetPV(ctx context.Context, clusterID, name string) (model.PVDetail, error)
+	DeletePV(ctx context.Context, clusterID, name string) error
+	GetVolumeSnapshotStatus(ctx context.Context, clusterID string) (model.VolumeSnapshotStatus, error)
+	ListVolumeSnapshots(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.VolumeSnapshotItem], error)
+	GetVolumeSnapshot(ctx context.Context, clusterID, namespace, name string) (model.VolumeSnapshotDetail, error)
+	DeleteVolumeSnapshot(ctx context.Context, clusterID, namespace, name string) error
+	ListVolumeSnapshotClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.VolumeSnapshotClassItem], error)
+	GetVolumeSnapshotClass(ctx context.Context, clusterID, name string) (model.VolumeSnapshotClassDetail, error)
+	DeleteVolumeSnapshotClass(ctx context.Context, clusterID, name string) error
+	ListCSIDrivers(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.CSIDriverItem], error)
+	GetCSIDriver(ctx context.Context, clusterID, name string) (model.CSIDriverDetail, error)
+	DeleteCSIDriver(ctx context.Context, clusterID, name string) error
+	ListHPAs(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HPAItem], error)
+	GetHPA(ctx context.Context, clusterID, namespace, name string) (model.HPADetail, error)
+	DeleteHPA(ctx context.Context, clusterID, namespace, name string) error
+	ListPDBs(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.PDBItem], error)
+	GetPDB(ctx context.Context, clusterID, namespace, name string) (model.PDBDetail, error)
+	DeletePDB(ctx context.Context, clusterID, namespace, name string) error
+	ListReplicaSets(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ReplicaSetItem], error)
+	GetReplicaSet(ctx context.Context, clusterID, namespace, name string) (model.ReplicaSetDetail, error)
+	DeleteReplicaSet(ctx context.Context, clusterID, namespace, name string) error
+	ListNetworkPolicies(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.NetworkPolicyItem], error)
+	GetNetworkPolicy(ctx context.Context, clusterID, namespace, name string) (model.NetworkPolicyDetail, error)
+	DeleteNetworkPolicy(ctx context.Context, clusterID, namespace, name string) error
+	ListIngressClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.IngressClassItem], error)
+	GetIngressClass(ctx context.Context, clusterID, name string) (model.IngressClassDetail, error)
+	DeleteIngressClass(ctx context.Context, clusterID, name string) error
+	ListEndpointSlices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.EndpointSliceItem], error)
+	GetEndpointSlice(ctx context.Context, clusterID, namespace, name string) (model.EndpointSliceDetail, error)
+	ListServiceAccounts(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceAccountItem], error)
+	GetServiceAccount(ctx context.Context, clusterID, namespace, name string) (model.ServiceAccountDetail, error)
+	DeleteServiceAccount(ctx context.Context, clusterID, namespace, name string) error
+	ListK8sRoles(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.K8sRoleItem], error)
+	GetK8sRole(ctx context.Context, clusterID, namespace, name string) (model.K8sRoleDetail, error)
+	DeleteK8sRole(ctx context.Context, clusterID, namespace, name string) error
+	ListK8sClusterRoles(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.K8sRoleItem], error)
+	GetK8sClusterRole(ctx context.Context, clusterID, name string) (model.K8sRoleDetail, error)
+	DeleteK8sClusterRole(ctx context.Context, clusterID, name string) error
+	ListK8sRoleBindings(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.K8sRoleBindingItem], error)
+	GetK8sRoleBinding(ctx context.Context, clusterID, namespace, name string) (model.K8sRoleBindingDetail, error)
+	DeleteK8sRoleBinding(ctx context.Context, clusterID, namespace, name string) error
+	ListK8sClusterRoleBindings(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.K8sRoleBindingItem], error)
+	GetK8sClusterRoleBinding(ctx context.Context, clusterID, name string) (model.K8sRoleBindingDetail, error)
+	DeleteK8sClusterRoleBinding(ctx context.Context, clusterID, name string) error
+	ListResourceQuotas(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ResourceQuotaItem], error)
+	GetResourceQuota(ctx context.Context, clusterID, namespace, name string) (model.ResourceQuotaDetail, error)
+	DeleteResourceQuota(ctx context.Context, clusterID, namespace, name string) error
+	ListLimitRanges(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.K8sLimitRangeItem], error)
+	GetLimitRange(ctx context.Context, clusterID, namespace, name string) (model.K8sLimitRangeDetail, error)
+	DeleteLimitRange(ctx context.Context, clusterID, namespace, name string) error
+	ListPriorityClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.PriorityClassItem], error)
+	GetPriorityClass(ctx context.Context, clusterID, name string) (model.PriorityClassDetail, error)
+	DeletePriorityClass(ctx context.Context, clusterID, name string) error
+	ListRuntimeClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.RuntimeClassItem], error)
+	GetRuntimeClass(ctx context.Context, clusterID, name string) (model.RuntimeClassDetail, error)
+	DeleteRuntimeClass(ctx context.Context, clusterID, name string) error
+	ListLeases(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.LeaseItem], error)
+	GetLease(ctx context.Context, clusterID, namespace, name string) (model.LeaseDetail, error)
+	DeleteLease(ctx context.Context, clusterID, namespace, name string) error
+	ListMutatingWebhooks(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.WebhookConfigurationItem], error)
+	GetMutatingWebhook(ctx context.Context, clusterID, name string) (model.WebhookConfigurationDetail, error)
+	DeleteMutatingWebhook(ctx context.Context, clusterID, name string) error
+	ListValidatingWebhooks(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.WebhookConfigurationItem], error)
+	GetValidatingWebhook(ctx context.Context, clusterID, name string) (model.WebhookConfigurationDetail, error)
+	DeleteValidatingWebhook(ctx context.Context, clusterID, name string) error
+	ListHelmReleases(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HelmReleaseItem], error)
+	GetHelmRelease(ctx context.Context, clusterID, namespace, releaseName string) (model.HelmReleaseDetail, error)
+	RollbackHelmRelease(ctx context.Context, clusterID, namespace, releaseName string, input model.HelmReleaseRollbackInput) (model.HelmReleaseDetail, error)
+	UninstallHelmRelease(ctx context.Context, clusterID, namespace, releaseName string) error
 }
 
 // ToolAnnotations 遵循 MCP 规范的工具风险提示注解。
@@ -117,9 +212,10 @@ type ToolAnnotations = model.MCPToolAnnotations
 type ToolDescriptor = model.MCPToolDescriptor
 
 type toolDefinition struct {
-	descriptor ToolDescriptor
-	permission string
-	handler    func(ctx context.Context, rawArgs json.RawMessage) (any, error)
+	descriptor     ToolDescriptor
+	permission     string
+	anyPermissions []string
+	handler        func(ctx context.Context, rawArgs json.RawMessage) (any, error)
 }
 
 // Server 承载平台 MCP 工具注册与 JSON-RPC 2.0 请求分发。
@@ -277,7 +373,18 @@ func (s *Server) listAuthorizedTools(ctx context.Context) ([]ToolDescriptor, err
 	}
 	out := make([]ToolDescriptor, 0, len(s.tools))
 	for _, t := range s.tools {
-		if s.auth == nil || t.permission == "" || slices.Contains(perms, t.permission) {
+		allowed := s.auth == nil
+		if !allowed && len(t.anyPermissions) > 0 {
+			for _, p := range t.anyPermissions {
+				if slices.Contains(perms, p) {
+					allowed = true
+					break
+				}
+			}
+		} else if !allowed {
+			allowed = t.permission == "" || slices.Contains(perms, t.permission)
+		}
+		if allowed {
 			out = append(out, t.descriptor)
 		}
 	}
@@ -293,9 +400,25 @@ func (s *Server) callTool(ctx context.Context, name string, rawArgs json.RawMess
 	if !ok {
 		return errorToolResult(fmt.Sprintf("未知的 MCP 工具: %s", name))
 	}
-	if s.auth != nil && def.permission != "" {
-		if err := s.auth.Authorize(ctx, def.permission); err != nil {
-			return errorToolResult(formatServiceError(err))
+	if s.auth != nil {
+		if len(def.anyPermissions) > 0 {
+			var authErr error
+			authorized := false
+			for _, p := range def.anyPermissions {
+				if err := s.auth.Authorize(ctx, p); err == nil {
+					authorized = true
+					break
+				} else {
+					authErr = err
+				}
+			}
+			if !authorized {
+				return errorToolResult(formatServiceError(authErr))
+			}
+		} else if def.permission != "" {
+			if err := s.auth.Authorize(ctx, def.permission); err != nil {
+				return errorToolResult(formatServiceError(err))
+			}
 		}
 	}
 	if s.clusters == nil {

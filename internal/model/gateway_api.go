@@ -4,10 +4,15 @@ import "time"
 
 // GatewayAPICapabilities 描述目标集群已安装的 Gateway API 版本能力。
 type GatewayAPICapabilities struct {
-	Installed           bool   `json:"installed"`
-	GatewayClassVersion string `json:"gateway_class_version"`
-	GatewayVersion      string `json:"gateway_version"`
-	HTTPRouteVersion    string `json:"http_route_version"`
+	Installed               bool   `json:"installed"`
+	GatewayClassVersion     string `json:"gateway_class_version"`
+	GatewayVersion          string `json:"gateway_version"`
+	HTTPRouteVersion        string `json:"http_route_version"`
+	GRPCRouteVersion        string `json:"grpc_route_version,omitempty"`
+	TCPRouteVersion         string `json:"tcp_route_version,omitempty"`
+	TLSRouteVersion         string `json:"tls_route_version,omitempty"`
+	ReferenceGrantVersion   string `json:"reference_grant_version,omitempty"`
+	BackendTLSPolicyVersion string `json:"backend_tls_policy_version,omitempty"`
 }
 
 // GatewayClassItem 描述集群级 GatewayClass 列表项。
@@ -66,11 +71,13 @@ type GatewayDetail struct {
 
 // GatewayParentRefInfo 描述 HTTPRoute 绑定的父网关及其状态。
 type GatewayParentRefInfo struct {
-	Name         string `json:"name"`
-	Namespace    string `json:"namespace"`
-	SectionName  string `json:"section_name"`
-	Accepted     bool   `json:"accepted"`
-	ResolvedRefs bool   `json:"resolved_refs"`
+	Name          string `json:"name"`
+	Namespace     string `json:"namespace"`
+	SectionName   string `json:"section_name"`
+	Accepted      bool   `json:"accepted"`
+	ResolvedRefs  bool   `json:"resolved_refs"`
+	StatusReason  string `json:"status_reason,omitempty"`
+	StatusMessage string `json:"status_message,omitempty"`
 }
 
 // HTTPRouteBackendInfo 描述 HTTPRoute 转发后端目标。
@@ -84,8 +91,11 @@ type HTTPRouteBackendInfo struct {
 
 // HTTPRouteRuleInfo 描述 HTTPRoute 的单条路由转发规则。
 type HTTPRouteRuleInfo struct {
-	Matches  []string               `json:"matches"`
-	Backends []HTTPRouteBackendInfo `json:"backends"`
+	Matches     []string               `json:"matches"`
+	Headers     []string               `json:"headers,omitempty"`
+	QueryParams []string               `json:"query_params,omitempty"`
+	Filters     []string               `json:"filters,omitempty"`
+	Backends    []HTTPRouteBackendInfo `json:"backends"`
 }
 
 // HTTPRouteItem 描述命名空间级 HTTPRoute 列表项。

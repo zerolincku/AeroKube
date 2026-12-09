@@ -1,10 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
-import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
-import { FolderUp, Plug, RotateCw, Unplug } from 'lucide-react';
+import { FolderUp, Minus, Plug, Plus, RotateCw, Unplug } from 'lucide-react';
 import { k8sResourcesApi, type PodContainerStatus } from '@/api/modules/k8sResources';
 import { useXtermSession, type PodShellOption } from './terminal-utils';
-import { PodTerminalSelectors, TerminalHeaderBar } from './TerminalChrome';
+import { filterExecutableContainers, PodTerminalSelectors, TerminalHeaderBar, TerminalModalDialog } from './TerminalChrome';
 import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
 export function PodWebTerminalModal({
@@ -14,15 +13,19 @@ export function PodWebTerminalModal({
   initialContainer?: string; initialContainers?: PodContainerStatus[]; onOpenChange: (open: boolean) => void;
 }) {
   if (!open || !clusterId || !namespace || !podName) return null;
-  return createPortal(
+  return (
     <PodWebTerminalBody
       key={`${clusterId}:${namespace}:${podName}:${initialContainer ?? ''}`}
       clusterId={clusterId} namespace={namespace} podName={podName}
       initialContainer={initialContainer} initialContainers={initialContainers}
       onClose={() => onOpenChange(false)}
-    />,
-    document.body,
+    />
   );
+}
+
+function pickDefaultContainer(list: PodContainerStatus[]): string {
+  const execs = filterExecutableContainers(list);
+  return execs.find((c) => !c.init)?.name || execs[0]?.name || '';
 }
 
 function PodWebTerminalBody({
@@ -34,14 +37,15 @@ function PodWebTerminalBody({
   const { t } = useTranslation();
   const [containers, setContainers] = useState<PodContainerStatus[]>(initialContainers ?? []);
   const [selectedContainer, setSelectedContainer] = useState<string>(
-    () => initialContainer || initialContainers?.find((c) => !c.init)?.name || initialContainers?.[0]?.name || '',
+    () => initialContainer || pickDefaultContainer(initialContainers ?? []),
   );
   const [selectedShell, setSelectedShell] = useState<PodShellOption>('auto');
   const [readyToConnect, setReadyToConnect] = useState(Boolean(initialContainer || (initialContainers && initialContainers.length > 0)));
   const [fullscreen, setFullscreen] = useState(false);
   const [fileManagerOpen, setFileManagerOpen] = useState(false);
+  const [fontSize, setFontSize] = useState(13.5);
 
-  const { containerRef, termRef, status, connect, disconnect } = useXtermSession({ reattachKey: fullscreen });
+  const { containerRef, termRef, status, connect, disconnect, sendResize } = useXtermSession({ reattachKey: fullscreen });
 
   useEffect(() => {
     if (initialContainers && initialContainers.length > 0) return;
@@ -50,18 +54,12 @@ function PodWebTerminalBody({
       .then((res) => {
         if (!active) return;
         setContainers(res.containers);
-        setSelectedContainer((p) => p || res.containers.find((c) => !c.init)?.name || res.containers[0]?.name || '');
+        setSelectedContainer((p) => p || pickDefaultContainer(res.containers));
         setReadyToConnect(true);
       })
       .catch(() => { if (active) setReadyToConnect(true); });
     return () => { active = false; };
   }, [clusterId, namespace, podName, initialContainers]);
-
-  useEffect(() => {
-    const prev = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    return () => { document.body.style.overflow = prev; };
-  }, []);
 
   const connectTarget = useCallback((targetContainer: string, targetShell: PodShellOption) => {
     void connect({
@@ -80,57 +78,100 @@ function PodWebTerminalBody({
     return () => window.clearTimeout(id);
   }, [readyToConnect, selectedContainer, selectedShell, connectTarget]);
 
+  const applyFontSize = (delta: number) => {
+    setFontSize((prev) => {
+      const next = Math.min(22, Math.max(10, Number((prev + delta).toFixed(1))));
+      if (termRef.current) {
+        termRef.current.options.fontSize = next;
+        window.requestAnimationFrame(() => sendResize());
+      }
+      return next;
+    });
+  };
+
   const listPodFiles = useCallback((p: string) => k8sResourcesApi.listPodFiles(clusterId, namespace, podName, selectedContainer, p), [clusterId, namespace, podName, selectedContainer]);
   const uploadPodFile = useCallback((d: string, f: File, onP?: (n: number) => void) => k8sResourcesApi.uploadPodFile(clusterId, namespace, podName, selectedContainer, d, f, onP), [clusterId, namespace, podName, selectedContainer]);
   const downloadPodFile = useCallback((p: string) => k8sResourcesApi.downloadPodFile(clusterId, namespace, podName, selectedContainer, p), [clusterId, namespace, podName, selectedContainer]);
+  const mkdirPodFile = useCallback(async (p: string) => { await k8sResourcesApi.mkdirPodFile(clusterId, namespace, podName, selectedContainer, p); }, [clusterId, namespace, podName, selectedContainer]);
+  const deletePodFile = useCallback(async (p: string) => { await k8sResourcesApi.deletePodFile(clusterId, namespace, podName, selectedContainer, p); }, [clusterId, namespace, podName, selectedContainer]);
+  const renamePodFile = useCallback(async (o: string, n: string) => { await k8sResourcesApi.renamePodFile(clusterId, namespace, podName, selectedContainer, o, n); }, [clusterId, namespace, podName, selectedContainer]);
+  const readPodFile = useCallback((p: string) => k8sResourcesApi.readPodFile(clusterId, namespace, podName, selectedContainer, p), [clusterId, namespace, podName, selectedContainer]);
+  const writePodFile = useCallback(async (p: string, c: string) => { await k8sResourcesApi.writePodFile(clusterId, namespace, podName, selectedContainer, p, c); }, [clusterId, namespace, podName, selectedContainer]);
+  const downloadPodArchive = useCallback((p: string) => k8sResourcesApi.downloadPodArchive(clusterId, namespace, podName, selectedContainer, p), [clusterId, namespace, podName, selectedContainer]);
 
   return (
-    <div className={`fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-[2px] ${fullscreen ? 'p-0' : 'p-3 sm:p-6'}`}>
-      <div className={`flex flex-col overflow-hidden bg-[#0b0d12] text-zinc-100 shadow-2xl ${fullscreen ? 'h-screen w-screen rounded-none border-0' : 'h-[86vh] w-[94vw] max-w-6xl rounded-xl border border-zinc-800'}`}>
-        <TerminalHeaderBar
-          status={status}
-          fullscreen={fullscreen}
-          onToggleFullscreen={() => setFullscreen((v) => !v)}
-          onClear={() => termRef.current?.clear()}
-          onClose={() => { disconnect(); onClose(); }}
-          left={
-            <>
-              <span className="truncate font-mono text-xs font-semibold text-zinc-100">{namespace}/{podName}</span>
-              <PodTerminalSelectors
-                containers={containers} selectedContainer={selectedContainer}
-                onContainerChange={(next) => { termRef.current?.clear(); setSelectedContainer(next); }}
-                selectedShell={selectedShell}
-                onShellChange={(next) => { termRef.current?.clear(); setSelectedShell(next); }}
-              />
-            </>
-          }
-          right={
-            <>
-              <button type="button" title={t('fileTransfer.openButton')} onClick={() => setFileManagerOpen(true)} className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white">
-                <FolderUp className="h-3.5 w-3.5 shrink-0 text-sky-400" /><span className="hidden sm:inline">{t('fileTransfer.openButton')}</span>
+    <TerminalModalDialog
+      open
+      onOpenChange={(next) => { if (!next) { disconnect(); onClose(); } }}
+      title={`${namespace}/${podName}`}
+      fullscreen={fullscreen}
+      onOpenAutoFocus={(e) => {
+        e.preventDefault();
+        if (termRef.current) termRef.current.focus();
+        else (e.currentTarget as HTMLElement | null)?.focus({ preventScroll: true });
+      }}
+    >
+      <TerminalHeaderBar
+        status={status}
+        fullscreen={fullscreen}
+        onToggleFullscreen={() => setFullscreen((v) => !v)}
+        onClear={() => termRef.current?.clear()}
+        onClose={() => { disconnect(); onClose(); }}
+        left={
+          <>
+            <span className="truncate font-mono text-xs font-semibold text-zinc-100">{namespace}/{podName}</span>
+            <PodTerminalSelectors
+              containers={containers} selectedContainer={selectedContainer}
+              onContainerChange={(next) => { termRef.current?.clear(); setSelectedContainer(next); }}
+              selectedShell={selectedShell}
+              onShellChange={(next) => { termRef.current?.clear(); setSelectedShell(next); }}
+            />
+          </>
+        }
+        right={
+          <>
+            <div className="hidden items-center gap-0.5 rounded border border-zinc-800 bg-zinc-900/70 px-1 sm:inline-flex">
+              <button type="button" aria-label={t('pods.terminal.fontDecrease', { defaultValue: 'Decrease font size' })} onClick={() => applyFontSize(-1)} className="inline-flex h-6 w-5 items-center justify-center text-zinc-400 hover:text-white">
+                <Minus className="h-3 w-3" />
               </button>
-              {status === 'connected' ? (
-                <button type="button" onClick={disconnect} className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white">
-                  <Unplug className="h-3.5 w-3.5 shrink-0" /><span className="hidden sm:inline">{t('pods.terminal.disconnect')}</span>
-                </button>
-              ) : (
-                <button type="button" disabled={status === 'connecting'} onClick={() => connectTarget(selectedContainer, selectedShell)} className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50">
-                  {status === 'disconnected' ? <RotateCw className="h-3.5 w-3.5 shrink-0" /> : <Plug className="h-3.5 w-3.5 shrink-0" />}
-                  <span>{t('pods.terminal.connect')}</span>
-                </button>
-              )}
-            </>
-          }
-        />
-        <div ref={containerRef} className="min-h-0 w-full flex-1 bg-[#0b0d12] p-2.5" />
-      </div>
+              <span className="px-1 font-mono text-[10px] text-zinc-300">{Math.round(fontSize)}px</span>
+              <button type="button" aria-label={t('pods.terminal.fontIncrease', { defaultValue: 'Increase font size' })} onClick={() => applyFontSize(1)} className="inline-flex h-6 w-5 items-center justify-center text-zinc-400 hover:text-white">
+                <Plus className="h-3 w-3" />
+              </button>
+            </div>
+            <button type="button" title={t('fileTransfer.openButton')} onClick={() => setFileManagerOpen(true)} className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white">
+              <FolderUp className="h-3.5 w-3.5 shrink-0 text-sky-400" /><span className="hidden sm:inline">{t('fileTransfer.openButton')}</span>
+            </button>
+            {status === 'connected' ? (
+              <button type="button" onClick={disconnect} className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 hover:text-white">
+                <Unplug className="h-3.5 w-3.5 shrink-0" /><span className="hidden sm:inline">{t('pods.terminal.disconnect')}</span>
+              </button>
+            ) : (
+              <button type="button" disabled={status === 'connecting'} onClick={() => connectTarget(selectedContainer, selectedShell)} className="inline-flex h-7 shrink-0 items-center gap-1.5 whitespace-nowrap rounded bg-emerald-600/90 px-2.5 text-xs font-medium text-white transition-colors hover:bg-emerald-500 disabled:opacity-50">
+                {status === 'disconnected' ? <RotateCw className="h-3.5 w-3.5 shrink-0" /> : <Plug className="h-3.5 w-3.5 shrink-0" />}
+                <span>{t('pods.terminal.connect')}</span>
+              </button>
+            )}
+          </>
+        }
+      />
+      <div ref={containerRef} className="min-h-0 w-full flex-1 bg-[#0b0d12] p-2.5" />
 
       <RemoteFileManagerDialog
         open={fileManagerOpen} onOpenChange={setFileManagerOpen}
         title={t('fileTransfer.podTitle', { name: podName })}
         subtitle={selectedContainer ? `${namespace} · ${selectedContainer}` : namespace}
-        initialPath="/" listFiles={listPodFiles} uploadFile={uploadPodFile} downloadFile={downloadPodFile}
+        initialPath="/"
+        listFiles={listPodFiles}
+        uploadFile={uploadPodFile}
+        downloadFile={downloadPodFile}
+        onMkdir={mkdirPodFile}
+        onDeleteFile={deletePodFile}
+        onRenameFile={renamePodFile}
+        onReadFile={readPodFile}
+        onWriteFile={writePodFile}
+        onDownloadArchive={downloadPodArchive}
       />
-    </div>
+    </TerminalModalDialog>
   );
 }

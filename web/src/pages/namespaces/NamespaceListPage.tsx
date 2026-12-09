@@ -1,19 +1,20 @@
-import { useCallback, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useCallback, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { Box, Eye, FolderGit2, Layers, Network, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import { clustersApi } from '@/api/modules/clusters';
 import { namespacesApi, type ClusterNamespace } from '@/api/modules/namespaces';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { invalidateClusterContextCache, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
+import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
 import { PageHeader } from '@/components/rbac/shared';
 import { ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
-import { K8sDataTable, SearchInput, type K8sColumn } from '@/components/k8s/K8sPrimitives';
+import { AutoRefreshControl, K8sDataTable, SearchInput, SelectFilter, type AutoRefreshInterval, type K8sColumn } from '@/components/k8s/K8sPrimitives';
 import { LabelWithTooltip } from '@/components/ui/info-tooltip';
 import { TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Button } from '@/components/ui/button';
@@ -28,15 +29,46 @@ import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/Ac
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { NamespaceDeleteDialog, NamespaceDetailSheet, NamespaceFormSheet, NamespaceQuotaSheet } from '@/components/resource-actions';
 
-const LAST_CLUSTER_STORAGE_KEY = 'aero-kube.selected-cluster-id';
-
-function QuotaCell({ configured, used, hard, fmt, unlimitedLabel }: { configured: boolean; used: number; hard: number; fmt: (n: number) => string; unlimitedLabel: string }) {
-  if (!configured || hard <= 0) return <span className="text-xs text-muted-foreground">{unlimitedLabel}</span>;
-  const pct = calcUsagePercent(used, hard);
+function QuotaCell({
+  configured,
+  reqUsed,
+  reqHard,
+  limUsed,
+  limHard,
+  fmt,
+  unlimitedLabel,
+}: {
+  configured: boolean;
+  reqUsed: number;
+  reqHard: number;
+  limUsed: number;
+  limHard: number;
+  fmt: (n: number) => string;
+  unlimitedLabel: string;
+}) {
+  const hasReq = configured && reqHard > 0;
+  const hasLim = configured && limHard > 0;
+  if (!hasReq && !hasLim) {
+    return <span className="text-xs text-muted-foreground">{unlimitedLabel}</span>;
+  }
+  const primaryUsed = hasReq ? reqUsed : limUsed;
+  const primaryHard = hasReq ? reqHard : limHard;
+  const pct = calcUsagePercent(primaryUsed, primaryHard);
   return (
     <div className="space-y-1 text-xs">
-      <div className="flex justify-between"><span>{fmt(used)}</span><span className="text-muted-foreground">/ {fmt(hard)}</span></div>
+      <div className="flex items-baseline justify-between gap-1 font-mono">
+        <span>
+          {!hasReq && <span className="mr-1 text-[10px] text-muted-foreground">Lim</span>}
+          {fmt(primaryUsed)}
+        </span>
+        <span className="text-muted-foreground">/ {fmt(primaryHard)}</span>
+      </div>
       <Progress value={pct} variant={progressVariantForPercent(pct)} className="h-1.5" />
+      {hasReq && hasLim && (
+        <div className="font-mono text-[10px] text-muted-foreground">
+          Lim: {fmt(limUsed)} / {fmt(limHard)}
+        </div>
+      )}
     </div>
   );
 }
@@ -44,17 +76,26 @@ function QuotaCell({ configured, used, hard, fmt, unlimitedLabel }: { configured
 export default function NamespaceListPage() {
   const { t } = useTranslation();
   const navigate = useNavigate();
-  const [searchParams, setSearchParams] = useSearchParams();
   const identity = useStore((s) => s.identity);
   const canWrite = can(identity, 'namespaces.write');
   const canReadWorkloads = can(identity, 'workloads.read');
   const canReadResources = can(identity, 'resources.read');
 
-  const [manualClusterId, setManualClusterId] = useState('');
+  const {
+    clusters,
+    clustersLoaded,
+    clustersError,
+    selectedClusterId,
+    setClusterId,
+  } = useClusterNamespaceContext({ loadNamespaces: false });
+
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [search, setSearch] = useState('');
+  const debouncedSearch = useDebouncedValue(search, 250);
+  const [statusFilter, setStatusFilter] = useState('all');
   const [hideSystem, setHideSystem] = useState(false);
+  const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [formOpen, setFormOpen] = useState(false);
   const [formMode, setFormMode] = useState<'create' | 'edit'>('create');
   const [editTarget, setEditTarget] = useState<ClusterNamespace | null>(null);
@@ -62,33 +103,27 @@ export default function NamespaceListPage() {
   const [detailTargetName, setDetailTargetName] = useState<string | null>(null);
   const [deleteTargetName, setDeleteTargetName] = useState<string | null>(null);
 
-  const clusterFetcher = useCallback(() => clustersApi.list({ page: 1, page_size: 100 }), []);
-  const { data: clusterRes, loading: clustersLoading, error: clusterErr } = useFetchData(clusterFetcher);
-  const clusters = useMemo(() => (clusterRes?.items ?? []).filter((c) => c.enabled), [clusterRes]);
-
-  const selectedClusterId = useMemo(() => {
-    if (!clusters.length) return '';
-    const paramCluster = searchParams.get('cluster') ?? '';
-    const savedCluster = typeof window !== 'undefined' ? window.localStorage.getItem(LAST_CLUSTER_STORAGE_KEY) ?? '' : '';
-    return clusters.find((c) => c.id === manualClusterId)?.id ?? clusters.find((c) => c.id === paramCluster)?.id ?? clusters.find((c) => c.id === savedCluster)?.id ?? clusters[0].id;
-  }, [clusters, manualClusterId, searchParams]);
-
   const handleClusterSwitch = (nextId: string) => {
-    setManualClusterId(nextId); setPage(1);
-    window.localStorage.setItem(LAST_CLUSTER_STORAGE_KEY, nextId);
-    setSearchParams({ cluster: nextId }, { replace: true });
+    setPage(1);
+    setClusterId(nextId);
   };
 
   const nsFetcher = useCallback(async () => {
     if (!selectedClusterId) return { items: [] as ClusterNamespace[], total: 0, page: 1, page_size: pageSize };
-    return namespacesApi.list(selectedClusterId, { page, page_size: pageSize, search: search.trim() || undefined, hide_system: hideSystem || undefined });
-  }, [selectedClusterId, page, pageSize, search, hideSystem]);
+    return namespacesApi.list(selectedClusterId, {
+      page,
+      page_size: pageSize,
+      search: debouncedSearch.trim() || undefined,
+      status: statusFilter === 'all' ? undefined : statusFilter,
+      hide_system: hideSystem || undefined,
+    });
+  }, [selectedClusterId, page, pageSize, debouncedSearch, statusFilter, hideSystem]);
 
   const { data: nsData, loading: nsLoading, error: nsError, refetch: refetchNamespaces } = useFetchData(nsFetcher, {
-    requestKey: `${selectedClusterId}:${page}:${pageSize}:${search}:${hideSystem}`,
+    requestKey: `${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${hideSystem}`,
   });
 
-  if (!clustersLoading && clusters.length === 0) {
+  if (clustersLoaded && clusters.length === 0 && !clustersError) {
     return (
       <div className="ui-page-stack">
         <PageHeader title={t('namespaces.title')} description={t('namespaces.subtitle')} />
@@ -99,23 +134,24 @@ export default function NamespaceListPage() {
 
   const items = nsData?.items ?? [];
   const total = nsData?.total ?? 0;
-  const activeError = clusterErr ?? nsError;
-  const loading = clustersLoading || nsLoading;
+  const activeError = nsError ?? (clustersError ? new Error(clustersError) : null);
+  const loading = !clustersLoaded || nsLoading;
   const unlimited = t('namespaces.unlimited');
   const goNs = (path: string, ns: string) => navigate(`${path}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(ns)}`);
 
   const columns: K8sColumn<ClusterNamespace>[] = [
     {
-      header: <LabelWithTooltip label={t('namespaces.columns.name')} tooltip={t('namespaces.columns.nameHelp')} />, headClassName: 'min-w-[210px]',
+      header: <LabelWithTooltip label={t('namespaces.columns.name')} tooltip={t('namespaces.columns.nameHelp')} />, headClassName: 'min-w-[200px]',
       render: (ns) => (
         <>
           <button type="button" onClick={() => setDetailTargetName(ns.name)} className="text-left font-mono font-medium hover:text-primary hover:underline">{ns.name}</button>
-          {(ns.display_name || ns.description) && <TruncatedText text={[ns.display_name, ns.description].filter(Boolean).join(' · ')} className="mt-0.5 max-w-[280px] text-xs text-muted-foreground" />}
+          {(ns.display_name || ns.description) && <TruncatedText text={[ns.display_name, ns.description].filter(Boolean).join(' · ')} className="mt-0.5 max-w-[260px] text-xs text-muted-foreground" />}
         </>
       ),
     },
     {
       header: t('namespaces.columns.status'), headClassName: 'min-w-[116px]',
+      sortKey: 'status', sortValue: (ns) => ns.status,
       render: (ns) => {
         const s = ns.status.toLowerCase();
         return (
@@ -126,11 +162,46 @@ export default function NamespaceListPage() {
         );
       },
     },
-    { header: <LabelWithTooltip label={t('namespaces.columns.cpuQuota')} tooltip={t('namespaces.columns.cpuQuotaHelp')} />, headClassName: 'w-44', cellClassName: 'w-44', render: (ns) => <QuotaCell configured={ns.quota_usage.configured} used={ns.quota_usage.cpu_request_used_milli} hard={ns.quota_usage.cpu_request_hard_milli} fmt={formatCPUMilli} unlimitedLabel={unlimited} /> },
-    { header: <LabelWithTooltip label={t('namespaces.columns.memQuota')} tooltip={t('namespaces.columns.memQuotaHelp')} />, headClassName: 'w-44', cellClassName: 'w-44', render: (ns) => <QuotaCell configured={ns.quota_usage.configured} used={ns.quota_usage.memory_request_used_bytes} hard={ns.quota_usage.memory_request_hard_bytes} fmt={formatBytes} unlimitedLabel={unlimited} /> },
-    { header: <LabelWithTooltip label={t('namespaces.columns.podsQuota')} tooltip={t('namespaces.columns.podsQuotaHelp')} />, headClassName: 'w-28', cellClassName: 'w-28 text-xs', render: (ns) => ns.quota_usage.configured && ns.quota_usage.pods_hard > 0 ? <span>{ns.quota_usage.pods_used} / {ns.quota_usage.pods_hard}</span> : <span className="text-muted-foreground">—</span> },
-    { header: <LabelWithTooltip label={t('namespaces.columns.labels')} tooltip={t('namespaces.columns.labelsHelp')} />, headClassName: 'w-[320px] max-w-[340px]', cellClassName: 'w-[320px] max-w-[340px]', render: (ns) => <K8sLabelsCell labels={ns.labels} maxVisible={2} /> },
-    { header: t('namespaces.columns.createdAt'), headClassName: 'w-44', cellClassName: 'w-44 whitespace-nowrap text-xs text-muted-foreground', render: (ns) => formatDateTime(ns.created_at) },
+    {
+      header: <LabelWithTooltip label={t('namespaces.columns.cpuQuota')} tooltip={t('namespaces.columns.cpuQuotaHelp')} />, headClassName: 'w-44', cellClassName: 'w-44',
+      render: (ns) => (
+        <QuotaCell
+          configured={ns.quota_usage.configured}
+          reqUsed={ns.quota_usage.cpu_request_used_milli}
+          reqHard={ns.quota_usage.cpu_request_hard_milli}
+          limUsed={ns.quota_usage.cpu_limit_used_milli}
+          limHard={ns.quota_usage.cpu_limit_hard_milli}
+          fmt={formatCPUMilli}
+          unlimitedLabel={unlimited}
+        />
+      ),
+    },
+    {
+      header: <LabelWithTooltip label={t('namespaces.columns.memQuota')} tooltip={t('namespaces.columns.memQuotaHelp')} />, headClassName: 'w-44', cellClassName: 'w-44',
+      render: (ns) => (
+        <QuotaCell
+          configured={ns.quota_usage.configured}
+          reqUsed={ns.quota_usage.memory_request_used_bytes}
+          reqHard={ns.quota_usage.memory_request_hard_bytes}
+          limUsed={ns.quota_usage.memory_limit_used_bytes}
+          limHard={ns.quota_usage.memory_limit_hard_bytes}
+          fmt={formatBytes}
+          unlimitedLabel={unlimited}
+        />
+      ),
+    },
+    { header: <LabelWithTooltip label={t('namespaces.columns.podsQuota')} tooltip={t('namespaces.columns.podsQuotaHelp')} />, headClassName: 'w-24', cellClassName: 'w-24 text-xs', render: (ns) => ns.quota_usage.configured && ns.quota_usage.pods_hard > 0 ? <span>{ns.quota_usage.pods_used} / {ns.quota_usage.pods_hard}</span> : <span className="text-muted-foreground">—</span> },
+    {
+      header: t('namespaces.detail.creator'), headClassName: 'w-28', cellClassName: 'w-28 truncate text-xs text-muted-foreground',
+      sortKey: 'creator', sortValue: (ns) => ns.creator || '',
+      render: (ns) => ns.creator || '—',
+    },
+    { header: <LabelWithTooltip label={t('namespaces.columns.labels')} tooltip={t('namespaces.columns.labelsHelp')} />, headClassName: 'w-[280px] max-w-[300px]', cellClassName: 'w-[280px] max-w-[300px]', render: (ns) => <K8sLabelsCell labels={ns.labels} maxVisible={2} /> },
+    {
+      header: t('namespaces.columns.createdAt'), headClassName: 'w-44', cellClassName: 'w-44 whitespace-nowrap text-xs text-muted-foreground',
+      sortKey: 'created_at', sortValue: (ns) => ns.created_at || '',
+      render: (ns) => formatDateTime(ns.created_at),
+    },
     {
       header: t('namespaces.columns.actions'), headClassName: 'w-16 pr-4 text-right', cellClassName: 'w-16 pr-4 text-right',
       render: (ns) => (
@@ -161,6 +232,7 @@ export default function NamespaceListPage() {
   return (
     <div className="ui-page-stack">
       <PageHeader title={t('namespaces.title')} description={t('namespaces.subtitle')}>
+        <AutoRefreshControl value={autoRefresh} onChange={setAutoRefresh} onRefresh={() => void refetchNamespaces()} />
         <div className="w-60">
           <Select value={selectedClusterId} onValueChange={handleClusterSwitch}>
             <SelectTrigger aria-label={t('namespaces.selectCluster')} className="bg-background"><SelectValue placeholder={t('namespaces.selectCluster')} /></SelectTrigger>
@@ -180,27 +252,76 @@ export default function NamespaceListPage() {
       {activeError && <div className="rounded-md border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">{activeError.message}</div>}
 
       <Card className="overflow-hidden">
-        <div className="flex flex-col gap-4 border-b bg-muted/15 p-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 border-b bg-muted/15 p-4 sm:flex-row sm:items-center sm:justify-between">
           <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('namespaces.searchPlaceholder')} className="flex-1" />
+          <SelectFilter
+            value={statusFilter}
+            onChange={(v) => { setStatusFilter(v); setPage(1); }}
+            ariaLabel={t('clusters.allStatuses')}
+            width="w-full sm:w-40"
+            options={[
+              { value: 'all', label: t('clusters.allStatuses') },
+              { value: 'Active', label: t('namespaces.status.active') },
+              { value: 'Terminating', label: t('namespaces.status.terminating') },
+            ]}
+          />
           <div className="flex items-center gap-2">
             <Switch id="hide-system-ns" checked={hideSystem} onCheckedChange={(c) => { setHideSystem(c); setPage(1); }} />
             <Label htmlFor="hide-system-ns" className="cursor-pointer text-xs font-normal">{t('namespaces.hideSystem')}</Label>
           </div>
         </div>
         <CardContent className="p-0">
-          <K8sDataTable columns={columns} items={items} rowKey={(ns) => ns.name} loading={loading} minWidth="min-w-[940px]" dimOnLoading emptyIcon={<FolderGit2 className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('namespaces.emptyTitle')} emptyDescription={t('namespaces.emptyDescription')} />
+          <K8sDataTable columns={columns} items={items} rowKey={(ns) => ns.name} loading={loading} minWidth="min-w-[1060px]" dimOnLoading emptyIcon={<FolderGit2 className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('namespaces.emptyTitle')} emptyDescription={t('namespaces.emptyDescription')} />
           {total > 0 && <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />}
         </CardContent>
       </Card>
 
       <NamespaceFormSheet
         open={formOpen} mode={formMode} target={editTarget} onOpenChange={setFormOpen}
-        onCreate={async (d) => { await namespacesApi.create(selectedClusterId, d); toast.success(t('namespaces.toast.created')); await refetchNamespaces(); }}
-        onPatch={async (n, d) => { await namespacesApi.patch(selectedClusterId, n, d); toast.success(t('namespaces.toast.updated')); await refetchNamespaces(); }}
+        onCreate={async (d) => {
+          await namespacesApi.create(selectedClusterId, d);
+          invalidateClusterContextCache(selectedClusterId);
+          toast.success(t('namespaces.toast.created'));
+          await refetchNamespaces();
+        }}
+        onPatch={async (n, d) => {
+          await namespacesApi.patch(selectedClusterId, n, d);
+          invalidateClusterContextCache(selectedClusterId);
+          toast.success(t('namespaces.toast.updated'));
+          await refetchNamespaces();
+        }}
       />
-      <NamespaceQuotaSheet clusterId={selectedClusterId} namespaceName={quotaTargetName} open={Boolean(quotaTargetName)} onOpenChange={(o) => !o && setQuotaTargetName(null)} onSave={async (n, cfg) => { await namespacesApi.updateQuota(selectedClusterId, n, cfg); toast.success(t('namespaces.toast.quotaSaved')); await refetchNamespaces(); }} />
-      <NamespaceDetailSheet clusterId={selectedClusterId} namespaceName={detailTargetName} open={Boolean(detailTargetName)} onOpenChange={(o) => !o && setDetailTargetName(null)} />
-      <NamespaceDeleteDialog namespaceName={deleteTargetName} open={Boolean(deleteTargetName)} onOpenChange={(o) => !o && setDeleteTargetName(null)} onConfirm={async (n) => { await namespacesApi.remove(selectedClusterId, n); toast.success(t('namespaces.toast.deleted')); await refetchNamespaces(); }} />
+      <NamespaceQuotaSheet
+        clusterId={selectedClusterId}
+        namespaceName={quotaTargetName}
+        open={Boolean(quotaTargetName)}
+        onOpenChange={(o) => !o && setQuotaTargetName(null)}
+        onSave={async (n, cfg) => {
+          await namespacesApi.updateQuota(selectedClusterId, n, cfg);
+          invalidateClusterContextCache(selectedClusterId);
+          toast.success(t('namespaces.toast.quotaSaved'));
+          await refetchNamespaces();
+        }}
+      />
+      <NamespaceDetailSheet
+        clusterId={selectedClusterId}
+        namespaceName={detailTargetName}
+        open={Boolean(detailTargetName)}
+        onOpenChange={(o) => !o && setDetailTargetName(null)}
+        onUpdated={() => { invalidateClusterContextCache(selectedClusterId); void refetchNamespaces(); }}
+        onNavigate={(path) => navigate(path)}
+      />
+      <NamespaceDeleteDialog
+        namespaceName={deleteTargetName}
+        open={Boolean(deleteTargetName)}
+        onOpenChange={(o) => !o && setDeleteTargetName(null)}
+        onConfirm={async (n) => {
+          await namespacesApi.remove(selectedClusterId, n);
+          invalidateClusterContextCache(selectedClusterId);
+          toast.success(t('namespaces.toast.deleted'));
+          await refetchNamespaces();
+        }}
+      />
     </div>
   );
 }

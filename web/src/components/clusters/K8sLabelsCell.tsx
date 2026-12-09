@@ -24,12 +24,12 @@ export function K8sLabelsCell({ labels, maxVisible = 2 }: K8sLabelsCellProps) {
   const hiddenCount = entries.length - visibleEntries.length;
 
   return (
-    <div className="flex max-w-[260px] min-w-0 flex-wrap items-center gap-1.5">
+    <div className="flex w-full max-w-[min(100%,260px)] min-w-0 flex-wrap items-center gap-1.5">
       {visibleEntries.map(([k, v]) => (
         <TruncatedBadge
           key={k}
           text={`${k}=${v}`}
-          className="max-w-[180px] font-mono text-[10px] font-normal"
+          className="max-w-[min(100%,180px)] font-mono text-[10px] font-normal"
         />
       ))}
       {hiddenCount > 0 && (

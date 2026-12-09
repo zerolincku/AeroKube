@@ -66,7 +66,7 @@ Content-Type: application/json
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes
 Authorization: Bearer {{token}}
 
-### 6.0 Get node detail & clean YAML
+### 6.0 Get node detail, kubelet-reported images & clean YAML
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}
 Authorization: Bearer {{token}}
 
@@ -114,8 +114,30 @@ Content-Type: application/json
   ]
 }
 
+### 6.4.1 Preview node drain impact (Preflight Pods & PDB checks)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/drain-preview
+Authorization: Bearer {{token}}
+
+### 6.4.2 List node-scoped Kubernetes Events
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/events?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 6.4.3 Update Node via YAML (supports ?dry_run=true or JSON dry_run: true)
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/yaml?dry_run=true
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "dry_run": true,
+  "yaml": "apiVersion: v1\nkind: Node\nmetadata:\n  name: {{nodeName}}\n  labels:\n    workload-tier: general\n"
+}
+
 ### 6.5 Get saved node SSH profile
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/profile
+Authorization: Bearer {{token}}
+
+### 6.5.1 Reset trusted SSH host key (TOFU fingerprint)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/reset-host-key
 Authorization: Bearer {{token}}
 
 ### 6.6 Delete saved node SSH profile
@@ -200,6 +222,57 @@ Content-Type: application/json
   "pod_limit": 50
 }
 
+### 10.1 Get namespace resource summary (Workloads, Pods, Network, Storage)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/demo-app/summary
+Authorization: Bearer {{token}}
+
+### 10.2 Update namespace YAML (supports ?dry_run=true)
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/demo-app/yaml?dry_run=true
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "dry_run": true,
+  "yaml": "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: demo-app\n  labels:\n    team: platform\n"
+}
+
+### 10.3 Configure Pod Security Admission (PSA) labels on namespace
+PUT {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/demo-app/psa
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "enforce": "baseline",
+  "enforce_version": "latest",
+  "audit": "restricted",
+  "warn": "restricted"
+}
+
 ### 11. Delete native namespace
 DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/demo-app
+Authorization: Bearer {{token}}
+
+### 12. Cluster Health Diagnostics (/readyz?verbose, Core Components, Cert Expiry, Kubelet Skew)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/diagnostics
+Authorization: Bearer {{token}}
+
+### 13. Cluster-wide Events Center (supports namespace, type, kind, name, q filters)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/events?namespace=_all&type=Warning&page=1&page_size=50
+Authorization: Bearer {{token}}
+
+### 14. Node SSH extended file ops (mkdir / rename / read / write / archive / delete)
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/files/mkdir
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "path": "/tmp/aerokube-demo"
+}
+
+### 14.1 Read host file content
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/files/read?path=/etc/hosts
+Authorization: Bearer {{token}}
+
+### 14.2 Download directory tar.gz archive from node
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/nodes/{{nodeName}}/ssh/files/archive?path=/tmp/aerokube-demo
 Authorization: Bearer {{token}}

@@ -1,0 +1,75 @@
+### AeroKube Autoscaling, K8s RBAC, Quotas/Governance & Helm Releases API Examples
+### Set {{baseUrl}}, {{token}}, {{clusterId}} in your local HTTP client environment.
+
+### 1. List HorizontalPodAutoscalers (HPAs) & PodDisruptionBudgets (PDBs)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/hpas?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 1.1 List PDBs
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/pdbs?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 1.2 List ReplicaSets
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/replicasets?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 2. List Native Kubernetes RBAC resources (ServiceAccount / Role / ClusterRole / RoleBinding / ClusterRoleBinding)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/serviceaccounts?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 2.1 List ClusterRoles
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/clusterroles?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 2.2 List RoleBindings
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/rolebindings?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 3. List ResourceQuotas & LimitRanges
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/resourcequotas?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 3.1 List LimitRanges
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/limitranges?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 4. Scheduling & Admission Governance (PriorityClass / RuntimeClass / Lease / Webhooks)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/priorityclasses?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 4.1 List RuntimeClasses
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/runtimeclasses?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 4.2 List Leases (leader-election coordination.k8s.io/v1)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/kube-system/leases?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 4.3 List ValidatingWebhookConfigurations
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/validatingwebhookconfigurations?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 5. Helm Releases (decoded from Helm v3 release Secrets/ConfigMaps)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/helm-releases?page=1&page_size=20
+Authorization: Bearer {{token}}
+
+### 5.1 Get Helm Release detail (values, defaults, manifest, managed resources)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/helm-releases/{{releaseName}}
+Authorization: Bearer {{token}}
+
+### 5.2 Get Helm Release revision history
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/helm-releases/{{releaseName}}/history
+Authorization: Bearer {{token}}
+
+### 5.3 Rollback Helm Release
+POST {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/helm-releases/{{releaseName}}/rollback
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "revision": 1
+}
+
+### 5.4 Uninstall Helm Release
+DELETE {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/helm-releases/{{releaseName}}
+Authorization: Bearer {{token}}

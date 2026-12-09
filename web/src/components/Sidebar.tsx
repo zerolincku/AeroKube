@@ -14,7 +14,7 @@ import { UserMenu } from './UserMenu';
 import { CommandPalette } from './CommandPalette';
 import { useKeyboardShortcut } from '../hooks/use-keyboard-shortcut';
 
-const SIDEBAR_GROUPS = ['workspace', 'infra', 'workloads', 'extensions', 'resources', 'storage', 'governance', 'system'] as const;
+const SIDEBAR_GROUPS = ['workspace', 'infra', 'workloads', 'network', 'config', 'storage', 'extensions', 'clusterGovernance', 'governance', 'system'] as const;
 const ACTIVE_BTN_CLS = 'relative h-9 rounded-lg px-2.5 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:px-0 data-[active=true]:bg-primary/10 data-[active=true]:text-primary data-[active=true]:font-medium data-[active=true]:before:absolute data-[active=true]:before:left-0 data-[active=true]:before:top-2 data-[active=true]:before:bottom-2 data-[active=true]:before:w-[3px] data-[active=true]:before:rounded-full data-[active=true]:before:bg-primary';
 
 export default function Sidebar() {

@@ -156,31 +156,49 @@ type NodeCordonInput struct {
 	Unschedulable bool `json:"unschedulable"`
 }
 
+// NodeAttachedVolume 描述节点已挂接的存储卷条目（Node.status.volumesAttached）。
+type NodeAttachedVolume struct {
+	Name       string `json:"name"`
+	DevicePath string `json:"device_path"`
+}
+
 // ClusterNode 表示集群节点实时运行信息。
 type ClusterNode struct {
-	Name                   string            `json:"name"`
-	Roles                  []string          `json:"roles"`
-	Status                 string            `json:"status"`
-	Unschedulable          bool              `json:"unschedulable"`
-	Taints                 []NodeTaint       `json:"taints"`
-	InternalIP             string            `json:"internal_ip"`
-	KubeletVersion         string            `json:"kubelet_version"`
-	KubeProxyVersion       string            `json:"kube_proxy_version"`
-	ContainerRuntime       string            `json:"container_runtime"`
-	OSImage                string            `json:"os_image"`
-	OperatingSystem        string            `json:"operating_system"`
-	KernelVersion          string            `json:"kernel_version"`
-	Architecture           string            `json:"architecture"`
-	PodCount               int32             `json:"pod_count"`
-	PodCapacity            int64             `json:"pod_capacity"`
-	CPUCapacityMilli       int64             `json:"cpu_capacity_milli"`
-	CPUAllocatableMilli    int64             `json:"cpu_allocatable_milli"`
-	CPURequestedMilli      int64             `json:"cpu_requested_milli"`
-	MemoryCapacityBytes    int64             `json:"memory_capacity_bytes"`
-	MemoryAllocatableBytes int64             `json:"memory_allocatable_bytes"`
-	MemoryRequestedBytes   int64             `json:"memory_requested_bytes"`
-	Labels                 map[string]string `json:"labels"`
-	CreatedAt              time.Time         `json:"created_at"`
+	Name                   string               `json:"name"`
+	Roles                  []string             `json:"roles"`
+	Status                 string               `json:"status"`
+	Unschedulable          bool                 `json:"unschedulable"`
+	MemoryPressure         bool                 `json:"memory_pressure"`
+	DiskPressure           bool                 `json:"disk_pressure"`
+	PIDPressure            bool                 `json:"pid_pressure"`
+	NetworkUnavailable     bool                 `json:"network_unavailable"`
+	Taints                 []NodeTaint          `json:"taints"`
+	InternalIP             string               `json:"internal_ip"`
+	KubeletVersion         string               `json:"kubelet_version"`
+	KubeProxyVersion       string               `json:"kube_proxy_version"`
+	ContainerRuntime       string               `json:"container_runtime"`
+	OSImage                string               `json:"os_image"`
+	OperatingSystem        string               `json:"operating_system"`
+	KernelVersion          string               `json:"kernel_version"`
+	Architecture           string               `json:"architecture"`
+	PodCount               int32                `json:"pod_count"`
+	PodCapacity            int64                `json:"pod_capacity"`
+	CPUCapacityMilli       int64                `json:"cpu_capacity_milli"`
+	CPUAllocatableMilli    int64                `json:"cpu_allocatable_milli"`
+	CPURequestedMilli      int64                `json:"cpu_requested_milli"`
+	CPULimitMilli          int64                `json:"cpu_limit_milli"`
+	MemoryCapacityBytes    int64                `json:"memory_capacity_bytes"`
+	MemoryAllocatableBytes int64                `json:"memory_allocatable_bytes"`
+	MemoryRequestedBytes   int64                `json:"memory_requested_bytes"`
+	MemoryLimitBytes       int64                `json:"memory_limit_bytes"`
+	ExtendedCapacity       map[string]string    `json:"extended_capacity,omitempty"`
+	ExtendedAllocatable    map[string]string    `json:"extended_allocatable,omitempty"`
+	ExtendedRequested      map[string]string    `json:"extended_requested,omitempty"`
+	VolumesAttached        []NodeAttachedVolume `json:"volumes_attached,omitempty"`
+	VolumesInUse           []string             `json:"volumes_in_use,omitempty"`
+	Labels                 map[string]string    `json:"labels"`
+	Annotations            map[string]string    `json:"annotations,omitempty"`
+	CreatedAt              time.Time            `json:"created_at"`
 }
 
 // NodeAddress 描述节点网络地址条目（InternalIP / ExternalIP / Hostname 等）。
@@ -199,25 +217,29 @@ type NodeCondition struct {
 	LastTransitionTime time.Time `json:"last_transition_time,omitempty"`
 }
 
-// ClusterNodeDetail 表示单个集群节点的完整详情与干净 YAML。
+// NodeImage 描述 kubelet 通过 Node.status.images 上报的节点缓存镜像条目。
+type NodeImage struct {
+	Names     []string `json:"names"`
+	SizeBytes int64    `json:"size_bytes"`
+}
+
+// ClusterNodeDetail 表示单个集群节点的完整详情、状态条件、网络存储信息、kubelet 上报镜像与干净 YAML。
 type ClusterNodeDetail struct {
 	ClusterNode
-	ExternalIP                    string            `json:"external_ip,omitempty"`
-	Hostname                      string            `json:"hostname,omitempty"`
-	Addresses                     []NodeAddress     `json:"addresses"`
-	PodCIDR                       string            `json:"pod_cidr,omitempty"`
-	PodCIDRs                      []string          `json:"pod_cidrs"`
-	ProviderID                    string            `json:"provider_id,omitempty"`
-	MachineID                     string            `json:"machine_id,omitempty"`
-	SystemUUID                    string            `json:"system_uuid,omitempty"`
-	BootID                        string            `json:"boot_id,omitempty"`
-	EphemeralStorageCapacityBytes int64             `json:"ephemeral_storage_capacity_bytes"`
-	EphemeralStorageAllocBytes    int64             `json:"ephemeral_storage_allocatable_bytes"`
-	CPULimitMilli                 int64             `json:"cpu_limit_milli"`
-	MemoryLimitBytes              int64             `json:"memory_limit_bytes"`
-	Conditions                    []NodeCondition   `json:"conditions"`
-	Annotations                   map[string]string `json:"annotations"`
-	YAML                          string            `json:"yaml"`
+	ExternalIP                    string          `json:"external_ip,omitempty"`
+	Hostname                      string          `json:"hostname,omitempty"`
+	Addresses                     []NodeAddress   `json:"addresses"`
+	PodCIDR                       string          `json:"pod_cidr,omitempty"`
+	PodCIDRs                      []string        `json:"pod_cidrs"`
+	ProviderID                    string          `json:"provider_id,omitempty"`
+	MachineID                     string          `json:"machine_id,omitempty"`
+	SystemUUID                    string          `json:"system_uuid,omitempty"`
+	BootID                        string          `json:"boot_id,omitempty"`
+	EphemeralStorageCapacityBytes int64           `json:"ephemeral_storage_capacity_bytes"`
+	EphemeralStorageAllocBytes    int64           `json:"ephemeral_storage_allocatable_bytes"`
+	Conditions                    []NodeCondition `json:"conditions"`
+	Images                        []NodeImage     `json:"images"`
+	YAML                          string          `json:"yaml"`
 }
 
 // NamespaceQuotaConfig 表示命名空间受管配额与默认限制配置。
@@ -249,6 +271,53 @@ type NamespaceQuotaUsage struct {
 	PodsUsed            int64 `json:"pods_used"`
 }
 
+// NamespaceCondition 描述命名空间状态条件（用于 Terminating 排障）。
+type NamespaceCondition struct {
+	Type               string     `json:"type"`
+	Status             string     `json:"status"`
+	Reason             string     `json:"reason,omitempty"`
+	Message            string     `json:"message,omitempty"`
+	LastTransitionTime *time.Time `json:"last_transition_time,omitempty"`
+}
+
+// NamespaceObjectCountQuota 描述 ResourceQuota 中单类对象数量配额与已用量。
+type NamespaceObjectCountQuota struct {
+	Resource string `json:"resource"`
+	Hard     int64  `json:"hard"`
+	Used     int64  `json:"used"`
+}
+
+// LimitRangeItem 描述 LimitRange 中的单条资源上下限与默认规则。
+type LimitRangeItem struct {
+	LimitRangeName       string            `json:"limit_range_name"`
+	Type                 string            `json:"type"`
+	Default              map[string]string `json:"default,omitempty"`
+	DefaultRequest       map[string]string `json:"default_request,omitempty"`
+	Min                  map[string]string `json:"min,omitempty"`
+	Max                  map[string]string `json:"max,omitempty"`
+	MaxLimitRequestRatio map[string]string `json:"max_limit_request_ratio,omitempty"`
+}
+
+// NamespaceResourceCount 描述命名空间内单类资源的计数与异常数。
+type NamespaceResourceCount struct {
+	Total    int `json:"total"`
+	Abnormal int `json:"abnormal,omitempty"`
+}
+
+// NamespaceResourceSummary 汇总命名空间内各类工作负载与网络存储配置资源的数量及异常统计。
+type NamespaceResourceSummary struct {
+	Deployments  NamespaceResourceCount `json:"deployments"`
+	StatefulSets NamespaceResourceCount `json:"statefulsets"`
+	DaemonSets   NamespaceResourceCount `json:"daemonsets"`
+	Jobs         NamespaceResourceCount `json:"jobs"`
+	CronJobs     NamespaceResourceCount `json:"cronjobs"`
+	Pods         NamespaceResourceCount `json:"pods"`
+	Services     NamespaceResourceCount `json:"services"`
+	PVCs         NamespaceResourceCount `json:"pvcs"`
+	Secrets      NamespaceResourceCount `json:"secrets"`
+	ConfigMaps   NamespaceResourceCount `json:"configmaps"`
+}
+
 // ClusterNamespace 表示集群原生命名空间列表项。
 type ClusterNamespace struct {
 	Name        string              `json:"name"`
@@ -258,6 +327,7 @@ type ClusterNamespace struct {
 	Status      string              `json:"status"`
 	IsSystem    bool                `json:"is_system"`
 	Labels      map[string]string   `json:"labels"`
+	PSALabels   map[string]string   `json:"psa_labels,omitempty"`
 	QuotaUsage  NamespaceQuotaUsage `json:"quota_usage"`
 	CreatedAt   time.Time           `json:"created_at"`
 }
@@ -265,9 +335,21 @@ type ClusterNamespace struct {
 // ClusterNamespaceDetail 表示原生命名空间详情与 YAML。
 type ClusterNamespaceDetail struct {
 	ClusterNamespace
-	Annotations  map[string]string    `json:"annotations"`
-	ManagedQuota NamespaceQuotaConfig `json:"managed_quota"`
-	YAML         string               `json:"yaml"`
+	Annotations       map[string]string           `json:"annotations"`
+	ManagedQuota      NamespaceQuotaConfig        `json:"managed_quota"`
+	Finalizers        []string                    `json:"finalizers,omitempty"`
+	Conditions        []NamespaceCondition        `json:"conditions,omitempty"`
+	StorageLimit      string                      `json:"storage_limit,omitempty"`
+	StorageUsed       string                      `json:"storage_used,omitempty"`
+	StorageLimitBytes int64                       `json:"storage_limit_bytes,omitempty"`
+	StorageUsedBytes  int64                       `json:"storage_used_bytes,omitempty"`
+	ObjectCounts      []NamespaceObjectCountQuota `json:"object_counts,omitempty"`
+	GPULimit          int64                       `json:"gpu_limit,omitempty"`
+	GPUUsed           int64                       `json:"gpu_used,omitempty"`
+	QuotaScopes       []string                    `json:"quota_scopes,omitempty"`
+	LimitRanges       []LimitRangeItem            `json:"limit_ranges,omitempty"`
+	ResourceSummary   *NamespaceResourceSummary   `json:"resource_summary,omitempty"`
+	YAML              string                      `json:"yaml"`
 }
 
 // NamespaceQuery 定义命名空间列表查询与过滤条件。
@@ -320,10 +402,11 @@ type NodeDrainResult struct {
 	FailedPods  []NodeDrainPodFailure `json:"failed_pods"`
 }
 
-// NodeMetadataInput 定义在线更新节点 Labels 与 Taints 的参数。
+// NodeMetadataInput 定义在线更新节点 Labels、Annotations 与 Taints 的参数。
 type NodeMetadataInput struct {
-	Labels *map[string]string `json:"labels,omitempty"`
-	Taints *[]NodeTaint       `json:"taints,omitempty"`
+	Labels      *map[string]string `json:"labels,omitempty"`
+	Annotations *map[string]string `json:"annotations,omitempty"`
+	Taints      *[]NodeTaint       `json:"taints,omitempty"`
 }
 
 // NodeSSHInput 定义直连节点 WebSSH 的认证与终端参数（支持自定义主机 IP 与加密凭证记忆）。

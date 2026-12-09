@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import NodeListPage from '@/pages/clusters/NodeListPage';
@@ -276,6 +276,10 @@ describe('Day-2 Ops: Nodes, Storage/Ingress, and Pod deletion', () => {
       conditions: [
         { type: 'Ready', status: 'True', reason: 'KubeletReady', message: 'kubelet is posting ready status' },
       ],
+      images: [
+        { names: ['docker.io/library/nginx:1.27', 'docker.io/library/nginx@sha256:def'], size_bytes: 188000000 },
+        { names: ['registry.k8s.io/pause:3.9'], size_bytes: 744000 },
+      ],
       created_at: '2026-11-01T08:30:00Z',
       yaml: 'apiVersion: v1\nkind: Node\nmetadata:\n  name: master-01\n',
     });
@@ -302,7 +306,7 @@ describe('Day-2 Ops: Nodes, Storage/Ingress, and Pod deletion', () => {
       page: 1,
       page_size: 100,
     });
-    vi.spyOn(k8sResourcesApi, 'listEvents').mockResolvedValue({
+    const nodeEventsSpy = vi.spyOn(clustersApi, 'listNodeEvents').mockResolvedValue({
       items: [
         {
           name: 'ev-node-1',
@@ -339,24 +343,34 @@ describe('Day-2 Ops: Nodes, Storage/Ingress, and Pod deletion', () => {
       expect(getNodeSpy).toHaveBeenCalledWith(sampleCluster.id, 'master-01');
     });
 
-    expect(await screen.findByText('Ubuntu 24.04.1 LTS')).toBeInTheDocument();
-    expect(screen.getByText('linux')).toBeInTheDocument();
-    expect(screen.getByText('6.8.0-45-generic')).toBeInTheDocument();
-    expect(screen.getByText('containerd://1.7.20')).toBeInTheDocument();
-    expect(screen.getAllByText('v1.31.2').length).toBeGreaterThanOrEqual(2);
-    expect(screen.getByText('amd64')).toBeInTheDocument();
-    expect(screen.getByText('10.244.0.0/24')).toBeInTheDocument();
-    expect(screen.getByText('KubeletReady')).toBeInTheDocument();
-    expect(screen.getByText('k3s.io/node-args')).toBeInTheDocument();
-    const expandBtn = screen.getByRole('button', { name: /Expand|展开/i });
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('Ubuntu 24.04.1 LTS')).toBeInTheDocument();
+    expect(within(dialog).getByText('linux')).toBeInTheDocument();
+    expect(within(dialog).getByText('6.8.0-45-generic')).toBeInTheDocument();
+    expect(within(dialog).getByText('containerd://1.7.20')).toBeInTheDocument();
+    expect(within(dialog).getAllByText('v1.31.2').length).toBeGreaterThanOrEqual(2);
+    expect(within(dialog).getByText('amd64')).toBeInTheDocument();
+    expect(within(dialog).getByText('10.244.0.0/24')).toBeInTheDocument();
+    expect(within(dialog).getByText('KubeletReady')).toBeInTheDocument();
+    expect(within(dialog).getByText('k3s.io/node-args')).toBeInTheDocument();
+    const expandBtn = within(dialog).getByRole('button', { name: /Expand|展开/i });
     await user.click(expandBtn);
-    expect(screen.getByRole('button', { name: /Collapse|收起/i })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Collapse|收起/i })).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: /Pods|容器组/i }));
     expect(await screen.findByText('coredns-01')).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: /Events|事件/i }));
     expect(await screen.findByText('Node master-01 status is now: NodeReady')).toBeInTheDocument();
+    expect(nodeEventsSpy).toHaveBeenCalledWith(sampleCluster.id, 'master-01', expect.objectContaining({ page: 1 }));
+
+    await user.click(screen.getByRole('tab', { name: /Images|镜像/i }));
+    expect(await screen.findByText('docker.io/library/nginx:1.27')).toBeInTheDocument();
+    expect(screen.getByText('registry.k8s.io/pause:3.9')).toBeInTheDocument();
+    expect(screen.getByText(/Node\.status\.images/)).toBeInTheDocument();
+    await user.type(screen.getByRole('textbox', { name: /Search image|搜索镜像/i }), 'pause');
+    expect(screen.queryByText('docker.io/library/nginx:1.27')).not.toBeInTheDocument();
+    expect(screen.getByText('registry.k8s.io/pause:3.9')).toBeInTheDocument();
 
     await user.click(screen.getByRole('tab', { name: /YAML/i }));
     expect(await screen.findByText('apiVersion')).toBeInTheDocument();

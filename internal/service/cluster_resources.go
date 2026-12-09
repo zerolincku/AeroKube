@@ -195,14 +195,6 @@ func applyScopedResource[Raw, Out any](
 	return conv(detail), nil
 }
 
-func applyYAMLResource[Raw, Out any](
-	ctx context.Context, s *ClusterService, clusterID, namespace, name, plural, kind string,
-	op func(kubernetes.Interface) (Raw, error), conv func(Raw) Out, cacheRes ...kubeclient.CacheResource,
-) (Out, error) {
-	return applyScopedResource(ctx, s, clusterID, namespace, name, plural, kind, "resources.yaml.apply",
-		func(c kubernetes.Interface) (Raw, map[string]any, error) { d, err := op(c); return d, nil, err }, conv, cacheRes...)
-}
-
 // ListWorkloads 查询命名空间下指定类型的工作负载分页列表。
 func (s *ClusterService) ListWorkloads(ctx context.Context, clusterID, namespace, kindRaw string, query model.ResourceListQuery) (model.RBACPage[model.WorkloadItem], error) {
 	kind, err := kubeclient.NormalizeWorkloadKind(kindRaw)
@@ -294,11 +286,7 @@ func filterTopologyByScope(result model.WorkloadTopology, clusterID string, scop
 }
 
 func toModelTopology(topo kubeclient.WorkloadTopology) model.WorkloadTopology {
-	return model.WorkloadTopology{
-		RootID: topo.RootID,
-		Nodes:  mapSlice(topo.Nodes, func(n kubeclient.TopologyNode) model.TopologyNode { return model.TopologyNode(n) }),
-		Edges:  mapSlice(topo.Edges, func(e kubeclient.TopologyEdge) model.TopologyEdge { return model.TopologyEdge(e) }),
-	}
+	return ToModelWorkloadTopology(topo)
 }
 
 func (s *ClusterService) mutateWorkload(
@@ -391,13 +379,7 @@ func (s *ClusterService) GetPod(ctx context.Context, clusterID, namespace, podNa
 	return getScopedResource(ctx, s, clusterID, namespace,
 		func(c kubernetes.Interface) (kubeclient.PodDetail, error) {
 			return kubeclient.GetPod(ctx, c, namespace, podName)
-		},
-		func(d kubeclient.PodDetail) model.PodDetail {
-			return model.PodDetail{
-				PodItem: toModelPodItem(d.PodSummary), Annotations: nonNilMap(d.Annotations),
-				Conditions: toModelConditions(d.Conditions), Reason: d.Reason, Message: d.Message, YAML: d.YAML,
-			}
-		})
+		}, ToModelPodDetail)
 }
 
 // GetPodLogs 拉取 Pod 容器日志。
@@ -627,47 +609,47 @@ func (s *ClusterService) DeleteStorageClass(ctx context.Context, clusterID, name
 		func(c kubernetes.Interface) error { return kubeclient.DeleteStorageClass(ctx, c, name) }, kubeclient.CacheResourceStorageClasses)
 }
 
-// ApplyServiceYAML 在线更新 Service YAML 并记录审计。
+// ApplyServiceYAML 在线更新 Service YAML（支持 Dry-Run）并记录审计。
 func (s *ClusterService) ApplyServiceYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.ServiceDetail, error) {
-	return applyYAMLResource(ctx, s, clusterID, namespace, name, "services", "Service",
+	return applyYAMLDryRunAware(ctx, s, clusterID, namespace, name, "services", "Service", in.DryRun,
 		func(c kubernetes.Interface) (kubeclient.ServiceDetail, error) {
-			return kubeclient.ApplyServiceYAML(ctx, c, namespace, name, in.YAML)
+			return kubeclient.ApplyServiceYAML(ctx, c, namespace, name, in.YAML, in.DryRun)
 		},
-		toModelServiceDetail, kubeclient.CacheResourceServices)
+		ToModelServiceDetail, kubeclient.CacheResourceServices)
 }
 
-// ApplyIngressYAML 在线更新 Ingress YAML 并记录审计。
+// ApplyIngressYAML 在线更新 Ingress YAML（支持 Dry-Run）并记录审计。
 func (s *ClusterService) ApplyIngressYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.IngressDetail, error) {
-	return applyYAMLResource(ctx, s, clusterID, namespace, name, "ingresses", "Ingress",
+	return applyYAMLDryRunAware(ctx, s, clusterID, namespace, name, "ingresses", "Ingress", in.DryRun,
 		func(c kubernetes.Interface) (kubeclient.IngressDetail, error) {
-			return kubeclient.ApplyIngressYAML(ctx, c, namespace, name, in.YAML)
+			return kubeclient.ApplyIngressYAML(ctx, c, namespace, name, in.YAML, in.DryRun)
 		},
-		toModelIngressDetail, kubeclient.CacheResourceIngresses)
+		ToModelIngressDetail, kubeclient.CacheResourceIngresses)
 }
 
-// ApplyConfigMapYAML 在线更新 ConfigMap YAML 并记录审计。
+// ApplyConfigMapYAML 在线更新 ConfigMap YAML（支持 Dry-Run）并记录审计。
 func (s *ClusterService) ApplyConfigMapYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.ConfigMapDetail, error) {
-	return applyYAMLResource(ctx, s, clusterID, namespace, name, "configmaps", "ConfigMap",
+	return applyYAMLDryRunAware(ctx, s, clusterID, namespace, name, "configmaps", "ConfigMap", in.DryRun,
 		func(c kubernetes.Interface) (kubeclient.ConfigMapDetail, error) {
-			return kubeclient.ApplyConfigMapYAML(ctx, c, namespace, name, in.YAML)
+			return kubeclient.ApplyConfigMapYAML(ctx, c, namespace, name, in.YAML, in.DryRun)
 		},
-		toModelConfigMapDetail, kubeclient.CacheResourceConfigMaps)
+		ToModelConfigMapDetail, kubeclient.CacheResourceConfigMaps)
 }
 
-// UpdateConfigMapData 可视化更新 ConfigMap 键值对并记录审计。
+// UpdateConfigMapData 可视化更新 ConfigMap 键值对（含可选 binary_data）并记录审计。
 func (s *ClusterService) UpdateConfigMapData(ctx context.Context, clusterID, namespace, name string, in model.ResourceDataInput) (model.ConfigMapDetail, error) {
 	return applyScopedResource(ctx, s, clusterID, namespace, name, "configmaps", "ConfigMap", "resources.config.update",
 		func(c kubernetes.Interface) (kubeclient.ConfigMapDetail, map[string]any, error) {
-			d, err := kubeclient.UpdateConfigMapData(ctx, c, namespace, name, in.Data)
-			return d, map[string]any{"keys_count": len(d.Data)}, err
-		}, toModelConfigMapDetail, kubeclient.CacheResourceConfigMaps)
+			d, err := kubeclient.UpdateConfigMapData(ctx, c, namespace, name, in.Data, in.BinaryData)
+			return d, map[string]any{"keys_count": len(d.Data) + len(d.BinaryData)}, err
+		}, ToModelConfigMapDetail, kubeclient.CacheResourceConfigMaps)
 }
 
-// ApplySecretYAML 在线更新 Secret YAML 并记录审计。
+// ApplySecretYAML 在线更新 Secret YAML（支持 Dry-Run）并记录审计。
 func (s *ClusterService) ApplySecretYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.SecretDetail, error) {
-	return applyYAMLResource(ctx, s, clusterID, namespace, name, "secrets", "Secret",
+	return applyYAMLDryRunAware(ctx, s, clusterID, namespace, name, "secrets", "Secret", in.DryRun,
 		func(c kubernetes.Interface) (kubeclient.SecretDetail, error) {
-			return kubeclient.ApplySecretYAML(ctx, c, namespace, name, in.YAML)
+			return kubeclient.ApplySecretYAML(ctx, c, namespace, name, in.YAML, in.DryRun)
 		},
 		toModelSecretDetail)
 }
@@ -681,20 +663,20 @@ func (s *ClusterService) UpdateSecretData(ctx context.Context, clusterID, namesp
 		}, toModelSecretDetail)
 }
 
-// ApplyPVCYAML 在线更新 PVC YAML 并记录审计。
+// ApplyPVCYAML 在线更新 PVC YAML（支持 Dry-Run）并记录审计。
 func (s *ClusterService) ApplyPVCYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.PVCDetail, error) {
-	return applyYAMLResource(ctx, s, clusterID, namespace, name, "pvcs", "PVC",
+	return applyYAMLDryRunAware(ctx, s, clusterID, namespace, name, "pvcs", "PVC", in.DryRun,
 		func(c kubernetes.Interface) (kubeclient.PVCDetail, error) {
-			return kubeclient.ApplyPVCYAML(ctx, c, namespace, name, in.YAML)
+			return kubeclient.ApplyPVCYAML(ctx, c, namespace, name, in.YAML, in.DryRun)
 		},
-		toModelPVCDetail, kubeclient.CacheResourcePVCs)
+		ToModelPVCDetail, kubeclient.CacheResourcePVCs)
 }
 
-// ApplyStorageClassYAML 在线更新 StorageClass YAML 并记录审计。
+// ApplyStorageClassYAML 在线更新 StorageClass YAML（支持 Dry-Run）并记录审计。
 func (s *ClusterService) ApplyStorageClassYAML(ctx context.Context, clusterID, name string, in model.ResourceYAMLInput) (model.StorageClassDetail, error) {
-	return applyYAMLResource(ctx, s, clusterID, "", name, "storageclasses", "StorageClass",
+	return applyYAMLDryRunAware(ctx, s, clusterID, "", name, "storageclasses", "StorageClass", in.DryRun,
 		func(c kubernetes.Interface) (kubeclient.StorageClassDetail, error) {
-			return kubeclient.ApplyStorageClassYAML(ctx, c, name, in.YAML)
+			return kubeclient.ApplyStorageClassYAML(ctx, c, name, in.YAML, in.DryRun)
 		},
 		toModelStorageClassDetail, kubeclient.CacheResourceStorageClasses)
 }
@@ -725,7 +707,7 @@ func (s *ClusterService) DrainNode(ctx context.Context, clusterID, nodeName stri
 	}, nil
 }
 
-// UpdateNodeMetadata 在线更新节点的 Labels 与 Taints 并写入审计日志。
+// UpdateNodeMetadata 在线更新节点的 Labels、Annotations 与 Taints 并写入审计日志。
 func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, nodeName string, in model.NodeMetadataInput) (model.ClusterNode, error) {
 	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
 		return model.ClusterNode{}, err
@@ -739,15 +721,15 @@ func (s *ClusterService) UpdateNodeMetadata(ctx context.Context, clusterID, node
 		list := mapSlice(*in.Taints, func(t model.NodeTaint) kubeclient.NodeTaint { return kubeclient.NodeTaint(t) })
 		kubeTaints = &list
 	}
-	updated, err := kubeclient.UpdateNodeMetadata(ctx, client, nodeName, in.Labels, kubeTaints)
+	updated, err := kubeclient.UpdateNodeMetadataWithAnnotations(ctx, client, nodeName, in.Labels, in.Annotations, kubeTaints)
 	if err != nil {
 		return model.ClusterNode{}, mapResourceErr(err)
 	}
 	s.invalidateHandleCache(cluster, "", kubeclient.CacheResourceNodes)
 	_ = s.store.RecordAudit(ctx, "clusters.node.update", fmt.Sprintf("%s/%s", cluster.Code, nodeName), map[string]any{
-		"target_snapshot": map[string]any{"cluster": cluster.Code, "node": nodeName, "taints_count": len(updated.Taints), "labels_count": len(updated.Labels)},
+		"target_snapshot": map[string]any{"cluster": cluster.Code, "node": nodeName, "taints_count": len(updated.Taints), "labels_count": len(updated.Labels), "annotations_count": len(updated.Annotations)},
 	})
-	return toModelClusterNode(updated), nil
+	return ToModelClusterNode(updated), nil
 }
 
 func requiredApplyPermission(gvk schema.GroupVersionKind, isClusterScoped bool) string {
@@ -766,14 +748,22 @@ func requiredApplyPermission(gvk schema.GroupVersionKind, isClusterScoped bool) 
 			return "resources.write"
 		}
 	}
-	if group == "rbac.authorization.k8s.io" {
+	if group == "rbac.authorization.k8s.io" || (group == "coordination.k8s.io" && kind == "lease") {
 		return "clusters.write"
 	}
 	if isClusterScoped {
-		if group == "storage.k8s.io" && kind == "storageclass" {
+		switch {
+		case group == "storage.k8s.io" && (kind == "storageclass" || kind == "csidriver"):
 			return "resources.write"
+		case group == "networking.k8s.io" && kind == "ingressclass":
+			return "resources.write"
+		case group == "snapshot.storage.k8s.io" && kind == "volumesnapshotclass":
+			return "resources.write"
+		case group == "gateway.networking.k8s.io" && kind == "gatewayclass":
+			return "resources.write"
+		default:
+			return "clusters.write"
 		}
-		return "clusters.write"
 	}
 	if group == "apps" || group == "batch" || group == "autoscaling" || (group == "policy" && kind == "poddisruptionbudget") {
 		return "workloads.write"
@@ -838,10 +828,17 @@ func (s *ClusterService) ApplyClusterYAML(ctx context.Context, clusterID string,
 		refs = append(refs, ref)
 	}
 	if !input.DryRun {
+		invalidateCRD := false
 		for _, it := range res.Items {
 			if cacheRes := appliedCacheResources(it.Kind); len(cacheRes) > 0 {
 				s.invalidateHandleCache(cluster, it.Namespace, cacheRes...)
 			}
+			if strings.EqualFold(it.Kind, "CustomResourceDefinition") && strings.HasPrefix(strings.ToLower(it.APIVersion), "apiextensions.k8s.io/") {
+				invalidateCRD = true
+			}
+		}
+		if invalidateCRD {
+			s.InvalidateCRDCache(clusterID)
 		}
 		_ = s.store.RecordAudit(ctx, "resources.yaml.apply", cluster.Code, map[string]any{"target_snapshot": map[string]any{"cluster": cluster.Code, "resources": refs}})
 	}
@@ -906,15 +903,7 @@ func toModelWorkloadItem(w kubeclient.WorkloadSummary) model.WorkloadItem {
 }
 
 func toModelWorkloadDetail(d kubeclient.WorkloadDetail) model.WorkloadDetail {
-	return model.WorkloadDetail{
-		WorkloadItem: toModelWorkloadItem(d.WorkloadSummary), Annotations: nonNilMap(d.Annotations),
-		Containers: mapSlice(d.Containers, func(c kubeclient.WorkloadContainerSpec) model.WorkloadContainerSpec {
-			m := model.WorkloadContainerSpec(c)
-			m.Ports = nonNilSlice(m.Ports)
-			return m
-		}),
-		Conditions: toModelConditions(d.Conditions), YAML: d.YAML,
-	}
+	return ToModelWorkloadDetail(d)
 }
 
 func toModelPodItem(p kubeclient.PodSummary) model.PodItem {
@@ -923,8 +912,8 @@ func toModelPodItem(p kubeclient.PodSummary) model.PodItem {
 		ReadyContainers: p.ReadyContainers, TotalContainers: p.TotalContainers, Restarts: p.Restarts,
 		PodIP: p.PodIP, HostIP: p.HostIP, NodeName: p.NodeName, QoSClass: p.QoSClass, OwnerKind: p.OwnerKind, OwnerName: p.OwnerName,
 		CPURequestMilli: p.CPURequestMilli, CPULimitMilli: p.CPULimitMilli, MemoryRequestBytes: p.MemoryRequestBytes, MemoryLimitBytes: p.MemoryLimitBytes,
-		Containers: mapSlice(p.Containers, func(c kubeclient.PodContainerStatus) model.PodContainerStatus { return model.PodContainerStatus(c) }),
-		Labels:     nonNilMap(p.Labels), CreatedAt: p.CreatedAt,
+		Containers:         mapSlice(p.Containers, ToModelPodContainerStatus),
+		Labels:             nonNilMap(p.Labels), CreatedAt: p.CreatedAt,
 	}
 }
 
@@ -941,12 +930,7 @@ func toModelServiceItem(svc kubeclient.ServiceSummary) model.ServiceItem {
 }
 
 func toModelServiceDetail(d kubeclient.ServiceDetail) model.ServiceDetail {
-	return model.ServiceDetail{
-		ServiceItem: toModelServiceItem(d.ServiceSummary), SessionAffinity: d.SessionAffinity, Annotations: nonNilMap(d.Annotations), YAML: d.YAML,
-		Endpoints: mapSlice(d.Endpoints, func(ep kubeclient.ServiceEndpointAddress) model.ServiceEndpointAddress {
-			return model.ServiceEndpointAddress(ep)
-		}),
-	}
+	return ToModelServiceDetail(d)
 }
 
 func toModelConfigMapItem(cm kubeclient.ConfigMapSummary) model.ConfigMapItem {
@@ -956,7 +940,7 @@ func toModelConfigMapItem(cm kubeclient.ConfigMapSummary) model.ConfigMapItem {
 }
 
 func toModelConfigMapDetail(d kubeclient.ConfigMapDetail) model.ConfigMapDetail {
-	return model.ConfigMapDetail{ConfigMapItem: toModelConfigMapItem(d.ConfigMapSummary), Annotations: nonNilMap(d.Annotations), Data: nonNilMap(d.Data), YAML: d.YAML}
+	return ToModelConfigMapDetail(d)
 }
 
 func toModelSecretItem(sec kubeclient.SecretSummary) model.SecretItem {
@@ -978,7 +962,7 @@ func toModelIngressItem(ing kubeclient.IngressSummary) model.IngressItem {
 }
 
 func toModelIngressDetail(d kubeclient.IngressDetail) model.IngressDetail {
-	return model.IngressDetail{IngressItem: toModelIngressItem(d.IngressSummary), TLSHosts: nonNilSlice(d.TLSHosts), Annotations: nonNilMap(d.Annotations), YAML: d.YAML}
+	return ToModelIngressDetail(d)
 }
 
 func toModelPVCItem(pvc kubeclient.PVCSummary) model.PVCItem {
@@ -988,7 +972,7 @@ func toModelPVCItem(pvc kubeclient.PVCSummary) model.PVCItem {
 }
 
 func toModelPVCDetail(d kubeclient.PVCDetail) model.PVCDetail {
-	return model.PVCDetail{PVCItem: toModelPVCItem(d.PVCSummary), Annotations: nonNilMap(d.Annotations), YAML: d.YAML}
+	return ToModelPVCDetail(d)
 }
 
 func toModelStorageClassItem(sc kubeclient.StorageClassSummary) model.StorageClassItem {
@@ -1005,44 +989,11 @@ func toModelStorageClassDetail(d kubeclient.StorageClassDetail) model.StorageCla
 }
 
 func toModelClusterNode(n kubeclient.NodeSummary) model.ClusterNode {
-	return model.ClusterNode{
-		Name: n.Name, Roles: nonNilSlice(n.Roles), Status: n.Status, Unschedulable: n.Unschedulable,
-		Taints:           mapSlice(n.Taints, func(t kubeclient.NodeTaint) model.NodeTaint { return model.NodeTaint(t) }),
-		InternalIP:       n.InternalIP,
-		KubeletVersion:   n.KubeletVersion,
-		KubeProxyVersion: n.KubeProxyVersion,
-		ContainerRuntime: n.ContainerRuntime,
-		OSImage:          n.OSImage,
-		OperatingSystem:  n.OperatingSystem,
-		KernelVersion:    n.KernelVersion,
-		Architecture:     n.Architecture,
-		PodCount:         n.PodCount, PodCapacity: n.PodCapacity,
-		CPUCapacityMilli: n.CPUCapacityMilli, CPUAllocatableMilli: n.CPUAllocatableMilli, CPURequestedMilli: n.CPURequestedMilli,
-		MemoryCapacityBytes: n.MemoryCapacityBytes, MemoryAllocatableBytes: n.MemoryAllocatableBytes, MemoryRequestedBytes: n.MemoryRequestedBytes,
-		Labels: nonNilMap(n.Labels), CreatedAt: n.CreatedAt,
-	}
+	return ToModelClusterNode(n)
 }
 
 func toModelClusterNodeDetail(d kubeclient.NodeDetail) model.ClusterNodeDetail {
-	return model.ClusterNodeDetail{
-		ClusterNode:                   toModelClusterNode(d.NodeSummary),
-		ExternalIP:                    d.ExternalIP,
-		Hostname:                      d.Hostname,
-		Addresses:                     mapSlice(d.Addresses, func(a kubeclient.NodeAddress) model.NodeAddress { return model.NodeAddress(a) }),
-		PodCIDR:                       d.PodCIDR,
-		PodCIDRs:                      nonNilSlice(d.PodCIDRs),
-		ProviderID:                    d.ProviderID,
-		MachineID:                     d.MachineID,
-		SystemUUID:                    d.SystemUUID,
-		BootID:                        d.BootID,
-		EphemeralStorageCapacityBytes: d.EphemeralStorageCapacityBytes,
-		EphemeralStorageAllocBytes:    d.EphemeralStorageAllocBytes,
-		CPULimitMilli:                 d.CPULimitMilli,
-		MemoryLimitBytes:              d.MemoryLimitBytes,
-		Conditions:                    mapSlice(d.Conditions, func(c kubeclient.NodeCondition) model.NodeCondition { return model.NodeCondition(c) }),
-		Annotations:                   nonNilMap(d.Annotations),
-		YAML:                          d.YAML,
-	}
+	return ToModelClusterNodeDetail(d)
 }
 
 var resourceErrMessages = []struct {
@@ -1094,6 +1045,8 @@ func matchesPodStatusFilter(item model.PodItem, statusFilter string) bool {
 		return false
 	}
 	switch statusFilter {
+	case "notready":
+		return status == "notready"
 	case "succeeded", "completed":
 		return status == "completed" || status == "succeeded" || strings.EqualFold(item.Phase, "Succeeded")
 	case "pending":

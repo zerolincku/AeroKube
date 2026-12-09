@@ -20,9 +20,17 @@ export function formatBytes(bytes: number): string {
   return `${value >= 100 || Number.isInteger(value) ? Math.round(value) : value.toFixed(1)} ${units[idx]}`;
 }
 
-export function calcUsagePercent(used: number, total: number): number {
+export function calcUsagePercent(used: number, total: number, options?: { clamp?: boolean }): number {
   if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) return 0;
-  return Math.min(100, Math.max(0, Math.round((used / total) * 100)));
+  const raw = Math.round((used / total) * 100);
+  if (options?.clamp === false) {
+    return Math.max(0, raw);
+  }
+  return Math.min(100, Math.max(0, raw));
+}
+
+export function calcOversubscriptionPercent(limit: number, allocatable: number): number {
+  return calcUsagePercent(limit, allocatable, { clamp: false });
 }
 
 export function progressVariantForPercent(pct: number): 'default' | 'warning' | 'destructive' {

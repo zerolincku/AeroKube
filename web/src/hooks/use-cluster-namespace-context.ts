@@ -45,7 +45,8 @@ async function fetchClusterNamespaces(clusterId: string): Promise<ClusterNamespa
   return req;
 }
 
-export function useClusterNamespaceContext() {
+export function useClusterNamespaceContext(options?: { loadNamespaces?: boolean }) {
+  const loadNamespaces = options?.loadNamespaces ?? true;
   const [searchParams, setSearchParams] = useSearchParams();
   const activeClusterId = useStore((s) => s.activeClusterId);
   const activeNamespace = useStore((s) => s.activeNamespace);
@@ -53,6 +54,7 @@ export function useClusterNamespaceContext() {
 
   const [clusters, setClusters] = useState<Cluster[]>([]);
   const [clustersLoaded, setClustersLoaded] = useState(false);
+  const [clustersError, setClustersError] = useState<string | null>(null);
   const [namespaces, setNamespaces] = useState<ClusterNamespace[]>([]);
   const [namespacesLoading, setNamespacesLoading] = useState(false);
 
@@ -70,6 +72,7 @@ export function useClusterNamespaceContext() {
       .then((enabled) => {
         if (!active) return;
         setClusters(enabled);
+        setClustersError(null);
         setClustersLoaded(true);
         if (!enabled.length) return;
         const cur = searchParamsRef.current;
@@ -84,16 +87,24 @@ export function useClusterNamespaceContext() {
         const targetNs = cur.get('namespace') || (remembered ? memNs || ALL_NAMESPACES : ALL_NAMESPACES);
         const next = new URLSearchParams(cur);
         next.set('cluster', preferred.id);
-        next.set('namespace', targetNs);
+        if (loadNamespaces || cur.get('namespace')) {
+          next.set('namespace', targetNs);
+        }
         setActiveClusterContext(preferred.id, targetNs);
         setSearchParams(next, { replace: true });
       })
-      .catch(() => { if (active) { setClusters([]); setClustersLoaded(true); } });
+      .catch((err) => {
+        if (active) {
+          setClusters([]);
+          setClustersError(err instanceof Error ? err.message : String(err));
+          setClustersLoaded(true);
+        }
+      });
     return () => { active = false; };
-  }, [setActiveClusterContext, setSearchParams]);
+  }, [loadNamespaces, setActiveClusterContext, setSearchParams]);
 
   useEffect(() => {
-    if (!selectedClusterId) return;
+    if (!loadNamespaces || !selectedClusterId) return;
     let active = true;
     queueMicrotask(() => { if (active) setNamespacesLoading(true); });
     fetchClusterNamespaces(selectedClusterId)
@@ -114,15 +125,15 @@ export function useClusterNamespaceContext() {
       })
       .catch(() => { if (active) { setNamespaces([]); setNamespacesLoading(false); } });
     return () => { active = false; };
-  }, [selectedClusterId, setActiveClusterContext, setSearchParams]);
+  }, [loadNamespaces, selectedClusterId, setActiveClusterContext, setSearchParams]);
 
   const setClusterId = useCallback((clusterId: string) => {
     const next = new URLSearchParams(searchParamsRef.current);
     next.set('cluster', clusterId);
-    next.set('namespace', ALL_NAMESPACES);
+    if (loadNamespaces) next.set('namespace', ALL_NAMESPACES);
     setActiveClusterContext(clusterId, ALL_NAMESPACES);
     setSearchParams(next);
-  }, [setActiveClusterContext, setSearchParams]);
+  }, [loadNamespaces, setActiveClusterContext, setSearchParams]);
 
   const setNamespace = useCallback((namespace: string) => {
     const next = new URLSearchParams(searchParamsRef.current);
@@ -131,5 +142,15 @@ export function useClusterNamespaceContext() {
     setSearchParams(next);
   }, [selectedClusterId, setActiveClusterContext, setSearchParams]);
 
-  return { clusters, clustersLoaded, namespaces, namespacesLoading, selectedClusterId, selectedNamespace, setClusterId, setNamespace };
+  return {
+    clusters,
+    clustersLoaded,
+    clustersError,
+    namespaces,
+    namespacesLoading,
+    selectedClusterId,
+    selectedNamespace,
+    setClusterId,
+    setNamespace,
+  };
 }

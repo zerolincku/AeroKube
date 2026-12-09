@@ -1,9 +1,13 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Box, FileText, Globe, HardDrive, KeyRound, Layers, Network, Puzzle, RefreshCw, Server, ZoomIn, ZoomOut } from 'lucide-react';
+import {
+  Activity, AlertTriangle, Box, FileText, Globe, HardDrive, KeyRound, Layers,
+  Maximize2, Network, Puzzle, RefreshCw, Scale, Search, Server, ShieldCheck, ZoomIn, ZoomOut,
+} from 'lucide-react';
 import { k8sResourcesApi, type TopologyNode, type WorkloadKind, type WorkloadTopology } from '@/api/modules/k8sResources';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { TopologyNodeInspectorSheet } from './TopologyNodeInspectorSheet';
 
 interface WorkloadTopologyGraphProps {
@@ -13,31 +17,70 @@ interface WorkloadTopologyGraphProps {
 }
 
 const NODE_W = 184, NODE_H = 66, COL_GAP = 64, ROW_GAP = 18, PAD_X = 20, PAD_Y = 36;
-const STATUS_DOT: Record<string, string> = { healthy: 'bg-emerald-500', warning: 'bg-amber-500', error: 'bg-rose-500' };
+const STATUS_DOT: Record<string, string> = {
+  healthy: 'bg-emerald-500',
+  warning: 'bg-amber-500',
+  error: 'bg-rose-500',
+  neutral: 'bg-slate-400',
+};
 const LAYER_KEYS = ['ingress', 'service', 'workload', 'controller', 'pod'] as const;
 
 function kindIcon(kind: string) {
   switch (kind) {
-    case 'Ingress': return <Globe className="h-3.5 w-3.5 text-sky-500" />;
-    case 'Service': return <Network className="h-3.5 w-3.5 text-indigo-500" />;
-    case 'Deployment': case 'StatefulSet': case 'DaemonSet': case 'Job': case 'CronJob': case 'ReplicaSet':
+    case 'Ingress':
+    case 'Gateway':
+    case 'GatewayClass':
+    case 'HTTPRoute':
+    case 'GRPCRoute':
+    case 'TCPRoute':
+    case 'TLSRoute':
+      return <Globe className="h-3.5 w-3.5 text-sky-500" />;
+    case 'Service':
+      return <Network className="h-3.5 w-3.5 text-indigo-500" />;
+    case 'Deployment':
+    case 'StatefulSet':
+    case 'DaemonSet':
+    case 'Job':
+    case 'CronJob':
+    case 'ReplicaSet':
       return <Layers className="h-3.5 w-3.5 text-primary" />;
-    case 'Pod': return <Box className="h-3.5 w-3.5 text-emerald-500" />;
-    case 'ConfigMap': return <FileText className="h-3.5 w-3.5 text-amber-500" />;
-    case 'Secret': return <KeyRound className="h-3.5 w-3.5 text-rose-500" />;
-    case 'PVC': return <HardDrive className="h-3.5 w-3.5 text-violet-500" />;
-    case 'Node': return <Server className="h-3.5 w-3.5 text-slate-500" />;
-    default: return <Puzzle className="h-3.5 w-3.5 text-primary" />;
+    case 'HorizontalPodAutoscaler':
+    case 'HPA':
+      return <Scale className="h-3.5 w-3.5 text-cyan-500" />;
+    case 'PodDisruptionBudget':
+    case 'PDB':
+      return <ShieldCheck className="h-3.5 w-3.5 text-teal-500" />;
+    case 'Pod':
+      return <Box className="h-3.5 w-3.5 text-emerald-500" />;
+    case 'ConfigMap':
+    case 'Projected':
+      return <FileText className="h-3.5 w-3.5 text-amber-500" />;
+    case 'Secret':
+      return <KeyRound className="h-3.5 w-3.5 text-rose-500" />;
+    case 'PVC':
+    case 'PersistentVolumeClaim':
+    case 'VolumeClaimTemplate':
+      return <HardDrive className="h-3.5 w-3.5 text-violet-500" />;
+    case 'Node':
+      return <Server className="h-3.5 w-3.5 text-slate-500" />;
+    default:
+      return <Puzzle className="h-3.5 w-3.5 text-primary" />;
   }
 }
 
 export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName, podName, customObject, onInspectPod }: WorkloadTopologyGraphProps) {
   const { t } = useTranslation();
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const dragStateRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; scrollLeft: number; scrollTop: number }>({
+    active: false, moved: false, startX: 0, startY: 0, scrollLeft: 0, scrollTop: 0,
+  });
+
   const [topology, setTopology] = useState<WorkloadTopology | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [zoom, setZoom] = useState(1);
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState('');
   const [inspectedNode, setInspectedNode] = useState<TopologyNode | null>(null);
   const [reloadSeq, setReloadSeq] = useState(0);
 
@@ -83,12 +126,40 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
     return { positions, layers, width, height };
   }, [topology]);
 
+  const searchMatchedIds = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q || !topology) return null;
+    const matched = new Set<string>();
+    topology.nodes.forEach((n) => {
+      if (
+        n.name.toLowerCase().includes(q)
+        || n.kind.toLowerCase().includes(q)
+        || (n.subtitle || '').toLowerCase().includes(q)
+      ) {
+        matched.add(n.id);
+      }
+    });
+    return matched;
+  }, [searchQuery, topology]);
+
   const highlightedNodes = useMemo(() => {
-    if (!hoveredId || !topology) return null;
+    if (!hoveredId || !topology) return searchMatchedIds;
     const set = new Set<string>([hoveredId]);
     topology.edges.forEach((e) => { if (e.source === hoveredId) set.add(e.target); if (e.target === hoveredId) set.add(e.source); });
     return set;
-  }, [hoveredId, topology]);
+  }, [hoveredId, topology, searchMatchedIds]);
+
+  const handleFitToScreen = () => {
+    const el = scrollRef.current;
+    if (!el || layout.width <= 0) {
+      setZoom(1);
+      return;
+    }
+    const availW = Math.max(320, el.clientWidth - 24);
+    const availH = Math.max(240, el.clientHeight - 24);
+    const ratio = Math.min(availW / layout.width, availH / layout.height, 1.15);
+    setZoom(Math.max(0.45, Number(ratio.toFixed(2))));
+  };
 
   const layerLabel = (layer: number) =>
     t(`workloads.topology.layers.${layer < 0 ? 'owner' : LAYER_KEYS[layer] ?? 'dependency'}`);
@@ -99,20 +170,83 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
 
   return (
     <div className="w-full min-w-0 space-y-3">
+      {topology.truncated && (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-200">
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{t('workloads.topology.truncatedWarning', { defaultValue: 'Topology graph exceeded display limit and was partially truncated. Use search or inspect individual resources.' })}</span>
+        </div>
+      )}
+
       <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
         <div className="flex flex-wrap items-center gap-2">
           <Badge variant="secondary" className="font-mono text-[11px]">{t('workloads.topology.summary', { nodes: topology.nodes.length, edges: topology.edges.length })}</Badge>
           <span>{t('workloads.topology.hint')}</span>
         </div>
-        <div className="flex items-center gap-1">
-          <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => setZoom((z) => Math.max(0.6, Number((z - 0.1).toFixed(2))))} aria-label="Zoom out"><ZoomOut className="h-3.5 w-3.5" /></Button>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative w-44">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder={t('workloads.topology.searchPlaceholder', { defaultValue: 'Highlight node...' })}
+              className="h-7 pl-7 text-xs"
+            />
+          </div>
+          <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => setZoom((z) => Math.max(0.45, Number((z - 0.1).toFixed(2))))} aria-label="Zoom out"><ZoomOut className="h-3.5 w-3.5" /></Button>
           <Button type="button" variant="outline" size="sm" className="h-7 px-2 font-mono text-[11px]" onClick={() => setZoom(1)}>{Math.round(zoom * 100)}%</Button>
-          <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => setZoom((z) => Math.min(1.4, Number((z + 0.1).toFixed(2))))} aria-label="Zoom in"><ZoomIn className="h-3.5 w-3.5" /></Button>
+          <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => setZoom((z) => Math.min(1.5, Number((z + 0.1).toFixed(2))))} aria-label="Zoom in"><ZoomIn className="h-3.5 w-3.5" /></Button>
+          <Button type="button" variant="outline" size="sm" className="h-7 px-2 text-[11px]" onClick={handleFitToScreen} title={t('workloads.topology.fitScreen', { defaultValue: 'Fit to screen' })} aria-label={t('workloads.topology.fitScreen', { defaultValue: 'Fit to screen' })}>
+            <Maximize2 className="h-3.5 w-3.5" />
+          </Button>
           <Button type="button" variant="outline" size="sm" className="h-7 px-2" onClick={() => setReloadSeq((n) => n + 1)} disabled={loading} aria-label="Refresh topology"><RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /></Button>
         </div>
       </div>
 
-      <div className="max-h-[70vh] w-full overflow-auto rounded-lg border bg-muted/15 p-2">
+      <div className="flex flex-wrap items-center gap-3 text-[11px] text-muted-foreground">
+        <span className="inline-flex items-center gap-1"><Activity className="h-3 w-3" />{t('workloads.topology.legend', { defaultValue: 'Legend' })}:</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-emerald-500" />Healthy</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" />Warning</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-rose-500" />Error</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-slate-400" />Neutral</span>
+        <span className="inline-flex items-center gap-1"><span className="h-2.5 w-3 rounded border border-primary ring-1 ring-primary/30" />Root</span>
+      </div>
+
+      <div
+        ref={scrollRef}
+        onMouseDown={(e) => {
+          dragStateRef.current.moved = false;
+          if (e.button !== 0 || (e.target as HTMLElement).closest('[data-topo-node]')) return;
+          const el = scrollRef.current;
+          if (!el) return;
+          dragStateRef.current = {
+            active: true,
+            moved: false,
+            startX: e.clientX,
+            startY: e.clientY,
+            scrollLeft: el.scrollLeft,
+            scrollTop: el.scrollTop,
+          };
+        }}
+        onMouseMove={(e) => {
+          const st = dragStateRef.current;
+          const el = scrollRef.current;
+          if (!st.active || !el) return;
+          const dx = e.clientX - st.startX;
+          const dy = e.clientY - st.startY;
+          if (Math.abs(dx) > 3 || Math.abs(dy) > 3) st.moved = true;
+          el.scrollLeft = st.scrollLeft - dx;
+          el.scrollTop = st.scrollTop - dy;
+        }}
+        onMouseUp={() => {
+          dragStateRef.current.active = false;
+          window.requestAnimationFrame(() => { dragStateRef.current.moved = false; });
+        }}
+        onMouseLeave={() => {
+          dragStateRef.current.active = false;
+          window.requestAnimationFrame(() => { dragStateRef.current.moved = false; });
+        }}
+        className="max-h-[70vh] w-full cursor-grab overflow-auto rounded-lg border bg-muted/15 p-2 active:cursor-grabbing"
+      >
         <div className="relative origin-top-left transition-transform" style={{ width: `${layout.width * zoom}px`, height: `${layout.height * zoom}px` }}>
           <div className="relative origin-top-left" style={{ width: `${layout.width}px`, height: `${layout.height}px`, transform: `scale(${zoom})` }}>
             {layout.layers.map((col) => (
@@ -143,22 +277,30 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
                 );
               })}
             </svg>
-            {Array.from(layout.positions.values()).map(({ x, y, node }) => (
-              <div
-                key={node.id}
-                onMouseEnter={() => setHoveredId(node.id)} onMouseLeave={() => setHoveredId(null)}
-                onClick={() => { if (node.kind === 'Pod' && onInspectPod) onInspectPod(node.name, node.namespace || namespace); else setInspectedNode(node); }}
-                style={{ left: `${x}px`, top: `${y}px`, width: `${NODE_W}px`, height: `${NODE_H}px` }}
-                className={`absolute flex cursor-pointer flex-col justify-between rounded-md border bg-card px-2.5 py-2 shadow-xs transition-all hover:border-primary hover:shadow-sm ${node.id === topology.root_id ? 'border-primary ring-2 ring-primary/20' : 'border-border'} ${highlightedNodes && !highlightedNodes.has(node.id) ? 'opacity-30' : 'opacity-100'}`}
-              >
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex min-w-0 items-center gap-1.5">{kindIcon(node.kind)}<span className="truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{node.kind}</span></div>
-                  <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[node.status] ?? 'bg-slate-400'}`} />
+            {Array.from(layout.positions.values()).map(({ x, y, node }) => {
+              const isSearchHit = Boolean(searchMatchedIds && searchMatchedIds.has(node.id));
+              return (
+                <div
+                  key={node.id}
+                  data-topo-node="true"
+                  onMouseEnter={() => setHoveredId(node.id)} onMouseLeave={() => setHoveredId(null)}
+                  onClick={() => {
+                    if (dragStateRef.current.moved) return;
+                    if (node.kind === 'Pod' && onInspectPod) onInspectPod(node.name, node.namespace || namespace);
+                    else setInspectedNode(node);
+                  }}
+                  style={{ left: `${x}px`, top: `${y}px`, width: `${NODE_W}px`, height: `${NODE_H}px` }}
+                  className={`absolute flex cursor-pointer flex-col justify-between rounded-md border bg-card px-2.5 py-2 shadow-xs transition-all hover:border-primary hover:shadow-sm ${node.id === topology.root_id ? 'border-primary ring-2 ring-primary/20' : isSearchHit ? 'border-amber-500 ring-2 ring-amber-500/25' : 'border-border'} ${highlightedNodes && !highlightedNodes.has(node.id) ? 'opacity-30' : 'opacity-100'}`}
+                >
+                  <div className="flex items-center justify-between gap-1.5">
+                    <div className="flex min-w-0 items-center gap-1.5">{kindIcon(node.kind)}<span className="truncate text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">{node.kind}</span></div>
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${STATUS_DOT[node.status] ?? 'bg-slate-400'}`} />
+                  </div>
+                  <div className="truncate font-mono text-xs font-medium text-foreground" title={node.name}>{node.name}</div>
+                  <div className="truncate font-mono text-[10px] text-muted-foreground" title={node.subtitle}>{node.subtitle || node.namespace || '—'}</div>
                 </div>
-                <div className="truncate font-mono text-xs font-medium text-foreground" title={node.name}>{node.name}</div>
-                <div className="truncate font-mono text-[10px] text-muted-foreground" title={node.subtitle}>{node.subtitle || node.namespace || '—'}</div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       </div>

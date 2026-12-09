@@ -136,13 +136,16 @@ type RemoteTerminalFileService interface {
 	DownloadPodFile(ctx context.Context, clusterID, namespace, podName, container, filePath string, writer io.Writer) (string, error)
 }
 
-// ClusterPlatformService 组合上述五个领域子接口，用于向 ClusterHandler 注入完整集群平台能力。
+// ClusterPlatformService 组合上述领域子接口，用于向 ClusterHandler 注入完整集群平台能力。
 type ClusterPlatformService interface {
 	ClusterCoreService
 	NamespaceService
 	WorkloadService
 	K8sResourceService
 	RemoteTerminalFileService
+	ClusterDiagnosticsHandlerService
+	WorkloadOpsHandlerService
+	ExtendedResourcesHandlerService
 }
 
 // AsyncTaskService 定义异步任务中心的 HTTP 层依赖接口。
@@ -182,7 +185,7 @@ func (h *TaskHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, perm 
 		}
 	})
 	tasks.POST("/node-drain", perm("clusters.write"), jsonHandler(64<<10, http.StatusAccepted, h.service.SubmitNodeDrain))
-	tasks.POST("/apply-yaml", perm("workloads.write"), jsonHandler(1<<20, http.StatusAccepted, h.service.SubmitApplyYAML))
+	tasks.POST("/apply-yaml", jsonHandler(1<<20, http.StatusAccepted, h.service.SubmitApplyYAML))
 	tasks.POST("/cluster-sync", perm("clusters.read"), jsonHandler(64<<10, http.StatusAccepted, h.service.SubmitClusterSync))
 }
 
@@ -237,6 +240,9 @@ func (h *ClusterHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, pe
 
 	h.registerNamespaceResourceRoutes(clusters, perm)
 	h.registerFileTransferRoutes(clusters, perm)
+	RegisterDiagnosticsRoutes(clusters, perm, s)
+	RegisterWorkloadOpsRoutes(clusters, perm, s)
+	RegisterExtendedResourceRoutes(clusters, perm, s)
 
 	roleScopes := api.Group("/rbac/roles", auth)
 	roleScopes.GET("/:id/cluster-scopes", perm("rbac.roles.read"), func(ctx *gin.Context) {

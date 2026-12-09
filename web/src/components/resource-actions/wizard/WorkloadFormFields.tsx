@@ -1,9 +1,53 @@
 import { useTranslation } from 'react-i18next';
 import { Plus, Trash2 } from 'lucide-react';
-import type { VolumeSourceType, WorkloadWizardFormState } from '@/lib/k8s-resource-wizard';
+import {
+  createDefaultExtraContainer,
+  createDefaultProbe,
+  type TolerationSpec,
+  type VolumeSourceType,
+  type WizardContainerSpec,
+  type WorkloadWizardFormState,
+} from '@/lib/k8s-resource-wizard';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { KVListEditor, ProbeEditor, SectionCard, WizardInputField, WizardSelectField } from './WizardSharedControls';
+
+function ExtraContainerCard({
+  title,
+  spec,
+  onChange,
+  onRemove,
+}: {
+  title: string;
+  spec: WizardContainerSpec;
+  onChange: (next: WizardContainerSpec) => void;
+  onRemove: () => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-2.5 rounded-md border bg-muted/20 p-3">
+      <div className="flex items-center justify-between gap-2">
+        <Badge variant="outline" className="font-mono text-[11px]">{title}</Badge>
+        <Button type="button" variant="ghost" size="icon" className="h-7 w-7 text-muted-foreground hover:text-destructive" onClick={onRemove} aria-label="Remove container">
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+        <WizardInputField compactLabel label={t('k8sResources.wizard.containerName')} value={spec.containerName} onChange={(containerName) => onChange({ ...spec, containerName })} placeholder="sidecar" />
+        <WizardSelectField compactLabel label={t('k8sResources.wizard.pullPolicy')} value={spec.imagePullPolicy} onChange={(v) => onChange({ ...spec, imagePullPolicy: v as WizardContainerSpec['imagePullPolicy'] })} options={['IfNotPresent', 'Always', 'Never']} />
+        <WizardInputField compactLabel label={t('k8sResources.wizard.command')} value={spec.command} onChange={(command) => onChange({ ...spec, command })} placeholder='sh -c "echo ready"' />
+      </div>
+      <WizardInputField compactLabel label={t('k8sResources.wizard.image')} value={spec.image} onChange={(image) => onChange({ ...spec, image })} placeholder="busybox:1.36" />
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+        <WizardInputField compactLabel label={t('k8sResources.wizard.cpuRequest')} value={spec.cpuRequest} onChange={(cpuRequest) => onChange({ ...spec, cpuRequest })} placeholder="50m" />
+        <WizardInputField compactLabel label={t('k8sResources.wizard.memoryRequest')} value={spec.memoryRequest} onChange={(memoryRequest) => onChange({ ...spec, memoryRequest })} placeholder="64Mi" />
+        <WizardInputField compactLabel label={t('k8sResources.wizard.cpuLimit')} value={spec.cpuLimit} onChange={(cpuLimit) => onChange({ ...spec, cpuLimit })} placeholder="200m" />
+        <WizardInputField compactLabel label={t('k8sResources.wizard.memoryLimit')} value={spec.memoryLimit} onChange={(memoryLimit) => onChange({ ...spec, memoryLimit })} placeholder="256Mi" />
+      </div>
+    </div>
+  );
+}
 
 export function WorkloadFormFields({ state, onChange }: { state: WorkloadWizardFormState; onChange: (next: WorkloadWizardFormState) => void }) {
   const { t } = useTranslation();
@@ -12,6 +56,13 @@ export function WorkloadFormFields({ state, onChange }: { state: WorkloadWizardF
     onChange({ ...state, ports: state.ports.map((x, i) => (i === idx ? { ...x, ...delta } : x)) });
   const patchMount = (idx: number, delta: Partial<WorkloadWizardFormState['mounts'][number]>) =>
     onChange({ ...state, mounts: state.mounts.map((x, i) => (i === idx ? { ...x, ...delta } : x)) });
+  const additionalContainers = state.additionalContainers ?? [];
+  const initContainers = state.initContainers ?? [];
+  const tolerations = state.tolerations ?? [];
+  const nodeSelector = state.nodeSelector ?? [];
+
+  const patchToleration = (idx: number, delta: Partial<TolerationSpec>) =>
+    onChange({ ...state, tolerations: tolerations.map((x, i) => (i === idx ? { ...x, ...delta } : x)) });
 
   return (
     <>
@@ -54,6 +105,25 @@ export function WorkloadFormFields({ state, onChange }: { state: WorkloadWizardF
         <WizardInputField id="wizard-deploy-image" label={t('k8sResources.wizard.image')} value={state.image} onChange={(image) => onChange({ ...state, image })} placeholder="nginx:1.27-alpine" />
         <WizardInputField id="wizard-deploy-command" label={t('k8sResources.wizard.command')} value={state.command} onChange={(command) => onChange({ ...state, command })} placeholder='sh -c "echo hello"' />
       </SectionCard>
+
+      {state.kind === 'Deployment' && (
+        <SectionCard title={t('k8sResources.wizard.sections.strategy', { defaultValue: 'Rollout Strategy' })}>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            <WizardSelectField
+              label={t('k8sResources.wizard.strategyType', { defaultValue: 'Strategy Type' })}
+              value={state.strategyType ?? 'RollingUpdate'}
+              onChange={(v) => onChange({ ...state, strategyType: v as 'RollingUpdate' | 'Recreate' })}
+              options={['RollingUpdate', 'Recreate']}
+            />
+            {(state.strategyType ?? 'RollingUpdate') === 'RollingUpdate' && (
+              <>
+                <WizardInputField label={t('k8sResources.wizard.maxSurge', { defaultValue: 'Max Surge' })} value={state.maxSurge ?? '25%'} onChange={(maxSurge) => onChange({ ...state, maxSurge })} placeholder="25%" />
+                <WizardInputField label={t('k8sResources.wizard.maxUnavailable', { defaultValue: 'Max Unavailable' })} value={state.maxUnavailable ?? '25%'} onChange={(maxUnavailable) => onChange({ ...state, maxUnavailable })} placeholder="25%" />
+              </>
+            )}
+          </div>
+        </SectionCard>
+      )}
 
       <SectionCard title={t('k8sResources.wizard.sections.ports')}>
         <div className="space-y-2">
@@ -121,6 +191,98 @@ export function WorkloadFormFields({ state, onChange }: { state: WorkloadWizardF
         <div className="space-y-2.5">
           <ProbeEditor title={t('k8sResources.wizard.livenessProbe')} probe={state.livenessProbe} onChange={(livenessProbe) => onChange({ ...state, livenessProbe })} />
           <ProbeEditor title={t('k8sResources.wizard.readinessProbe')} probe={state.readinessProbe} onChange={(readinessProbe) => onChange({ ...state, readinessProbe })} />
+          <ProbeEditor title={t('k8sResources.wizard.startupProbe', { defaultValue: 'Startup Probe' })} probe={state.startupProbe ?? createDefaultProbe()} onChange={(startupProbe) => onChange({ ...state, startupProbe })} />
+        </div>
+      </SectionCard>
+
+      <SectionCard
+        title={t('k8sResources.wizard.sections.extraContainers', { defaultValue: 'Sidecar & Init Containers' })}
+        action={
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => onChange({ ...state, additionalContainers: [...additionalContainers, createDefaultExtraContainer(`sidecar-${additionalContainers.length + 1}`)] })}
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              {t('k8sResources.wizard.addSidecar', { defaultValue: 'Add Container' })}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-7 text-xs"
+              onClick={() => onChange({ ...state, initContainers: [...initContainers, createDefaultExtraContainer(`init-${initContainers.length + 1}`)] })}
+            >
+              <Plus className="mr-1 h-3.5 w-3.5" />
+              {t('k8sResources.wizard.addInitContainer', { defaultValue: 'Add Init Container' })}
+            </Button>
+          </div>
+        }
+      >
+        {additionalContainers.length === 0 && initContainers.length === 0 ? (
+          <p className="text-xs text-muted-foreground">
+            {t('k8sResources.wizard.noExtraContainers', { defaultValue: 'No extra containers or initContainers configured.' })}
+          </p>
+        ) : (
+          <div className="space-y-2.5">
+            {initContainers.map((c, idx) => (
+              <ExtraContainerCard
+                key={`init-${idx}`}
+                title={`initContainer #${idx + 1}`}
+                spec={c}
+                onChange={(next) => onChange({ ...state, initContainers: initContainers.map((it, i) => (i === idx ? next : it)) })}
+                onRemove={() => onChange({ ...state, initContainers: initContainers.filter((_, i) => i !== idx) })}
+              />
+            ))}
+            {additionalContainers.map((c, idx) => (
+              <ExtraContainerCard
+                key={`app-${idx}`}
+                title={`Container #${idx + 2}`}
+                spec={c}
+                onChange={(next) => onChange({ ...state, additionalContainers: additionalContainers.map((it, i) => (i === idx ? next : it)) })}
+                onRemove={() => onChange({ ...state, additionalContainers: additionalContainers.filter((_, i) => i !== idx) })}
+              />
+            ))}
+          </div>
+        )}
+      </SectionCard>
+
+      <SectionCard title={t('k8sResources.wizard.sections.scheduling', { defaultValue: 'Scheduling & ServiceAccount' })}>
+        <WizardInputField
+          label={t('k8sResources.wizard.serviceAccountName', { defaultValue: 'ServiceAccount Name' })}
+          value={state.serviceAccountName ?? ''}
+          onChange={(serviceAccountName) => onChange({ ...state, serviceAccountName })}
+          placeholder="default"
+        />
+        <div className="space-y-1.5">
+          <p className="text-[11px] font-medium text-muted-foreground">{t('k8sResources.wizard.nodeSelector', { defaultValue: 'Node Selector' })}</p>
+          <KVListEditor items={nodeSelector} keyPlaceholder="kubernetes.io/os" valuePlaceholder="linux" addLabel={t('k8sResources.wizard.addNodeSelector', { defaultValue: 'Add NodeSelector' })} onChange={(ns) => onChange({ ...state, nodeSelector: ns })} />
+        </div>
+        <div className="space-y-2">
+          <p className="text-[11px] font-medium text-muted-foreground">{t('k8sResources.wizard.tolerations', { defaultValue: 'Tolerations' })}</p>
+          {tolerations.map((tol, idx) => (
+            <div key={idx} className="grid grid-cols-12 items-center gap-2">
+              <Input value={tol.key} onChange={(e) => patchToleration(idx, { key: e.target.value })} placeholder="key" className="col-span-4 h-8 font-mono text-xs" />
+              <div className="col-span-2">
+                <WizardSelectField value={tol.operator} onChange={(v) => patchToleration(idx, { operator: v as TolerationSpec['operator'] })} options={['Equal', 'Exists']} />
+              </div>
+              <Input value={tol.value} disabled={tol.operator === 'Exists'} onChange={(e) => patchToleration(idx, { value: e.target.value })} placeholder="value" className="col-span-2 h-8 font-mono text-xs" />
+              <div className="col-span-3">
+                <WizardSelectField
+                  value={tol.effect || 'Any'}
+                  onChange={(v) => patchToleration(idx, { effect: v === 'Any' ? '' : (v as TolerationSpec['effect']) })}
+                  options={['Any', 'NoSchedule', 'PreferNoSchedule', 'NoExecute']}
+                />
+              </div>
+              <Button type="button" variant="ghost" size="icon" className="col-span-1 h-8 w-8 text-muted-foreground hover:text-destructive" onClick={() => onChange({ ...state, tolerations: tolerations.filter((_, i) => i !== idx) })}><Trash2 className="h-3.5 w-3.5" /></Button>
+            </div>
+          ))}
+          <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => onChange({ ...state, tolerations: [...tolerations, { key: '', operator: 'Equal', value: '', effect: 'NoSchedule' }] })}>
+            <Plus className="mr-1 h-3.5 w-3.5" />{t('k8sResources.wizard.addToleration', { defaultValue: 'Add Toleration' })}
+          </Button>
         </div>
       </SectionCard>
 

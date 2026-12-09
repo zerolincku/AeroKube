@@ -57,15 +57,26 @@ func (s *ClusterService) getCachedCRDs(ctx context.Context, clusterID string) ([
 	return crds, nil
 }
 
+// InvalidateCRDCache 清除指定集群的 CRD 列表缓存（在新增/更新/删除 CRD 后调用）。
+func (s *ClusterService) InvalidateCRDCache(clusterID string) {
+	if s == nil {
+		return
+	}
+	s.crdCacheMu.Lock()
+	delete(s.crdCache, clusterID)
+	s.crdCacheMu.Unlock()
+}
+
 func (s *ClusterService) resolveCRDForAccess(ctx context.Context, clusterID, crdName, namespace string, write bool) (string, dynamic.Interface, kubeclient.CRDSummary, UserDataScope, error) {
 	code, dyn, err := s.activeClusterDynamicClient(ctx, clusterID)
 	if err != nil {
 		return "", nil, kubeclient.CRDSummary{}, UserDataScope{}, err
 	}
-	crd, err := kubeclient.GetCRD(ctx, dyn, crdName)
+	crdDetail, err := kubeclient.GetCRD(ctx, dyn, crdName)
 	if err != nil {
 		return "", nil, kubeclient.CRDSummary{}, UserDataScope{}, mapResourceErr(err)
 	}
+	crd := crdDetail.CRDSummary
 	isNamespaced := strings.EqualFold(crd.Scope, "Namespaced")
 	if write {
 		if isNamespaced {
@@ -99,11 +110,47 @@ func (s *ClusterService) ListCRDs(ctx context.Context, clusterID string, query m
 		if q != "" && !containsAnyFold(q, c.Name, c.Group, c.Kind) && !slicesContainsFold(c.ShortNames, q) {
 			continue
 		}
-		m := model.CRDItem(c)
-		m.Versions, m.ShortNames, m.Categories = nonNilSlice(m.Versions), nonNilSlice(m.ShortNames), nonNilSlice(m.Categories)
-		filtered = append(filtered, m)
+		filtered = append(filtered, ToModelCRDItem(c))
 	}
 	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
+}
+
+// GetCRD 获取指定 CRD 的完整详情（含 OpenAPIV3Schema、additionalPrinterColumns 与原生 YAML）。
+func (s *ClusterService) GetCRD(ctx context.Context, clusterID, crdName string) (model.CRDDetail, error) {
+	if _, err := s.requireClusterRead(ctx, clusterID); err != nil {
+		return model.CRDDetail{}, err
+	}
+	_, dyn, err := s.activeClusterDynamicClient(ctx, clusterID)
+	if err != nil {
+		return model.CRDDetail{}, err
+	}
+	detail, err := kubeclient.GetCRD(ctx, dyn, crdName)
+	if err != nil {
+		return model.CRDDetail{}, mapResourceErr(err)
+	}
+	return model.CRDDetail{
+		CRDItem:         ToModelCRDItem(detail.CRDSummary),
+		OpenAPIV3Schema: detail.OpenAPIV3Schema,
+		Annotations:     nonNilMap(detail.Annotations),
+		YAML:            detail.YAML,
+	}, nil
+}
+
+// DeleteCRD 删除指定名称的 CustomResourceDefinition 并失效 CRD 缓存。
+func (s *ClusterService) DeleteCRD(ctx context.Context, clusterID, crdName string) error {
+	if err := s.requireClusterWrite(ctx, clusterID); err != nil {
+		return err
+	}
+	code, dyn, err := s.activeClusterDynamicClient(ctx, clusterID)
+	if err != nil {
+		return err
+	}
+	if err := kubeclient.DeleteCRD(ctx, dyn, crdName); err != nil {
+		return mapResourceErr(err)
+	}
+	s.InvalidateCRDCache(clusterID)
+	s.recordCRDAudit(ctx, "crds.delete", code, crdName, "CustomResourceDefinition", "", crdName)
+	return nil
 }
 
 // ListCustomObjects 分页列出指定 CRD 下的全部 CR 实例。
@@ -123,7 +170,7 @@ func (s *ClusterService) ListCustomObjects(ctx context.Context, clusterID, crdNa
 	filtered := make([]model.CustomObjectItem, 0, len(objs))
 	for _, o := range objs {
 		if (o.Namespace == "" || scope.CanReadNamespace(clusterID, o.Namespace)) && containsAnyFold(q, o.Name, o.Namespace, o.Status) {
-			filtered = append(filtered, toModelCustomObjectItem(o))
+			filtered = append(filtered, ToModelCustomObjectItem(o))
 		}
 	}
 	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
@@ -169,17 +216,19 @@ func (s *ClusterService) recordCRDAudit(ctx context.Context, action, code, crdNa
 	})
 }
 
-// ApplyCustomObjectYAML 在线更新指定 CR 实例的 YAML 并写入审计日志。
+// ApplyCustomObjectYAML 在线更新指定 CR 实例的 YAML（支持 Dry-Run 预检），非 Dry-Run 时写入审计日志。
 func (s *ClusterService) ApplyCustomObjectYAML(ctx context.Context, clusterID, crdName, version, namespace, objectName string, input model.ResourceYAMLInput) (model.CustomObjectDetail, error) {
 	code, dyn, crd, _, err := s.resolveCRDForAccess(ctx, clusterID, crdName, namespace, true)
 	if err != nil {
 		return model.CustomObjectDetail{}, err
 	}
-	detail, err := kubeclient.ApplyCustomObjectYAML(ctx, dyn, crd, version, namespace, objectName, input.YAML)
+	detail, err := kubeclient.ApplyCustomObjectYAML(ctx, dyn, crd, version, namespace, objectName, input.YAML, input.DryRun)
 	if err != nil {
 		return model.CustomObjectDetail{}, mapResourceErr(err)
 	}
-	s.recordCRDAudit(ctx, "crds.object.apply", code, crdName, crd.Kind, detail.Namespace, objectName)
+	if !input.DryRun {
+		s.recordCRDAudit(ctx, "crds.object.apply", code, crdName, crd.Kind, detail.Namespace, objectName)
+	}
 	return toModelCustomObjectDetail(detail), nil
 }
 
@@ -200,22 +249,60 @@ func (s *ClusterService) DeleteCustomObject(ctx context.Context, clusterID, crdN
 	return nil
 }
 
-func toModelCustomObjectItem(o kubeclient.CustomObjectSummary) model.CustomObjectItem {
-	m := model.CustomObjectItem(o)
-	m.Labels = nonNilMap(m.Labels)
-	return m
+// ToModelCRDItem 将 kubeclient.CRDSummary 转换为模型层 CRDItem。
+func ToModelCRDItem(c kubeclient.CRDSummary) model.CRDItem {
+	return model.CRDItem{
+		Name:             c.Name,
+		Group:            c.Group,
+		Kind:             c.Kind,
+		Plural:           c.Plural,
+		Scope:            c.Scope,
+		PreferredVersion: c.PreferredVersion,
+		Versions:         nonNilSlice(c.Versions),
+		ShortNames:       nonNilSlice(c.ShortNames),
+		Categories:       nonNilSlice(c.Categories),
+		Established:      c.Established,
+		AdditionalPrinterColumns: mapSlice(c.AdditionalPrinterColumns, func(col kubeclient.CRDPrinterColumn) model.CRDPrinterColumn {
+			return model.CRDPrinterColumn(col)
+		}),
+		CreatedAt: c.CreatedAt,
+	}
+}
+
+// ToModelCustomObjectItem 将 kubeclient.CustomObjectSummary 转换为模型层 CustomObjectItem。
+func ToModelCustomObjectItem(o kubeclient.CustomObjectSummary) model.CustomObjectItem {
+	return model.CustomObjectItem{
+		Name:           o.Name,
+		Namespace:      o.Namespace,
+		APIVersion:     o.APIVersion,
+		Kind:           o.Kind,
+		Status:         o.Status,
+		PrinterColumns: o.PrinterColumns,
+		Labels:         nonNilMap(o.Labels),
+		CreatedAt:      o.CreatedAt,
+	}
 }
 
 func toModelCustomObjectDetail(d kubeclient.CustomObjectDetail) model.CustomObjectDetail {
-	return model.CustomObjectDetail{CustomObjectItem: toModelCustomObjectItem(d.CustomObjectSummary), Annotations: nonNilMap(d.Annotations), YAML: d.YAML}
+	return model.CustomObjectDetail{
+		CustomObjectItem: ToModelCustomObjectItem(d.CustomObjectSummary),
+		Conditions:       toModelConditions(d.Conditions),
+		Annotations:      nonNilMap(d.Annotations),
+		YAML:             d.YAML,
+	}
 }
 
 // ---- Gateway API ----
 
 var (
-	pickGCVer = func(c kubeclient.GatewayAPICapabilities) string { return c.GatewayClassVersion }
-	pickGWVer = func(c kubeclient.GatewayAPICapabilities) string { return c.GatewayVersion }
-	pickHRVer = func(c kubeclient.GatewayAPICapabilities) string { return c.HTTPRouteVersion }
+	pickGCVer   = func(c kubeclient.GatewayAPICapabilities) string { return c.GatewayClassVersion }
+	pickGWVer   = func(c kubeclient.GatewayAPICapabilities) string { return c.GatewayVersion }
+	pickHRVer   = func(c kubeclient.GatewayAPICapabilities) string { return c.HTTPRouteVersion }
+	pickGRPCVer = func(c kubeclient.GatewayAPICapabilities) string { return c.GRPCRouteVersion }
+	pickTCPVer  = func(c kubeclient.GatewayAPICapabilities) string { return c.TCPRouteVersion }
+	pickTLSVer  = func(c kubeclient.GatewayAPICapabilities) string { return c.TLSRouteVersion }
+	pickRGVer   = func(c kubeclient.GatewayAPICapabilities) string { return c.ReferenceGrantVersion }
+	pickBTLSVer = func(c kubeclient.GatewayAPICapabilities) string { return c.BackendTLSPolicyVersion }
 )
 
 func (s *ClusterService) resolveGatewayAPI(ctx context.Context, clusterID, kindName string, pick func(kubeclient.GatewayAPICapabilities) string) (string, string, dynamic.Interface, error) {
@@ -281,7 +368,7 @@ func getGatewayResource[Raw, Out any](
 }
 
 func applyGatewayResource[Raw, Out any](
-	ctx context.Context, s *ClusterService, clusterID, namespace, name, plural, kindName string,
+	ctx context.Context, s *ClusterService, clusterID, namespace, name, plural, kindName string, dryRun bool,
 	pick func(kubeclient.GatewayAPICapabilities) string, applyFn func(dynamic.Interface, string) (Raw, string, error), conv func(Raw) Out,
 ) (Out, error) {
 	var zero Out
@@ -296,7 +383,9 @@ func applyGatewayResource[Raw, Out any](
 	if err != nil {
 		return zero, mapResourceErr(err)
 	}
-	s.auditResource(ctx, "resources.yaml.update", code, namespace, plural, kindName, name, map[string]any{"api_version": apiVer})
+	if !dryRun {
+		s.auditResource(ctx, "resources.yaml.update", code, namespace, plural, kindName, name, map[string]any{"api_version": apiVer})
+	}
 	return conv(d), nil
 }
 
@@ -327,7 +416,18 @@ func (s *ClusterService) GetGatewayAPIStatus(ctx context.Context, clusterID stri
 	if err != nil {
 		return model.GatewayAPICapabilities{}, err
 	}
-	return model.GatewayAPICapabilities(kubeclient.DetectGatewayAPICapabilities(crds)), nil
+	caps := kubeclient.DetectGatewayAPICapabilities(crds)
+	return model.GatewayAPICapabilities{
+		Installed:               caps.Installed,
+		GatewayClassVersion:     caps.GatewayClassVersion,
+		GatewayVersion:          caps.GatewayVersion,
+		HTTPRouteVersion:        caps.HTTPRouteVersion,
+		GRPCRouteVersion:        caps.GRPCRouteVersion,
+		TCPRouteVersion:         caps.TCPRouteVersion,
+		TLSRouteVersion:         caps.TLSRouteVersion,
+		ReferenceGrantVersion:   caps.ReferenceGrantVersion,
+		BackendTLSPolicyVersion: caps.BackendTLSPolicyVersion,
+	}, nil
 }
 
 // ListGatewayClasses 查询集群级 GatewayClass 列表（未安装 CRD 时优雅返回空分页）。
@@ -351,9 +451,9 @@ func (s *ClusterService) GetGatewayClass(ctx context.Context, clusterID, name st
 
 // ApplyGatewayClassYAML 更新集群级 GatewayClass YAML。
 func (s *ClusterService) ApplyGatewayClassYAML(ctx context.Context, clusterID, name string, in model.ResourceYAMLInput) (model.GatewayClassDetail, error) {
-	return applyGatewayResource(ctx, s, clusterID, "", name, "gatewayclasses", "GatewayClass", pickGCVer,
+	return applyGatewayResource(ctx, s, clusterID, "", name, "gatewayclasses", "GatewayClass", in.DryRun, pickGCVer,
 		func(d dynamic.Interface, v string) (kubeclient.GatewayClassDetail, string, error) {
-			res, err := kubeclient.ApplyGatewayClassYAML(ctx, d, v, name, in.YAML)
+			res, err := kubeclient.ApplyGatewayClassYAML(ctx, d, v, name, in.YAML, in.DryRun)
 			return res, res.APIVersion, err
 		}, toModelGatewayClassDetail)
 }
@@ -386,9 +486,9 @@ func (s *ClusterService) GetGateway(ctx context.Context, clusterID, namespace, n
 
 // ApplyGatewayYAML 更新命名空间级 Gateway YAML。
 func (s *ClusterService) ApplyGatewayYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.GatewayDetail, error) {
-	return applyGatewayResource(ctx, s, clusterID, namespace, name, "gateways", "Gateway", pickGWVer,
+	return applyGatewayResource(ctx, s, clusterID, namespace, name, "gateways", "Gateway", in.DryRun, pickGWVer,
 		func(d dynamic.Interface, v string) (kubeclient.GatewayDetail, string, error) {
-			res, err := kubeclient.ApplyGatewayYAML(ctx, d, v, namespace, name, in.YAML)
+			res, err := kubeclient.ApplyGatewayYAML(ctx, d, v, namespace, name, in.YAML, in.DryRun)
 			return res, res.APIVersion, err
 		}, toModelGatewayDetail)
 }
@@ -421,9 +521,9 @@ func (s *ClusterService) GetHTTPRoute(ctx context.Context, clusterID, namespace,
 
 // ApplyHTTPRouteYAML 更新命名空间级 HTTPRoute YAML。
 func (s *ClusterService) ApplyHTTPRouteYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.HTTPRouteDetail, error) {
-	return applyGatewayResource(ctx, s, clusterID, namespace, name, "httproutes", "HTTPRoute", pickHRVer,
+	return applyGatewayResource(ctx, s, clusterID, namespace, name, "httproutes", "HTTPRoute", in.DryRun, pickHRVer,
 		func(d dynamic.Interface, v string) (kubeclient.HTTPRouteDetail, string, error) {
-			res, err := kubeclient.ApplyHTTPRouteYAML(ctx, d, v, namespace, name, in.YAML)
+			res, err := kubeclient.ApplyHTTPRouteYAML(ctx, d, v, namespace, name, in.YAML, in.DryRun)
 			return res, res.APIVersion, err
 		}, toModelHTTPRouteDetail)
 }
@@ -478,15 +578,206 @@ func toModelGatewayDetail(in kubeclient.GatewayDetail) model.GatewayDetail {
 	return model.GatewayDetail{GatewayItem: toModelGatewayItem(in.GatewaySummary), Annotations: nonNilMap(in.Annotations), YAML: in.YAML}
 }
 
+// ListGRPCRoutes 查询命名空间（或 _all）下的 GRPCRoute 列表。
+func (s *ClusterService) ListGRPCRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.GRPCRouteItem], error) {
+	return listGatewayResource(ctx, s, clusterID, namespace, query, pickGRPCVer,
+		func(d dynamic.Interface, v string) ([]kubeclient.GRPCRouteSummary, error) {
+			return kubeclient.ListGRPCRoutes(ctx, d, v, namespace)
+		},
+		toModelGRPCRouteItem, func(it model.GRPCRouteItem) string { return it.Namespace },
+		func(it model.GRPCRouteItem, q string) bool {
+			return containsAnyFold(q, it.Name, it.Namespace) || slicesContainsFold(it.Hostnames, q)
+		})
+}
+
+// GetGRPCRoute 获取单个 GRPCRoute 详情与 YAML。
+func (s *ClusterService) GetGRPCRoute(ctx context.Context, clusterID, namespace, name string) (model.GRPCRouteDetail, error) {
+	return getGatewayResource(ctx, s, clusterID, namespace, "GRPCRoute", pickGRPCVer,
+		func(d dynamic.Interface, v string) (kubeclient.GRPCRouteDetail, error) {
+			return kubeclient.GetGRPCRoute(ctx, d, v, namespace, name)
+		}, toModelGRPCRouteDetail)
+}
+
+// ApplyGRPCRouteYAML 更新命名空间级 GRPCRoute YAML（支持 Dry-Run）。
+func (s *ClusterService) ApplyGRPCRouteYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.GRPCRouteDetail, error) {
+	return applyGatewayResource(ctx, s, clusterID, namespace, name, "grpcroutes", "GRPCRoute", in.DryRun, pickGRPCVer,
+		func(d dynamic.Interface, v string) (kubeclient.GRPCRouteDetail, string, error) {
+			res, err := kubeclient.ApplyGRPCRouteYAML(ctx, d, v, namespace, name, in.YAML, in.DryRun)
+			return res, res.APIVersion, err
+		}, toModelGRPCRouteDetail)
+}
+
+// DeleteGRPCRoute 删除指定 GRPCRoute。
+func (s *ClusterService) DeleteGRPCRoute(ctx context.Context, clusterID, namespace, name string) error {
+	return deleteGatewayResource(ctx, s, clusterID, namespace, name, "grpcroutes", "GRPCRoute", pickGRPCVer,
+		func(d dynamic.Interface, v string) error { return kubeclient.DeleteGRPCRoute(ctx, d, v, namespace, name) })
+}
+
+// ListTCPRoutes 查询命名空间（或 _all）下的 TCPRoute 列表。
+func (s *ClusterService) ListTCPRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.TCPRouteItem], error) {
+	return listGatewayResource(ctx, s, clusterID, namespace, query, pickTCPVer,
+		func(d dynamic.Interface, v string) ([]kubeclient.TCPRouteSummary, error) {
+			return kubeclient.ListTCPRoutes(ctx, d, v, namespace)
+		},
+		toModelTCPRouteItem, func(it model.TCPRouteItem) string { return it.Namespace },
+		func(it model.TCPRouteItem, q string) bool {
+			return containsAnyFold(q, it.Name, it.Namespace)
+		})
+}
+
+// GetTCPRoute 获取单个 TCPRoute 详情与 YAML。
+func (s *ClusterService) GetTCPRoute(ctx context.Context, clusterID, namespace, name string) (model.TCPRouteDetail, error) {
+	return getGatewayResource(ctx, s, clusterID, namespace, "TCPRoute", pickTCPVer,
+		func(d dynamic.Interface, v string) (kubeclient.TCPRouteDetail, error) {
+			return kubeclient.GetTCPRoute(ctx, d, v, namespace, name)
+		}, toModelTCPRouteDetail)
+}
+
+// ApplyTCPRouteYAML 更新命名空间级 TCPRoute YAML（支持 Dry-Run）。
+func (s *ClusterService) ApplyTCPRouteYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.TCPRouteDetail, error) {
+	return applyGatewayResource(ctx, s, clusterID, namespace, name, "tcproutes", "TCPRoute", in.DryRun, pickTCPVer,
+		func(d dynamic.Interface, v string) (kubeclient.TCPRouteDetail, string, error) {
+			res, err := kubeclient.ApplyTCPRouteYAML(ctx, d, v, namespace, name, in.YAML, in.DryRun)
+			return res, res.APIVersion, err
+		}, toModelTCPRouteDetail)
+}
+
+// DeleteTCPRoute 删除指定 TCPRoute。
+func (s *ClusterService) DeleteTCPRoute(ctx context.Context, clusterID, namespace, name string) error {
+	return deleteGatewayResource(ctx, s, clusterID, namespace, name, "tcproutes", "TCPRoute", pickTCPVer,
+		func(d dynamic.Interface, v string) error { return kubeclient.DeleteTCPRoute(ctx, d, v, namespace, name) })
+}
+
+// ListTLSRoutes 查询命名空间（或 _all）下的 TLSRoute 列表。
+func (s *ClusterService) ListTLSRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.TLSRouteItem], error) {
+	return listGatewayResource(ctx, s, clusterID, namespace, query, pickTLSVer,
+		func(d dynamic.Interface, v string) ([]kubeclient.TLSRouteSummary, error) {
+			return kubeclient.ListTLSRoutes(ctx, d, v, namespace)
+		},
+		toModelTLSRouteItem, func(it model.TLSRouteItem) string { return it.Namespace },
+		func(it model.TLSRouteItem, q string) bool {
+			return containsAnyFold(q, it.Name, it.Namespace) || slicesContainsFold(it.Hostnames, q)
+		})
+}
+
+// GetTLSRoute 获取单个 TLSRoute 详情与 YAML。
+func (s *ClusterService) GetTLSRoute(ctx context.Context, clusterID, namespace, name string) (model.TLSRouteDetail, error) {
+	return getGatewayResource(ctx, s, clusterID, namespace, "TLSRoute", pickTLSVer,
+		func(d dynamic.Interface, v string) (kubeclient.TLSRouteDetail, error) {
+			return kubeclient.GetTLSRoute(ctx, d, v, namespace, name)
+		}, toModelTLSRouteDetail)
+}
+
+// ApplyTLSRouteYAML 更新命名空间级 TLSRoute YAML（支持 Dry-Run）。
+func (s *ClusterService) ApplyTLSRouteYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.TLSRouteDetail, error) {
+	return applyGatewayResource(ctx, s, clusterID, namespace, name, "tlsroutes", "TLSRoute", in.DryRun, pickTLSVer,
+		func(d dynamic.Interface, v string) (kubeclient.TLSRouteDetail, string, error) {
+			res, err := kubeclient.ApplyTLSRouteYAML(ctx, d, v, namespace, name, in.YAML, in.DryRun)
+			return res, res.APIVersion, err
+		}, toModelTLSRouteDetail)
+}
+
+// DeleteTLSRoute 删除指定 TLSRoute。
+func (s *ClusterService) DeleteTLSRoute(ctx context.Context, clusterID, namespace, name string) error {
+	return deleteGatewayResource(ctx, s, clusterID, namespace, name, "tlsroutes", "TLSRoute", pickTLSVer,
+		func(d dynamic.Interface, v string) error { return kubeclient.DeleteTLSRoute(ctx, d, v, namespace, name) })
+}
+
+// ListReferenceGrants 查询命名空间（或 _all）下的 ReferenceGrant 列表。
+func (s *ClusterService) ListReferenceGrants(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ReferenceGrantItem], error) {
+	return listGatewayResource(ctx, s, clusterID, namespace, query, pickRGVer,
+		func(d dynamic.Interface, v string) ([]kubeclient.ReferenceGrantSummary, error) {
+			return kubeclient.ListReferenceGrants(ctx, d, v, namespace)
+		},
+		toModelReferenceGrantItem, func(it model.ReferenceGrantItem) string { return it.Namespace },
+		func(it model.ReferenceGrantItem, q string) bool {
+			return containsAnyFold(q, it.Name, it.Namespace)
+		})
+}
+
+// GetReferenceGrant 获取单个 ReferenceGrant 详情与 YAML。
+func (s *ClusterService) GetReferenceGrant(ctx context.Context, clusterID, namespace, name string) (model.ReferenceGrantDetail, error) {
+	return getGatewayResource(ctx, s, clusterID, namespace, "ReferenceGrant", pickRGVer,
+		func(d dynamic.Interface, v string) (kubeclient.ReferenceGrantDetail, error) {
+			return kubeclient.GetReferenceGrant(ctx, d, v, namespace, name)
+		}, toModelReferenceGrantDetail)
+}
+
+// ApplyReferenceGrantYAML 更新命名空间级 ReferenceGrant YAML（支持 Dry-Run）。
+func (s *ClusterService) ApplyReferenceGrantYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.ReferenceGrantDetail, error) {
+	return applyGatewayResource(ctx, s, clusterID, namespace, name, "referencegrants", "ReferenceGrant", in.DryRun, pickRGVer,
+		func(d dynamic.Interface, v string) (kubeclient.ReferenceGrantDetail, string, error) {
+			res, err := kubeclient.ApplyReferenceGrantYAML(ctx, d, v, namespace, name, in.YAML, in.DryRun)
+			return res, res.APIVersion, err
+		}, toModelReferenceGrantDetail)
+}
+
+// DeleteReferenceGrant 删除指定 ReferenceGrant。
+func (s *ClusterService) DeleteReferenceGrant(ctx context.Context, clusterID, namespace, name string) error {
+	return deleteGatewayResource(ctx, s, clusterID, namespace, name, "referencegrants", "ReferenceGrant", pickRGVer,
+		func(d dynamic.Interface, v string) error { return kubeclient.DeleteReferenceGrant(ctx, d, v, namespace, name) })
+}
+
+// ListBackendTLSPolicies 查询命名空间（或 _all）下的 BackendTLSPolicy 列表。
+func (s *ClusterService) ListBackendTLSPolicies(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.BackendTLSPolicyItem], error) {
+	return listGatewayResource(ctx, s, clusterID, namespace, query, pickBTLSVer,
+		func(d dynamic.Interface, v string) ([]kubeclient.BackendTLSPolicySummary, error) {
+			return kubeclient.ListBackendTLSPolicies(ctx, d, v, namespace)
+		},
+		toModelBackendTLSPolicyItem, func(it model.BackendTLSPolicyItem) string { return it.Namespace },
+		func(it model.BackendTLSPolicyItem, q string) bool {
+			return containsAnyFold(q, it.Name, it.Namespace, it.Hostname) || slicesContainsFold(it.TargetRefs, q)
+		})
+}
+
+// GetBackendTLSPolicy 获取单个 BackendTLSPolicy 详情与 YAML。
+func (s *ClusterService) GetBackendTLSPolicy(ctx context.Context, clusterID, namespace, name string) (model.BackendTLSPolicyDetail, error) {
+	return getGatewayResource(ctx, s, clusterID, namespace, "BackendTLSPolicy", pickBTLSVer,
+		func(d dynamic.Interface, v string) (kubeclient.BackendTLSPolicyDetail, error) {
+			return kubeclient.GetBackendTLSPolicy(ctx, d, v, namespace, name)
+		}, toModelBackendTLSPolicyDetail)
+}
+
+// ApplyBackendTLSPolicyYAML 更新命名空间级 BackendTLSPolicy YAML（支持 Dry-Run）。
+func (s *ClusterService) ApplyBackendTLSPolicyYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.BackendTLSPolicyDetail, error) {
+	return applyGatewayResource(ctx, s, clusterID, namespace, name, "backendtlspolicies", "BackendTLSPolicy", in.DryRun, pickBTLSVer,
+		func(d dynamic.Interface, v string) (kubeclient.BackendTLSPolicyDetail, string, error) {
+			res, err := kubeclient.ApplyBackendTLSPolicyYAML(ctx, d, v, namespace, name, in.YAML, in.DryRun)
+			return res, res.APIVersion, err
+		}, toModelBackendTLSPolicyDetail)
+}
+
+// DeleteBackendTLSPolicy 删除指定 BackendTLSPolicy。
+func (s *ClusterService) DeleteBackendTLSPolicy(ctx context.Context, clusterID, namespace, name string) error {
+	return deleteGatewayResource(ctx, s, clusterID, namespace, name, "backendtlspolicies", "BackendTLSPolicy", pickBTLSVer,
+		func(d dynamic.Interface, v string) error {
+			return kubeclient.DeleteBackendTLSPolicy(ctx, d, v, namespace, name)
+		})
+}
+
+// ToModelGatewayParentRefInfo 将 kubeclient.GatewayParentRefInfo 转换为模型层 GatewayParentRefInfo。
+func ToModelGatewayParentRefInfo(p kubeclient.GatewayParentRefInfo) model.GatewayParentRefInfo {
+	return model.GatewayParentRefInfo{
+		Name:          p.Name,
+		Namespace:     p.Namespace,
+		SectionName:   p.SectionName,
+		Accepted:      p.Accepted,
+		ResolvedRefs:  p.ResolvedRefs,
+		StatusReason:  p.StatusReason,
+		StatusMessage: p.StatusMessage,
+	}
+}
+
 func toModelHTTPRouteItem(in kubeclient.HTTPRouteSummary) model.HTTPRouteItem {
 	return model.HTTPRouteItem{
 		Name: in.Name, Namespace: in.Namespace, APIVersion: in.APIVersion, Hostnames: nonNilSlice(in.Hostnames),
-		ParentRefs: mapSlice(in.ParentRefs, func(p kubeclient.GatewayParentRefInfo) model.GatewayParentRefInfo {
-			return model.GatewayParentRefInfo(p)
-		}),
+		ParentRefs: mapSlice(in.ParentRefs, ToModelGatewayParentRefInfo),
 		Rules: mapSlice(in.Rules, func(r kubeclient.HTTPRouteRuleInfo) model.HTTPRouteRuleInfo {
 			return model.HTTPRouteRuleInfo{
-				Matches: nonNilSlice(r.Matches),
+				Matches:     nonNilSlice(r.Matches),
+				Headers:     nonNilSlice(r.Headers),
+				QueryParams: nonNilSlice(r.QueryParams),
+				Filters:     nonNilSlice(r.Filters),
 				Backends: mapSlice(r.Backends, func(b kubeclient.HTTPRouteBackendInfo) model.HTTPRouteBackendInfo {
 					return model.HTTPRouteBackendInfo(b)
 				}),
@@ -498,4 +789,87 @@ func toModelHTTPRouteItem(in kubeclient.HTTPRouteSummary) model.HTTPRouteItem {
 
 func toModelHTTPRouteDetail(in kubeclient.HTTPRouteDetail) model.HTTPRouteDetail {
 	return model.HTTPRouteDetail{HTTPRouteItem: toModelHTTPRouteItem(in.HTTPRouteSummary), Annotations: nonNilMap(in.Annotations), YAML: in.YAML}
+}
+
+func toModelGRPCRouteItem(in kubeclient.GRPCRouteSummary) model.GRPCRouteItem {
+	return model.GRPCRouteItem{
+		Name: in.Name, Namespace: in.Namespace, APIVersion: in.APIVersion, Hostnames: nonNilSlice(in.Hostnames),
+		ParentRefs: mapSlice(in.ParentRefs, ToModelGatewayParentRefInfo),
+		Rules: mapSlice(in.Rules, func(r kubeclient.GRPCRouteRuleInfo) model.GRPCRouteRuleInfo {
+			return model.GRPCRouteRuleInfo{
+				Matches: nonNilSlice(r.Matches),
+				Headers: nonNilSlice(r.Headers),
+				Filters: nonNilSlice(r.Filters),
+				Backends: mapSlice(r.Backends, func(b kubeclient.HTTPRouteBackendInfo) model.HTTPRouteBackendInfo {
+					return model.HTTPRouteBackendInfo(b)
+				}),
+			}
+		}),
+		Accepted: in.Accepted, ResolvedRefs: in.ResolvedRefs, Labels: nonNilMap(in.Labels), CreatedAt: in.CreatedAt,
+	}
+}
+
+func toModelGRPCRouteDetail(in kubeclient.GRPCRouteDetail) model.GRPCRouteDetail {
+	return model.GRPCRouteDetail{GRPCRouteItem: toModelGRPCRouteItem(in.GRPCRouteSummary), Annotations: nonNilMap(in.Annotations), YAML: in.YAML}
+}
+
+func toModelTCPRouteItem(in kubeclient.TCPRouteSummary) model.TCPRouteItem {
+	return model.TCPRouteItem{
+		Name: in.Name, Namespace: in.Namespace, APIVersion: in.APIVersion,
+		ParentRefs: mapSlice(in.ParentRefs, ToModelGatewayParentRefInfo),
+		Backends: mapSlice(in.Backends, func(b kubeclient.HTTPRouteBackendInfo) model.HTTPRouteBackendInfo {
+			return model.HTTPRouteBackendInfo(b)
+		}),
+		Accepted: in.Accepted, ResolvedRefs: in.ResolvedRefs, Labels: nonNilMap(in.Labels), CreatedAt: in.CreatedAt,
+	}
+}
+
+func toModelTCPRouteDetail(in kubeclient.TCPRouteDetail) model.TCPRouteDetail {
+	return model.TCPRouteDetail{TCPRouteItem: toModelTCPRouteItem(in.TCPRouteSummary), Annotations: nonNilMap(in.Annotations), YAML: in.YAML}
+}
+
+func toModelTLSRouteItem(in kubeclient.TLSRouteSummary) model.TLSRouteItem {
+	return model.TLSRouteItem{
+		Name: in.Name, Namespace: in.Namespace, APIVersion: in.APIVersion, Hostnames: nonNilSlice(in.Hostnames),
+		ParentRefs: mapSlice(in.ParentRefs, ToModelGatewayParentRefInfo),
+		Backends: mapSlice(in.Backends, func(b kubeclient.HTTPRouteBackendInfo) model.HTTPRouteBackendInfo {
+			return model.HTTPRouteBackendInfo(b)
+		}),
+		Accepted: in.Accepted, ResolvedRefs: in.ResolvedRefs, Labels: nonNilMap(in.Labels), CreatedAt: in.CreatedAt,
+	}
+}
+
+func toModelTLSRouteDetail(in kubeclient.TLSRouteDetail) model.TLSRouteDetail {
+	return model.TLSRouteDetail{TLSRouteItem: toModelTLSRouteItem(in.TLSRouteSummary), Annotations: nonNilMap(in.Annotations), YAML: in.YAML}
+}
+
+func toModelReferenceGrantItem(in kubeclient.ReferenceGrantSummary) model.ReferenceGrantItem {
+	return model.ReferenceGrantItem{
+		Name: in.Name, Namespace: in.Namespace, APIVersion: in.APIVersion,
+		From: mapSlice(in.From, func(f kubeclient.ReferenceGrantFrom) model.ReferenceGrantFrom { return model.ReferenceGrantFrom(f) }),
+		To:   mapSlice(in.To, func(t kubeclient.ReferenceGrantTo) model.ReferenceGrantTo { return model.ReferenceGrantTo(t) }),
+		Labels: nonNilMap(in.Labels), CreatedAt: in.CreatedAt,
+	}
+}
+
+func toModelReferenceGrantDetail(in kubeclient.ReferenceGrantDetail) model.ReferenceGrantDetail {
+	return model.ReferenceGrantDetail{ReferenceGrantItem: toModelReferenceGrantItem(in.ReferenceGrantSummary), Annotations: nonNilMap(in.Annotations), YAML: in.YAML}
+}
+
+func toModelBackendTLSPolicyItem(in kubeclient.BackendTLSPolicySummary) model.BackendTLSPolicyItem {
+	return model.BackendTLSPolicyItem{
+		Name: in.Name, Namespace: in.Namespace, APIVersion: in.APIVersion,
+		TargetRefs: nonNilSlice(in.TargetRefs), Hostname: in.Hostname, WellKnownCACert: in.WellKnownCACert,
+		Accepted: in.Accepted, ResolvedRefs: in.ResolvedRefs, StatusReason: in.StatusReason, StatusMessage: in.StatusMessage,
+		Labels: nonNilMap(in.Labels), CreatedAt: in.CreatedAt,
+	}
+}
+
+func toModelBackendTLSPolicyDetail(in kubeclient.BackendTLSPolicyDetail) model.BackendTLSPolicyDetail {
+	return model.BackendTLSPolicyDetail{
+		BackendTLSPolicyItem: toModelBackendTLSPolicyItem(in.BackendTLSPolicySummary),
+		CACertRefs:           nonNilSlice(in.CACertRefs),
+		Annotations:          nonNilMap(in.Annotations),
+		YAML:                 in.YAML,
+	}
 }

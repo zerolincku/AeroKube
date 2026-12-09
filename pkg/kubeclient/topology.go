@@ -9,11 +9,14 @@ import (
 	"sync"
 
 	appsv1 "k8s.io/api/apps/v1"
+	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	networkingv1 "k8s.io/api/networking/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -26,6 +29,7 @@ const (
 	maxCRDTopoClusterScopedListLimit  int64 = 500
 	maxCRDTopoClusterScopedTotalItems int   = 10000
 	maxCRDTopoPods                    int   = 20
+	maxTopologyNodes                  int   = 150
 )
 
 var (
@@ -61,13 +65,16 @@ type (
 	}
 	// WorkloadTopology 汇总以指定工作负载为中心的多层资源关系拓扑图。
 	WorkloadTopology struct {
-		RootID string         `json:"root_id"`
-		Nodes  []TopologyNode `json:"nodes"`
-		Edges  []TopologyEdge `json:"edges"`
+		RootID    string         `json:"root_id"`
+		Nodes     []TopologyNode `json:"nodes"`
+		Edges     []TopologyEdge `json:"edges"`
+		Truncated bool           `json:"truncated,omitempty"`
 	}
 	topologyGraphBuilder struct {
-		nodeMap map[string]TopologyNode
-		edgeSet map[string]TopologyEdge
+		nodeMap   map[string]TopologyNode
+		edgeSet   map[string]TopologyEdge
+		maxNodes  int
+		truncated bool
 	}
 	topoReader struct {
 		client      kubernetes.Interface
@@ -87,7 +94,11 @@ type (
 )
 
 func newTopoGraph() *topologyGraphBuilder {
-	return &topologyGraphBuilder{make(map[string]TopologyNode), make(map[string]TopologyEdge)}
+	return &topologyGraphBuilder{
+		nodeMap:  make(map[string]TopologyNode),
+		edgeSet:  make(map[string]TopologyEdge),
+		maxNodes: maxTopologyNodes,
+	}
 }
 func topoNodeID(kind, ns, name string) string {
 	return cond(ns == "", kind+"/"+name, kind+"/"+ns+"/"+name)
@@ -95,6 +106,10 @@ func topoNodeID(kind, ns, name string) string {
 func (b *topologyGraphBuilder) addNode(n TopologyNode) string {
 	n.ID = cmp.Or(n.ID, topoNodeID(n.Kind, n.Namespace, n.Name))
 	if _, ok := b.nodeMap[n.ID]; !ok {
+		if b.maxNodes > 0 && len(b.nodeMap) >= b.maxNodes {
+			b.truncated = true
+			return ""
+		}
 		b.nodeMap[n.ID] = n
 	}
 	return n.ID
@@ -104,6 +119,12 @@ func (b *topologyGraphBuilder) add(kind, ns, name, status, sub string, layer int
 }
 func (b *topologyGraphBuilder) addEdge(src, dst, label string) {
 	if src != "" && dst != "" && src != dst {
+		if _, ok1 := b.nodeMap[src]; !ok1 {
+			return
+		}
+		if _, ok2 := b.nodeMap[dst]; !ok2 {
+			return
+		}
 		if key := src + "->" + dst + ":" + label; b.edgeSet[key] == (TopologyEdge{}) {
 			b.edgeSet[key] = TopologyEdge{src, dst, label}
 		}
@@ -123,7 +144,7 @@ func (b *topologyGraphBuilder) build(rootID string) WorkloadTopology {
 	slices.SortFunc(edges, func(a, c TopologyEdge) int {
 		return cmp.Or(cmp.Compare(a.Source, c.Source), cmp.Compare(a.Target, c.Target), cmp.Compare(a.Label, c.Label))
 	})
-	return WorkloadTopology{rootID, nodes, edges}
+	return WorkloadTopology{RootID: rootID, Nodes: nodes, Edges: edges, Truncated: b.truncated}
 }
 func newTopoReader(c kubernetes.Interface, cc *ClusterCache) *topoReader {
 	return &topoReader{client: c, cache: cc, prewarmDone: make(map[CacheResource]bool)}
@@ -243,18 +264,26 @@ func topoAttachReplicaSets(g *topologyGraphBuilder, rsList []*appsv1.ReplicaSet,
 }
 func topoAttachPods(g *topologyGraphBuilder, podList []*corev1.Pod, ownerUIDs map[types.UID]string, statusFn func(*corev1.Pod, string) string, stopAtLimit, withDeps bool) []*corev1.Pod {
 	var matched []*corev1.Pod
+	podCap := cond(stopAtLimit, maxCRDTopoPods, maxTopologyNodes)
 	for _, pod := range podList {
-		if stopAtLimit && len(matched) >= maxCRDTopoPods {
-			break
-		}
 		if ownerID := findOwnerNodeID(pod.OwnerReferences, ownerUIDs); ownerID != "" {
+			if stopAtLimit && len(matched) >= maxCRDTopoPods {
+				g.truncated = true
+				break
+			}
 			matched = append(matched, pod)
-			if len(matched) <= maxCRDTopoPods {
+			if len(matched) <= podCap {
 				pID := topoAddPodAndNode(g, pod, statusFn)
+				if pID == "" {
+					g.truncated = true
+					continue
+				}
 				g.addEdge(ownerID, pID, "manages")
 				if withDeps {
 					attachPodSpecDependencies(g, pID, pod.Namespace, &pod.Spec)
 				}
+			} else {
+				g.truncated = true
 			}
 		}
 	}
@@ -294,7 +323,7 @@ func topoAttachIngresses(g *topologyGraphBuilder, ingList []*networkingv1.Ingres
 		}
 	}
 }
-func topoAttachServicesAndIngresses(ctx context.Context, r *topoReader, g *topologyGraphBuilder, ns, rootID string, matchSvc func(labels.Selector) bool) {
+func topoAttachServicesAndIngresses(ctx context.Context, r *topoReader, dyn dynamic.Interface, g *topologyGraphBuilder, ns, rootID string, matchSvc func(labels.Selector) bool) {
 	matchedServices := make(map[string]string)
 	if svcList, err := topoList[corev1.Service](ctx, r, CacheResourceServices, ns, false, r.client.CoreV1().Services(ns)); err == nil {
 		for _, svc := range svcList {
@@ -308,6 +337,229 @@ func topoAttachServicesAndIngresses(ctx context.Context, r *topoReader, g *topol
 	if len(matchedServices) > 0 {
 		if ingList, err := topoList[networkingv1.Ingress](ctx, r, CacheResourceIngresses, ns, false, r.client.NetworkingV1().Ingresses(ns)); err == nil {
 			topoAttachIngresses(g, ingList, matchedServices, func(_, svcName string) string { return svcName }, "", nil)
+		}
+		if dyn != nil {
+			topoAttachGatewayAPI(ctx, dyn, g, ns, matchedServices)
+		}
+	}
+}
+
+func listGatewayObjects(ctx context.Context, dyn dynamic.Interface, resource, ns string) ([]unstructured.Unstructured, string) {
+	for _, ver := range []string{"v1", "v1beta1"} {
+		gvr := schema.GroupVersionResource{Group: GatewayAPIGroup, Version: ver, Resource: resource}
+		var ri dynamic.ResourceInterface = dyn.Resource(gvr)
+		if ns != "" {
+			ri = dyn.Resource(gvr).Namespace(ns)
+		}
+		if list, err := ri.List(ctx, metav1.ListOptions{}); err == nil && list != nil {
+			return list.Items, ver
+		} else if err != nil && !apierrors.IsNotFound(err) && !apierrors.IsForbidden(err) && !apierrors.IsMethodNotSupported(err) {
+			continue
+		}
+	}
+	return nil, ""
+}
+
+func getGatewayObject(ctx context.Context, dyn dynamic.Interface, resource, ver, ns, name string) (*unstructured.Unstructured, string) {
+	versions := []string{"v1", "v1beta1"}
+	if ver != "" {
+		versions = []string{ver, "v1", "v1beta1"}
+	}
+	for _, v := range versions {
+		gvr := schema.GroupVersionResource{Group: GatewayAPIGroup, Version: v, Resource: resource}
+		var ri dynamic.ResourceInterface = dyn.Resource(gvr)
+		if ns != "" {
+			ri = dyn.Resource(gvr).Namespace(ns)
+		}
+		if obj, err := ri.Get(ctx, name, metav1.GetOptions{}); err == nil && obj != nil {
+			return obj, v
+		}
+	}
+	return nil, ""
+}
+
+func gatewayCondTrue(obj map[string]any, condType string, statusPath ...string) bool {
+	var conds []map[string]any
+	if len(statusPath) == 0 {
+		conds = uMaps(obj, "status", "conditions")
+	} else {
+		conds = uMaps(obj, statusPath...)
+	}
+	for _, c := range conds {
+		if strings.EqualFold(uStr(c, "type"), condType) {
+			return strings.EqualFold(uStr(c, "status"), "True")
+		}
+	}
+	return false
+}
+
+func topoAttachGatewayAPI(ctx context.Context, dyn dynamic.Interface, g *topologyGraphBuilder, ns string, matchedServices map[string]string) {
+	hrItems, ver := listGatewayObjects(ctx, dyn, "httproutes", ns)
+	if len(hrItems) == 0 {
+		return
+	}
+	gatewayCache := make(map[string]*unstructured.Unstructured)
+	gatewayClassCache := make(map[string]*unstructured.Unstructured)
+	for i := range hrItems {
+		hr := &hrItems[i]
+		linkedSvcs := make([]string, 0)
+		for _, rule := range uMaps(hr.Object, "spec", "rules") {
+			for _, br := range uMaps(rule, "backendRefs") {
+				kind := cmp.Or(uStr(br, "kind"), "Service")
+				bNS := cmp.Or(uStr(br, "namespace"), hr.GetNamespace())
+				bName := uStr(br, "name")
+				if strings.EqualFold(kind, "Service") && bNS == ns && matchedServices[bName] != "" {
+					linkedSvcs = append(linkedSvcs, bName)
+				}
+			}
+		}
+		if len(linkedSvcs) == 0 {
+			continue
+		}
+		hostnames, _, _ := unstructured.NestedStringSlice(hr.Object, "spec", "hostnames")
+		hrStatus := "healthy"
+		for _, p := range uMaps(hr.Object, "status", "parents") {
+			for _, c := range uMaps(p, "conditions") {
+				if strings.EqualFold(uStr(c, "status"), "False") {
+					hrStatus = "warning"
+				}
+			}
+		}
+		hrID := g.add("HTTPRoute", hr.GetNamespace(), hr.GetName(), hrStatus, strings.Join(hostnames, ", "), 0)
+		if hrID == "" {
+			continue
+		}
+		for _, svcName := range linkedSvcs {
+			g.addEdge(hrID, matchedServices[svcName], "routes")
+		}
+		for _, pr := range uMaps(hr.Object, "spec", "parentRefs") {
+			prKind := cmp.Or(uStr(pr, "kind"), "Gateway")
+			prGroup := cmp.Or(uStr(pr, "group"), GatewayAPIGroup)
+			if !strings.EqualFold(prKind, "Gateway") || prGroup != GatewayAPIGroup {
+				continue
+			}
+			gwName := strings.TrimSpace(uStr(pr, "name"))
+			if gwName == "" {
+				continue
+			}
+			gwNS := cmp.Or(strings.TrimSpace(uStr(pr, "namespace")), hr.GetNamespace())
+			gwKey := gwNS + "/" + gwName
+			gwObj, ok := gatewayCache[gwKey]
+			if !ok {
+				gwObj, _ = getGatewayObject(ctx, dyn, "gateways", ver, gwNS, gwName)
+				gatewayCache[gwKey] = gwObj
+			}
+			gwStatus, gwSub, gcName := "neutral", "", ""
+			if gwObj != nil {
+				gcName = strings.TrimSpace(uStr(gwObj.Object, "spec", "gatewayClassName"))
+				gwSub = gcName
+				if gatewayCondTrue(gwObj.Object, "Programmed") || gatewayCondTrue(gwObj.Object, "Accepted") {
+					gwStatus = "healthy"
+				} else if len(uMaps(gwObj.Object, "status", "conditions")) > 0 {
+					gwStatus = "warning"
+				}
+			}
+			gwID := g.add("Gateway", gwNS, gwName, gwStatus, gwSub, -1)
+			g.addEdge(gwID, hrID, "attaches")
+			if gcName != "" && gwID != "" {
+				gcObj, ok := gatewayClassCache[gcName]
+				if !ok {
+					gcObj, _ = getGatewayObject(ctx, dyn, "gatewayclasses", ver, "", gcName)
+					gatewayClassCache[gcName] = gcObj
+				}
+				gcStatus, gcSub := "neutral", ""
+				if gcObj != nil {
+					gcSub = uStr(gcObj.Object, "spec", "controllerName")
+					if gatewayCondTrue(gcObj.Object, "Accepted") {
+						gcStatus = "healthy"
+					} else if len(uMaps(gcObj.Object, "status", "conditions")) > 0 {
+						gcStatus = "warning"
+					}
+				}
+				gcID := g.add("GatewayClass", "", gcName, gcStatus, gcSub, -2)
+				g.addEdge(gcID, gwID, "implements")
+			}
+		}
+	}
+}
+
+func workloadScaleTargetKind(kind WorkloadKind) string {
+	switch kind {
+	case WorkloadKindDeployments:
+		return "Deployment"
+	case WorkloadKindStatefulSets:
+		return "StatefulSet"
+	case WorkloadKindDaemonSets:
+		return "DaemonSet"
+	default:
+		return ""
+	}
+}
+
+func topoAttachWorkloadGovernance(ctx context.Context, c kubernetes.Interface, g *topologyGraphBuilder, ns string, kind WorkloadKind, name, rootID string, podTemplate *corev1.PodTemplateSpec, matchedPods []*corev1.Pod) {
+	if targetKind := workloadScaleTargetKind(kind); targetKind != "" {
+		if hpaList, err := c.AutoscalingV2().HorizontalPodAutoscalers(ns).List(ctx, metav1.ListOptions{}); err == nil && hpaList != nil {
+			for i := range hpaList.Items {
+				hpa := &hpaList.Items[i]
+				if strings.EqualFold(hpa.Spec.ScaleTargetRef.Kind, targetKind) && hpa.Spec.ScaleTargetRef.Name == name {
+					status := "healthy"
+					for _, condItem := range hpa.Status.Conditions {
+						if condItem.Type == autoscalingv2.AbleToScale && condItem.Status == corev1.ConditionFalse {
+							status = "warning"
+						}
+					}
+					sub := fmt.Sprintf("%d/%d · min %d max %d", hpa.Status.CurrentReplicas, hpa.Status.DesiredReplicas, derefOr(hpa.Spec.MinReplicas, 1), hpa.Spec.MaxReplicas)
+					hpaID := g.add("HorizontalPodAutoscaler", hpa.Namespace, hpa.Name, status, sub, 1)
+					g.addEdge(hpaID, rootID, "scales")
+				}
+			}
+		}
+	}
+	if pdbList, err := c.PolicyV1().PodDisruptionBudgets(ns).List(ctx, metav1.ListOptions{}); err == nil && pdbList != nil {
+		for i := range pdbList.Items {
+			pdb := &pdbList.Items[i]
+			if pdb.Spec.Selector == nil {
+				continue
+			}
+			sel, selErr := metav1.LabelSelectorAsSelector(pdb.Spec.Selector)
+			if selErr != nil || sel.Empty() || sel == labels.Nothing() {
+				continue
+			}
+			matches := (podTemplate != nil && len(podTemplate.Labels) > 0 && sel.Matches(labels.Set(podTemplate.Labels))) ||
+				slices.ContainsFunc(matchedPods, func(p *corev1.Pod) bool { return sel.Matches(labels.Set(p.Labels)) })
+			if matches {
+				status := cond(pdb.Status.DisruptionsAllowed > 0, "healthy", "warning")
+				sub := fmt.Sprintf("allowed %d · %d/%d", pdb.Status.DisruptionsAllowed, pdb.Status.CurrentHealthy, pdb.Status.DesiredHealthy)
+				if pdb.Spec.MinAvailable != nil {
+					sub = fmt.Sprintf("min %s · allowed %d", pdb.Spec.MinAvailable.String(), pdb.Status.DisruptionsAllowed)
+				} else if pdb.Spec.MaxUnavailable != nil {
+					sub = fmt.Sprintf("maxUnavail %s · allowed %d", pdb.Spec.MaxUnavailable.String(), pdb.Status.DisruptionsAllowed)
+				}
+				pdbID := g.add("PodDisruptionBudget", pdb.Namespace, pdb.Name, status, sub, 1)
+				g.addEdge(pdbID, rootID, "protects")
+			}
+		}
+	}
+}
+
+func topoAttachStatefulSetPVCs(ctx context.Context, r *topoReader, g *topologyGraphBuilder, ns, rootID string, sts *appsv1.StatefulSet) {
+	if sts == nil || len(sts.Spec.VolumeClaimTemplates) == 0 {
+		return
+	}
+	pvcList, err := topoList[corev1.PersistentVolumeClaim](ctx, r, CacheResourcePVCs, ns, false, r.client.CoreV1().PersistentVolumeClaims(ns))
+	if err != nil {
+		return
+	}
+	for i := range sts.Spec.VolumeClaimTemplates {
+		vct := &sts.Spec.VolumeClaimTemplates[i]
+		prefix := vct.Name + "-" + sts.Name + "-"
+		for _, pvc := range pvcList {
+			if strings.HasPrefix(pvc.Name, prefix) {
+				status := cond(pvc.Status.Phase == corev1.ClaimBound, "healthy", cond(pvc.Status.Phase == corev1.ClaimLost, "error", "warning"))
+				sub := cmp.Or(quantityString(pvc.Status.Capacity, corev1.ResourceStorage), quantityString(pvc.Spec.Resources.Requests, corev1.ResourceStorage))
+				pvcID := g.add("PVC", pvc.Namespace, pvc.Name, status, sub, 5)
+				g.addEdge(rootID, pvcID, "claimTemplate")
+			}
 		}
 	}
 }
@@ -349,6 +601,8 @@ func GetWorkloadTopologyWithCache(ctx context.Context, c kubernetes.Interface, c
 	var rootOwners []metav1.OwnerReference
 	var podTemplate *corev1.PodTemplateSpec
 	var err error
+	dyn := firstDynClient(dynClients)
+	var stsObj *appsv1.StatefulSet
 	switch kind {
 	case WorkloadKindDeployments:
 		var dep *appsv1.Deployment
@@ -360,7 +614,7 @@ func GetWorkloadTopologyWithCache(ctx context.Context, c kubernetes.Interface, c
 			}
 		}
 	case WorkloadKindStatefulSets:
-		_, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceStatefulSets, ns, name, c.AppsV1().StatefulSets(ns), controllerUIDs, func(o *appsv1.StatefulSet) *corev1.PodTemplateSpec { return &o.Spec.Template })
+		stsObj, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceStatefulSets, ns, name, c.AppsV1().StatefulSets(ns), controllerUIDs, func(o *appsv1.StatefulSet) *corev1.PodTemplateSpec { return &o.Spec.Template })
 	case WorkloadKindDaemonSets:
 		_, rootID, rootOwners, podTemplate, err = topoLoadRoot(ctx, r, g, CacheResourceDaemonSets, ns, name, c.AppsV1().DaemonSets(ns), controllerUIDs, func(o *appsv1.DaemonSet) *corev1.PodTemplateSpec { return &o.Spec.Template })
 	case WorkloadKindJobs:
@@ -388,10 +642,16 @@ func GetWorkloadTopologyWithCache(ctx context.Context, c kubernetes.Interface, c
 	if podList, pErr := topoList[corev1.Pod](ctx, r, CacheResourcePods, ns, false, c.CoreV1().Pods(ns)); pErr == nil {
 		matchedPods = topoAttachPods(g, podList, controllerUIDs, topoPodStatusWorkload, false, false)
 	}
-	topoAttachServicesAndIngresses(ctx, r, g, ns, rootID, func(sel labels.Selector) bool {
+	if stsObj != nil {
+		topoAttachStatefulSetPVCs(ctx, r, g, ns, rootID, stsObj)
+	}
+	topoAttachServicesAndIngresses(ctx, r, dyn, g, ns, rootID, func(sel labels.Selector) bool {
 		return (podTemplate != nil && len(podTemplate.Labels) > 0 && sel.Matches(labels.Set(podTemplate.Labels))) || slices.ContainsFunc(matchedPods, func(p *corev1.Pod) bool { return sel.Matches(labels.Set(p.Labels)) })
 	})
-	attachUpstreamOwners(ctx, c, firstDynClient(dynClients), g, ns, rootID, rootOwners, -1, 4, map[string]bool{rootID: true})
+	if cc == nil || dyn != nil {
+		topoAttachWorkloadGovernance(ctx, c, g, ns, kind, name, rootID, podTemplate, matchedPods)
+	}
+	attachUpstreamOwners(ctx, c, dyn, g, ns, rootID, rootOwners, -1, 4, map[string]bool{rootID: true})
 	if podTemplate != nil {
 		attachPodSpecDependencies(g, rootID, ns, &podTemplate.Spec)
 	}
@@ -469,7 +729,10 @@ func GetPodTopologyWithCache(ctx context.Context, c kubernetes.Interface, cc *Cl
 		}
 	}
 	if len(pod.Labels) > 0 {
-		topoAttachServicesAndIngresses(ctx, r, g, ns, rootID, func(sel labels.Selector) bool { return sel.Matches(labels.Set(pod.Labels)) })
+		topoAttachServicesAndIngresses(ctx, r, dyn, g, ns, rootID, func(sel labels.Selector) bool { return sel.Matches(labels.Set(pod.Labels)) })
+	}
+	if cc == nil || dyn != nil {
+		topoAttachWorkloadGovernance(ctx, c, g, ns, "", "", rootID, nil, []*corev1.Pod{pod})
 	}
 	attachPodSpecDependencies(g, rootID, ns, &pod.Spec)
 	return g.build(rootID), nil
@@ -666,6 +929,12 @@ func attachPodSpecDependencies(g *topologyGraphBuilder, sourceID, ns string, spe
 		addDep("ConfigMap", optName(v.ConfigMap, func(x *corev1.ConfigMapVolumeSource) string { return x.Name }), "mounts")
 		addDep("Secret", optName(v.Secret, func(x *corev1.SecretVolumeSource) string { return x.SecretName }), "mounts")
 		addDep("PVC", optName(v.PersistentVolumeClaim, func(x *corev1.PersistentVolumeClaimVolumeSource) string { return x.ClaimName }), "mounts")
+		if v.Projected != nil {
+			for _, ps := range v.Projected.Sources {
+				addDep("ConfigMap", optName(ps.ConfigMap, func(x *corev1.ConfigMapProjection) string { return x.Name }), "projected")
+				addDep("Secret", optName(ps.Secret, func(x *corev1.SecretProjection) string { return x.Name }), "projected")
+			}
+		}
 	}
 	for _, ips := range spec.ImagePullSecrets {
 		addDep("Secret", ips.Name, "pullSecret")

@@ -1,10 +1,11 @@
 import React, { useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Upload, CheckCircle2, AlertTriangle, XCircle, Wifi } from 'lucide-react';
+import { Upload, CheckCircle2, AlertTriangle, XCircle, Wifi, Plus, Trash2 } from 'lucide-react';
 import type {
   Cluster, ClusterCreateInput, ClusterCredentialInput, ClusterEnvironment,
   ClusterTestConnectionInput, ClusterTestConnectionResult,
 } from '@/api/modules/clusters';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { Input } from '@/components/ui/input';
@@ -39,6 +40,7 @@ function ClusterImportFormBody({
   const [environment, setEnvironment] = useState<ClusterEnvironment>('dev');
   const [region, setRegion] = useState('');
   const [description, setDescription] = useState('');
+  const [labelRows, setLabelRows] = useState<Array<{ key: string; value: string }>>([]);
   const [proxyUrl, setProxyUrl] = useState(mode === 'credential' ? (targetCluster?.proxy_url ?? '') : '');
   const [insecureSkipTls, setInsecureSkipTls] = useState(mode === 'credential' ? Boolean(targetCluster?.insecure_skip_tls_verify) : false);
   const [kubeconfig, setKubeconfig] = useState('');
@@ -83,9 +85,15 @@ function ClusterImportFormBody({
     setSubmitting(true); setErrorMsg(null);
     try {
       if (mode === 'create') {
+        const labels: Record<string, string> = {};
+        labelRows.forEach((row) => {
+          const k = row.key.trim();
+          if (k) labels[k] = row.value.trim();
+        });
         await onCreate({
           name: name.trim(), code: code.trim(), environment,
           region: region.trim() || undefined, description: description.trim() || undefined,
+          labels: Object.keys(labels).length > 0 ? labels : undefined,
           proxy_url: proxyUrl.trim() || undefined, insecure_skip_tls_verify: insecureSkipTls, kubeconfig,
         });
       } else if (targetCluster) {
@@ -130,6 +138,51 @@ function ClusterImportFormBody({
             <FormField htmlFor="cluster-desc" label={t('clusters.form.description')}>
               <Input id="cluster-desc" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('clusters.form.descriptionPlaceholder')} />
             </FormField>
+            <div className="space-y-2">
+              <div className="flex items-center justify-between">
+                <Label className="text-xs font-medium">{t('clusters.detail.labels')}</Label>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="h-7 text-xs"
+                  onClick={() => setLabelRows((prev) => [...prev, { key: '', value: '' }])}
+                >
+                  <Plus className="mr-1 h-3.5 w-3.5" />
+                  {t('clusters.form.addLabel', { defaultValue: 'Add Label' })}
+                </Button>
+              </div>
+              {labelRows.length > 0 && (
+                <div className="space-y-2">
+                  {labelRows.map((row, idx) => (
+                    <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                      <Input
+                        value={row.key}
+                        onChange={(e) => setLabelRows((prev) => prev.map((r, i) => (i === idx ? { ...r, key: e.target.value } : r)))}
+                        placeholder={t('namespaces.form.labelKeyPlaceholder')}
+                        className="col-span-5 font-mono text-xs"
+                      />
+                      <Input
+                        value={row.value}
+                        onChange={(e) => setLabelRows((prev) => prev.map((r, i) => (i === idx ? { ...r, value: e.target.value } : r)))}
+                        placeholder={t('namespaces.form.labelValPlaceholder')}
+                        className="col-span-6 font-mono text-xs"
+                      />
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="icon"
+                        className="col-span-1 h-8 w-8 text-destructive"
+                        aria-label={t('common.actions.remove')}
+                        onClick={() => setLabelRows((prev) => prev.filter((_, i) => i !== idx))}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </div>
         )}
 
@@ -166,13 +219,39 @@ function ClusterImportFormBody({
         </div>
 
         {precheck && (
-          <Alert variant={precheck.reachable && !precheck.duplicate_cluster_code ? 'default' : 'destructive'}>
+          <Alert
+            variant={precheck.reachable && !precheck.duplicate_cluster_code ? 'default' : 'destructive'}
+            className={
+              precheck.reachable && !precheck.duplicate_cluster_code && precheck.status === 'degraded'
+                ? 'border-amber-500/50 bg-amber-500/10 text-amber-900 dark:text-amber-200'
+                : undefined
+            }
+          >
             <AlertDescription className="flex items-start gap-2 text-xs">
               {precheck.reachable && !precheck.duplicate_cluster_code ? (
                 <>
-                  <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
-                  <div className="space-y-0.5">
-                    <div>{t('clusters.form.precheckSuccess', { version: precheck.kubernetes_version, ready: precheck.node_ready_count, total: precheck.node_count, latency: precheck.api_latency_ms })}</div>
+                  {precheck.status === 'degraded'
+                    ? <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    : <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />}
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                      <span>{t('clusters.form.precheckSuccess', { version: precheck.kubernetes_version, ready: precheck.node_ready_count, total: precheck.node_count, latency: precheck.api_latency_ms })}</span>
+                      {precheck.status === 'degraded' && (
+                        <Badge variant="outline" className="border-amber-500/50 bg-amber-500/15 text-[10px] text-amber-700 dark:text-amber-300">
+                          {t('clusters.status.degraded')}
+                        </Badge>
+                      )}
+                    </div>
+                    {precheck.status === 'degraded' && precheck.message && (
+                      <div className="text-amber-800 dark:text-amber-300">{precheck.message}</div>
+                    )}
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] text-muted-foreground">
+                      <span>{t('clusters.form.precheckNamespaces', { defaultValue: 'Namespaces: {{count}}', count: precheck.namespace_count })}</span>
+                      <span>{t('clusters.form.precheckPods', { defaultValue: 'Pods: {{count}}', count: precheck.pod_count })}</span>
+                      {precheck.cluster_uid && (
+                        <span>UID: {precheck.cluster_uid}</span>
+                      )}
+                    </div>
                     {precheck.api_server_url && <div className="font-mono text-[11px] text-muted-foreground">{precheck.api_server_url}</div>}
                   </div>
                 </>
