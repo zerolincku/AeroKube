@@ -1,23 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import {
-  Copy,
-  Eye,
-  EyeOff,
-  LockKeyhole,
-  Pencil,
-  Plus,
-  Save,
-  Trash2,
-} from 'lucide-react';
+import { Copy, Eye, EyeOff, LockKeyhole, Pencil, Plus, Save, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
-import {
-  k8sResourcesApi,
-  type ConfigMapDetail,
-  type SecretDetail,
-  type SecretRevealEntry,
-  type ServiceDetail,
-} from '@/api/modules/k8sResources';
+import { k8sResourcesApi, type ConfigMapDetail, type SecretDetail, type SecretRevealEntry, type ServiceDetail } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { formatDateTime } from '@/lib/format';
@@ -25,13 +10,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { StatusBadge } from '@/components/ui/status-badge';
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet';
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { YamlEditorWithDiff } from './YamlEditorWithDiff';
 
@@ -40,32 +19,55 @@ export type InspectResourceTarget =
   | { kind: 'configmap'; name: string; namespace: string }
   | { kind: 'secret'; name: string; namespace: string };
 
-export function ResourceDetailSheet({
-  open,
-  clusterId,
-  target,
-  canRevealSecret,
-  onOpenChange,
-  onUpdated,
+const TITLE_KEYS = {
+  service: 'k8sResources.detail.serviceTitle',
+  configmap: 'k8sResources.detail.configMapTitle',
+  secret: 'k8sResources.detail.secretTitle',
+} as const;
+
+function KvEditor({
+  rows, setRows, saving, textareaRows = 3, onCancel, onSave,
 }: {
-  open: boolean;
-  clusterId: string;
-  target: InspectResourceTarget | null;
-  canRevealSecret: boolean;
-  onOpenChange: (open: boolean) => void;
-  onUpdated?: () => void;
+  rows: Array<{ key: string; value: string }>;
+  setRows: React.Dispatch<React.SetStateAction<Array<{ key: string; value: string }>>>;
+  saving: boolean; textareaRows?: number; onCancel: () => void; onSave: () => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div className="space-y-3 rounded-lg border p-3">
+      {rows.map((row, idx) => (
+        <div key={idx} className="space-y-1.5 rounded border bg-muted/20 p-2.5">
+          <div className="flex items-center gap-2">
+            <Input value={row.key} onChange={(e) => setRows((p) => p.map((it, i) => i === idx ? { ...it, key: e.target.value } : it))} placeholder="Key" className="h-8 font-mono text-xs" />
+            <Button type="button" variant="ghost" size="icon" className="h-8 w-8 shrink-0 text-destructive" onClick={() => setRows((p) => p.filter((_, i) => i !== idx))}>
+              <Trash2 className="h-3.5 w-3.5" />
+            </Button>
+          </div>
+          <textarea value={row.value} onChange={(e) => setRows((p) => p.map((it, i) => i === idx ? { ...it, value: e.target.value } : it))} rows={textareaRows} placeholder="Value" className="w-full resize-y rounded border bg-background p-2 font-mono text-xs" />
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+        <Button type="button" size="sm" variant="outline" onClick={() => setRows((p) => [...p, { key: '', value: '' }])}><Plus className="mr-1.5 h-3.5 w-3.5" />{t('k8sResources.detail.addEntry')}</Button>
+        <div className="flex items-center gap-2">
+          <Button type="button" size="sm" variant="outline" disabled={saving} onClick={onCancel}>{t('common.actions.cancel')}</Button>
+          <Button type="button" size="sm" disabled={saving} onClick={() => void onSave()}><Save className="mr-1.5 h-3.5 w-3.5" />{t('common.actions.saveChanges')}</Button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function ResourceDetailSheet({
+  open, clusterId, target, canRevealSecret, onOpenChange, onUpdated,
+}: {
+  open: boolean; clusterId: string; target: InspectResourceTarget | null; canRevealSecret: boolean;
+  onOpenChange: (open: boolean) => void; onUpdated?: () => void;
 }) {
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full overflow-y-auto sm:max-w-3xl">
         {open && clusterId && target && (
-          <ResourceDetailBody
-            clusterId={clusterId}
-            namespace={target.namespace}
-            target={target}
-            canRevealSecret={canRevealSecret}
-            onUpdated={onUpdated}
-          />
+          <ResourceDetailBody clusterId={clusterId} namespace={target.namespace} target={target} canRevealSecret={canRevealSecret} onUpdated={onUpdated} />
         )}
       </SheetContent>
     </Sheet>
@@ -73,24 +75,10 @@ export function ResourceDetailSheet({
 }
 
 function ResourceDetailBody({
-  clusterId,
-  namespace,
-  target,
-  canRevealSecret,
-  onUpdated,
-}: {
-  clusterId: string;
-  namespace: string;
-  target: InspectResourceTarget;
-  canRevealSecret: boolean;
-  onUpdated?: () => void;
-}) {
+  clusterId, namespace, target, canRevealSecret, onUpdated,
+}: { clusterId: string; namespace: string; target: InspectResourceTarget; canRevealSecret: boolean; onUpdated?: () => void }) {
   const { t } = useTranslation();
-  const identity = useStore((s) => s.identity);
-  const canWrite =
-    target.kind === 'secret'
-      ? can(identity, 'resources.secrets.write')
-      : can(identity, 'resources.write');
+  const canWrite = can(useStore((s) => s.identity), target.kind === 'secret' ? 'resources.secrets.write' : 'resources.write');
   const [service, setService] = useState<ServiceDetail | null>(null);
   const [configMap, setConfigMap] = useState<ConfigMapDetail | null>(null);
   const [secret, setSecret] = useState<SecretDetail | null>(null);
@@ -98,84 +86,63 @@ function ResourceDetailBody({
   const [revealedAll, setRevealedAll] = useState(false);
   const [revealing, setRevealing] = useState(false);
   const [loading, setLoading] = useState(true);
-
-  // 可视化 KV 编辑器状态（ConfigMap / Secret）
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [editingKV, setEditingKV] = useState(false);
   const [kvRows, setKvRows] = useState<Array<{ key: string; value: string }>>([]);
   const [savingKV, setSavingKV] = useState(false);
 
-  // YAML 在线编辑由 YamlEditorWithDiff 统一接管
-
   useEffect(() => {
     let active = true;
-    const run = async () => {
-      setLoading(true);
-      setRevealedAll(false);
-      setRevealedEntries({});
-      setService(null);
-      setConfigMap(null);
-      setSecret(null);
-
+    queueMicrotask(async () => {
+      if (!active) return;
+      setLoading(true); setLoadError(null); setRevealedAll(false); setRevealedEntries({}); setService(null); setConfigMap(null); setSecret(null);
       try {
-        if (target.kind === 'service') {
-          const res = await k8sResourcesApi.getService(clusterId, namespace, target.name);
-          if (active) setService(res);
-        } else if (target.kind === 'configmap') {
-          const res = await k8sResourcesApi.getConfigMap(clusterId, namespace, target.name);
-          if (active) setConfigMap(res);
-        } else {
-          const res = await k8sResourcesApi.getSecretMasked(clusterId, namespace, target.name);
-          if (active) setSecret(res);
-        }
-      } finally {
-        if (active) setLoading(false);
-      }
-    };
-    queueMicrotask(() => {
-      if (active) void run();
+        if (target.kind === 'service') { const r = await k8sResourcesApi.getService(clusterId, namespace, target.name); if (active) setService(r); }
+        else if (target.kind === 'configmap') { const r = await k8sResourcesApi.getConfigMap(clusterId, namespace, target.name); if (active) setConfigMap(r); }
+        else { const r = await k8sResourcesApi.getSecretMasked(clusterId, namespace, target.name); if (active) setSecret(r); }
+      } catch (err) {
+        if (active) setLoadError(err instanceof Error ? err.message : t('common.error'));
+      } finally { if (active) setLoading(false); }
     });
+    return () => { active = false; };
+  }, [clusterId, namespace, target, t]);
 
-    return () => {
-      active = false;
-    };
-  }, [clusterId, namespace, target]);
-
-  const handleToggleReveal = async () => {
-    if (!secret) return;
-    if (revealedAll) {
-      setRevealedAll(false);
-      setRevealedEntries({});
-      return;
-    }
+  const fetchRevealed = async () => {
+    if (!secret) return null;
     setRevealing(true);
     try {
       const res = await k8sResourcesApi.revealSecret(clusterId, namespace, secret.name);
-      const map: Record<string, SecretRevealEntry> = {};
-      res.entries.forEach((entry) => {
-        map[entry.key] = entry;
-      });
-      setRevealedEntries(map);
-      setRevealedAll(true);
+      const map = Object.fromEntries(res.entries.map((e) => [e.key, e]));
+      setRevealedEntries(map); setRevealedAll(true);
+      return map;
     } catch (err) {
       toast.error(err instanceof Error ? err.message : t('common.error'));
-    } finally {
-      setRevealing(false);
-    }
+      return null;
+    } finally { setRevealing(false); }
   };
 
-  const title =
-    target.kind === 'service'
-      ? t('k8sResources.detail.serviceTitle', { name: target.name })
-      : target.kind === 'configmap'
-      ? t('k8sResources.detail.configMapTitle', { name: target.name })
-      : t('k8sResources.detail.secretTitle', { name: target.name });
+  const saveKv = async () => {
+    setSavingKV(true);
+    try {
+      const payload: Record<string, string> = {};
+      kvRows.forEach((r) => { if (r.key.trim()) payload[r.key.trim()] = r.value; });
+      if (target.kind === 'configmap' && configMap) {
+        setConfigMap(await k8sResourcesApi.updateConfigMapData(clusterId, namespace, configMap.name, payload));
+      } else if (target.kind === 'secret' && secret) {
+        setSecret(await k8sResourcesApi.updateSecretData(clusterId, namespace, secret.name, payload));
+        setRevealedAll(false); setRevealedEntries({});
+      }
+      setEditingKV(false);
+      toast.success(t('k8sResources.detail.dataSaved'));
+      onUpdated?.();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : t('common.error'));
+    } finally { setSavingKV(false); }
+  };
 
-  const yamlContent =
-    target.kind === 'service'
-      ? service?.yaml
-      : target.kind === 'configmap'
-      ? configMap?.yaml
-      : secret?.yaml;
+  const copyValue = async (v: string) => { await navigator.clipboard.writeText(v); toast.success(t('k8sResources.detail.copied')); };
+  const title = t(TITLE_KEYS[target.kind], { name: target.name });
+  const yamlContent = target.kind === 'service' ? service?.yaml : target.kind === 'configmap' ? configMap?.yaml : secret?.yaml;
 
   return (
     <>
@@ -183,11 +150,8 @@ function ResourceDetailBody({
         <SheetTitle className="flex flex-wrap items-center gap-2 font-mono">
           <span>{title}</span>
           {target.kind === 'secret' && (
-            <Badge variant={revealedAll ? 'secondary' : 'outline'} className="gap-1 text-xs font-sans">
-              <LockKeyhole className="size-3" />
-              {revealedAll
-                ? t('k8sResources.detail.revealedBadge')
-                : t('k8sResources.detail.maskedBadge')}
+            <Badge variant={revealedAll ? 'secondary' : 'outline'} className="gap-1 font-sans text-xs">
+              <LockKeyhole className="size-3" />{t(revealedAll ? 'k8sResources.detail.revealedBadge' : 'k8sResources.detail.maskedBadge')}
             </Badge>
           )}
         </SheetTitle>
@@ -196,6 +160,8 @@ function ResourceDetailBody({
 
       {loading ? (
         <div className="py-16 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>
+      ) : loadError ? (
+        <div className="mt-4 rounded-lg border border-destructive/30 bg-destructive/5 px-4 py-3 text-sm text-destructive">{loadError}</div>
       ) : (
         <Tabs defaultValue="info" className="space-y-4">
           <TabsList>
@@ -207,51 +173,27 @@ function ResourceDetailBody({
             {target.kind === 'service' && service && (
               <>
                 <dl className="grid gap-3 rounded-lg border p-4 text-sm sm:grid-cols-2">
-                  <div>
-                    <dt className="text-xs text-muted-foreground">{t('k8sResources.serviceColumns.type')}</dt>
-                    <dd className="mt-1 font-mono font-medium">{service.type || 'ClusterIP'}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground">{t('k8sResources.serviceColumns.clusterIP')}</dt>
-                    <dd className="mt-1 font-mono font-medium">{service.cluster_ip || 'None'}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground">{t('k8sResources.detail.sessionAffinity')}</dt>
-                    <dd className="mt-1 font-mono text-xs">{service.session_affinity || 'None'}</dd>
-                  </div>
-                  <div>
-                    <dt className="text-xs text-muted-foreground">{t('k8sResources.serviceColumns.createdAt')}</dt>
-                    <dd className="mt-1 font-mono text-xs">{formatDateTime(service.created_at)}</dd>
-                  </div>
+                  {[
+                    [t('k8sResources.serviceColumns.type'), service.type || 'ClusterIP', 'font-medium'],
+                    [t('k8sResources.serviceColumns.clusterIP'), service.cluster_ip || 'None', 'font-medium'],
+                    [t('k8sResources.detail.sessionAffinity'), service.session_affinity || 'None', 'text-xs'],
+                    [t('k8sResources.serviceColumns.createdAt'), formatDateTime(service.created_at), 'text-xs'],
+                  ].map(([k, v, cls]) => (
+                    <div key={k}><dt className="text-xs text-muted-foreground">{k}</dt><dd className={`mt-1 font-mono ${cls}`}>{v}</dd></div>
+                  ))}
                 </dl>
-
                 <div className="space-y-2.5">
-                  <h3 className="text-sm font-semibold">
-                    {t('k8sResources.detail.endpoints', { count: service.endpoints.length })}
-                  </h3>
+                  <h3 className="text-sm font-semibold">{t('k8sResources.detail.endpoints', { count: service.endpoints.length })}</h3>
                   {service.endpoints.length === 0 ? (
-                    <p className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
-                      {t('k8sResources.detail.noEndpoints')}
-                    </p>
+                    <p className="rounded-lg border py-6 text-center text-xs text-muted-foreground">{t('k8sResources.detail.noEndpoints')}</p>
                   ) : (
                     <div className="divide-y rounded-lg border text-xs">
                       {service.endpoints.map((ep, idx) => (
                         <div key={`${ep.ip}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
-                          <div className="flex items-center gap-2 font-mono">
-                            <span className="font-semibold">{ep.ip}</span>
-                            {ep.pod_name && <span className="text-muted-foreground">({ep.pod_name})</span>}
-                          </div>
+                          <div className="flex items-center gap-2 font-mono"><span className="font-semibold">{ep.ip}</span>{ep.pod_name && <span className="text-muted-foreground">({ep.pod_name})</span>}</div>
                           <div className="flex items-center gap-2">
                             {ep.node_name && <span className="font-mono text-muted-foreground">{ep.node_name}</span>}
-                            <StatusBadge
-                              status={ep.ready ? 'ready' : 'notready'}
-                              dot
-                              label={
-                                ep.ready
-                                  ? t('k8sResources.detail.endpointReady')
-                                  : t('k8sResources.detail.endpointNotReady')
-                              }
-                            />
+                            <StatusBadge status={ep.ready ? 'ready' : 'notready'} dot label={t(ep.ready ? 'k8sResources.detail.endpointReady' : 'k8sResources.detail.endpointNotReady')} />
                           </div>
                         </div>
                       ))}
@@ -264,145 +206,26 @@ function ResourceDetailBody({
             {target.kind === 'configmap' && configMap && (
               <div className="space-y-3">
                 <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-sm font-semibold">
-                    {t('k8sResources.detail.kvTitle', { count: configMap.data_count })}
-                  </h3>
+                  <h3 className="text-sm font-semibold">{t('k8sResources.detail.kvTitle', { count: configMap.data_count })}</h3>
                   {canWrite && !editingKV && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => {
-                        setKvRows(
-                          Object.entries(configMap.data).map(([key, value]) => ({ key, value })),
-                        );
-                        setEditingKV(true);
-                      }}
-                    >
-                      <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                      {t('k8sResources.detail.editData')}
+                    <Button size="sm" variant="outline" onClick={() => { setKvRows(Object.entries(configMap.data).map(([key, value]) => ({ key, value }))); setEditingKV(true); }}>
+                      <Pencil className="mr-1.5 h-3.5 w-3.5" />{t('k8sResources.detail.editData')}
                     </Button>
                   )}
                 </div>
-
                 {editingKV ? (
-                  <div className="space-y-3 rounded-lg border p-3">
-                    {kvRows.map((row, idx) => (
-                      <div key={idx} className="space-y-1.5 rounded border bg-muted/20 p-2.5">
-                        <div className="flex items-center gap-2">
-                          <Input
-                            value={row.key}
-                            onChange={(e) =>
-                              setKvRows((prev) =>
-                                prev.map((it, i) => (i === idx ? { ...it, key: e.target.value } : it)),
-                              )
-                            }
-                            placeholder="Key"
-                            className="h-8 font-mono text-xs"
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 shrink-0 text-destructive"
-                            onClick={() => setKvRows((prev) => prev.filter((_, i) => i !== idx))}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                        <textarea
-                          value={row.value}
-                          onChange={(e) =>
-                            setKvRows((prev) =>
-                              prev.map((it, i) => (i === idx ? { ...it, value: e.target.value } : it)),
-                            )
-                          }
-                          rows={3}
-                          placeholder="Value"
-                          className="w-full resize-y rounded border bg-background p-2 font-mono text-xs"
-                        />
-                      </div>
-                    ))}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setKvRows((prev) => [...prev, { key: '', value: '' }])}
-                      >
-                        <Plus className="mr-1.5 h-3.5 w-3.5" />
-                        {t('k8sResources.detail.addEntry')}
-                      </Button>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={savingKV}
-                          onClick={() => setEditingKV(false)}
-                        >
-                          {t('common.actions.cancel')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={savingKV}
-                          onClick={async () => {
-                            setSavingKV(true);
-                            try {
-                              const payload: Record<string, string> = {};
-                              for (const r of kvRows) {
-                                const k = r.key.trim();
-                                if (k) payload[k] = r.value;
-                              }
-                              const updated = await k8sResourcesApi.updateConfigMapData(
-                                clusterId,
-                                namespace,
-                                configMap.name,
-                                payload,
-                              );
-                              setConfigMap(updated);
-                              setEditingKV(false);
-                              toast.success(t('k8sResources.detail.dataSaved'));
-                              onUpdated?.();
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : t('common.error'));
-                            } finally {
-                              setSavingKV(false);
-                            }
-                          }}
-                        >
-                          <Save className="mr-1.5 h-3.5 w-3.5" />
-                          {t('common.actions.saveChanges')}
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
+                  <KvEditor rows={kvRows} setRows={setKvRows} saving={savingKV} onCancel={() => setEditingKV(false)} onSave={saveKv} />
                 ) : Object.keys(configMap.data).length === 0 ? (
-                  <p className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
-                    {t('k8sResources.detail.noData')}
-                  </p>
+                  <p className="rounded-lg border py-6 text-center text-xs text-muted-foreground">{t('k8sResources.detail.noData')}</p>
                 ) : (
                   <div className="space-y-2.5">
                     {Object.entries(configMap.data).map(([k, v]) => (
                       <div key={k} className="rounded-lg border p-3 text-xs">
                         <div className="mb-1.5 flex items-center justify-between gap-2">
                           <span className="font-mono font-semibold text-foreground">{k}</span>
-                          <Button
-                            size="sm"
-                            variant="ghost"
-                            className="h-6 px-2 text-[11px]"
-                            onClick={async () => {
-                              await navigator.clipboard.writeText(v);
-                              toast.success(t('k8sResources.detail.copied'));
-                            }}
-                          >
-                            <Copy className="mr-1 h-3 w-3" />
-                            {t('k8sResources.detail.copyValue')}
-                          </Button>
+                          <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => void copyValue(v)}><Copy className="mr-1 h-3 w-3" />{t('k8sResources.detail.copyValue')}</Button>
                         </div>
-                        <pre className="max-h-48 overflow-auto overscroll-contain rounded bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
-                          {v}
-                        </pre>
+                        <pre className="max-h-48 overflow-auto overscroll-contain rounded bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap break-all">{v}</pre>
                       </div>
                     ))}
                   </div>
@@ -413,207 +236,45 @@ function ResourceDetailBody({
             {target.kind === 'secret' && secret && (
               <div className="space-y-4">
                 <div className="flex flex-col gap-3 rounded-lg border border-amber-500/35 bg-amber-500/5 p-3.5 text-xs sm:flex-row sm:items-center sm:justify-between">
-                  <p className="text-foreground/85 leading-relaxed">
-                    {canRevealSecret
-                      ? t('k8sResources.detail.secretMaskedBanner')
-                      : t('k8sResources.detail.secretNoRevealPerm')}
-                  </p>
+                  <p className="leading-relaxed text-foreground/85">{t(canRevealSecret ? 'k8sResources.detail.secretMaskedBanner' : 'k8sResources.detail.secretNoRevealPerm')}</p>
                   <div className="flex shrink-0 items-center gap-2">
                     {canRevealSecret && secret.keys.length > 0 && !editingKV && (
-                      <Button
-                        size="sm"
-                        variant={revealedAll ? 'outline' : 'default'}
-                        disabled={revealing}
-                        onClick={() => void handleToggleReveal()}
-                      >
-                        {revealedAll ? (
-                          <>
-                            <EyeOff className="mr-1.5 h-3.5 w-3.5" />
-                            {t('k8sResources.detail.hideBtn')}
-                          </>
-                        ) : (
-                          <>
-                            <Eye className="mr-1.5 h-3.5 w-3.5" />
-                            {t('k8sResources.detail.revealBtn')}
-                          </>
-                        )}
+                      <Button size="sm" variant={revealedAll ? 'outline' : 'default'} disabled={revealing} onClick={() => { if (revealedAll) { setRevealedAll(false); setRevealedEntries({}); } else void fetchRevealed(); }}>
+                        {revealedAll ? <><EyeOff className="mr-1.5 h-3.5 w-3.5" />{t('k8sResources.detail.hideBtn')}</> : <><Eye className="mr-1.5 h-3.5 w-3.5" />{t('k8sResources.detail.revealBtn')}</>}
                       </Button>
                     )}
                     {canWrite && canRevealSecret && !editingKV && (
                       <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={revealing}
+                        size="sm" variant="outline" disabled={revealing}
                         onClick={async () => {
-                          let entries = revealedEntries;
-                          if (!revealedAll && secret.keys.length > 0) {
-                            setRevealing(true);
-                            try {
-                              const res = await k8sResourcesApi.revealSecret(
-                                clusterId,
-                                namespace,
-                                secret.name,
-                              );
-                              const map: Record<string, SecretRevealEntry> = {};
-                              res.entries.forEach((e) => {
-                                map[e.key] = e;
-                              });
-                              entries = map;
-                              setRevealedEntries(map);
-                              setRevealedAll(true);
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : t('common.error'));
-                              setRevealing(false);
-                              return;
-                            } finally {
-                              setRevealing(false);
-                            }
-                          }
-                          setKvRows(
-                            secret.keys.map((k) => ({
-                              key: k,
-                              value: entries[k]?.binary ? '' : entries[k]?.value ?? '',
-                            })),
-                          );
+                          const entries = !revealedAll && secret.keys.length > 0 ? await fetchRevealed() : revealedEntries;
+                          if (!entries) return;
+                          setKvRows(secret.keys.map((k) => ({ key: k, value: entries[k]?.binary ? '' : entries[k]?.value ?? '' })));
                           setEditingKV(true);
                         }}
                       >
-                        <Pencil className="mr-1.5 h-3.5 w-3.5" />
-                        {t('k8sResources.detail.editData')}
+                        <Pencil className="mr-1.5 h-3.5 w-3.5" />{t('k8sResources.detail.editData')}
                       </Button>
                     )}
                   </div>
                 </div>
-
                 {editingKV ? (
-                  <div className="space-y-3 rounded-lg border p-3">
-                    {kvRows.map((row, idx) => (
-                      <div key={idx} className="space-y-1.5 rounded border bg-muted/20 p-2.5">
-                        <div className="flex items-center gap-2">
-                          <Input
-                            value={row.key}
-                            onChange={(e) =>
-                              setKvRows((prev) =>
-                                prev.map((it, i) => (i === idx ? { ...it, key: e.target.value } : it)),
-                              )
-                            }
-                            placeholder="Key"
-                            className="h-8 font-mono text-xs"
-                          />
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon"
-                            className="h-8 w-8 shrink-0 text-destructive"
-                            onClick={() => setKvRows((prev) => prev.filter((_, i) => i !== idx))}
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </Button>
-                        </div>
-                        <textarea
-                          value={row.value}
-                          onChange={(e) =>
-                            setKvRows((prev) =>
-                              prev.map((it, i) => (i === idx ? { ...it, value: e.target.value } : it)),
-                            )
-                          }
-                          rows={2}
-                          placeholder="Value"
-                          className="w-full resize-y rounded border bg-background p-2 font-mono text-xs"
-                        />
-                      </div>
-                    ))}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => setKvRows((prev) => [...prev, { key: '', value: '' }])}
-                      >
-                        <Plus className="mr-1.5 h-3.5 w-3.5" />
-                        {t('k8sResources.detail.addEntry')}
-                      </Button>
-                      <div className="flex items-center gap-2">
-                        <Button
-                          type="button"
-                          size="sm"
-                          variant="outline"
-                          disabled={savingKV}
-                          onClick={() => setEditingKV(false)}
-                        >
-                          {t('common.actions.cancel')}
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          disabled={savingKV}
-                          onClick={async () => {
-                            setSavingKV(true);
-                            try {
-                              const payload: Record<string, string> = {};
-                              for (const r of kvRows) {
-                                const k = r.key.trim();
-                                if (k) payload[k] = r.value;
-                              }
-                              const updated = await k8sResourcesApi.updateSecretData(
-                                clusterId,
-                                namespace,
-                                secret.name,
-                                payload,
-                              );
-                              setSecret(updated);
-                              setRevealedAll(false);
-                              setRevealedEntries({});
-                              setEditingKV(false);
-                              toast.success(t('k8sResources.detail.dataSaved'));
-                              onUpdated?.();
-                            } catch (err) {
-                              toast.error(err instanceof Error ? err.message : t('common.error'));
-                            } finally {
-                              setSavingKV(false);
-                            }
-                          }}
-                        >
-                          <Save className="mr-1.5 h-3.5 w-3.5" />
-                          {t('common.actions.saveChanges')}
-                        </Button>
-                      </div>
-                    </div>
-                  </div>
+                  <KvEditor rows={kvRows} setRows={setKvRows} saving={savingKV} textareaRows={2} onCancel={() => setEditingKV(false)} onSave={saveKv} />
                 ) : secret.keys.length === 0 ? (
-                  <p className="rounded-lg border py-6 text-center text-xs text-muted-foreground">
-                    {t('k8sResources.detail.noData')}
-                  </p>
+                  <p className="rounded-lg border py-6 text-center text-xs text-muted-foreground">{t('k8sResources.detail.noData')}</p>
                 ) : (
                   <div className="space-y-2.5">
                     {secret.keys.map((key) => {
                       const entry = revealedEntries[key];
-                      const isRevealed = Boolean(revealedAll && entry);
+                      const isRev = Boolean(revealedAll && entry);
                       return (
                         <div key={key} className="rounded-lg border p-3 text-xs">
                           <div className="mb-1.5 flex items-center justify-between gap-2">
                             <span className="font-mono font-semibold">{key}</span>
-                            {isRevealed && !entry.binary && (
-                              <Button
-                                size="sm"
-                                variant="ghost"
-                                className="h-6 px-2 text-[11px]"
-                                onClick={async () => {
-                                  await navigator.clipboard.writeText(entry.value);
-                                  toast.success(t('k8sResources.detail.copied'));
-                                }}
-                              >
-                                <Copy className="mr-1 h-3 w-3" />
-                                {t('k8sResources.detail.copyValue')}
-                              </Button>
-                            )}
+                            {isRev && !entry.binary && <Button size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={() => void copyValue(entry.value)}><Copy className="mr-1 h-3 w-3" />{t('k8sResources.detail.copyValue')}</Button>}
                           </div>
                           <pre className="max-h-40 overflow-auto overscroll-contain rounded bg-muted/40 p-2 font-mono text-[11px] whitespace-pre-wrap break-all">
-                            {isRevealed
-                              ? entry.binary
-                                ? `${t('k8sResources.detail.binaryValue')} · ${entry.value}`
-                                : entry.value
-                              : '••••••••••••••••••••••••'}
+                            {isRev ? (entry.binary ? `${t('k8sResources.detail.binaryValue')} · ${entry.value}` : entry.value) : '••••••••••••••••••••••••'}
                           </pre>
                         </div>
                       );
@@ -627,44 +288,15 @@ function ResourceDetailBody({
           <TabsContent value="yaml" className="space-y-3">
             <YamlEditorWithDiff
               key={`${target.kind}:${namespace}:${target.name}:${(yamlContent || '').length}`}
-              yaml={yamlContent || ''}
-              canEdit={canWrite}
-              resourceLabel={`${target.kind}/${target.name}`}
+              yaml={yamlContent || ''} canEdit={canWrite} resourceLabel={`${target.kind}/${target.name}`}
               onSave={async (nextYaml) => {
                 try {
-                  if (target.kind === 'service') {
-                    const res = await k8sResourcesApi.applyServiceYAML(
-                      clusterId,
-                      namespace,
-                      target.name,
-                      nextYaml,
-                    );
-                    setService(res);
-                  } else if (target.kind === 'configmap') {
-                    const res = await k8sResourcesApi.applyConfigMapYAML(
-                      clusterId,
-                      namespace,
-                      target.name,
-                      nextYaml,
-                    );
-                    setConfigMap(res);
-                  } else {
-                    const res = await k8sResourcesApi.applySecretYAML(
-                      clusterId,
-                      namespace,
-                      target.name,
-                      nextYaml,
-                    );
-                    setSecret(res);
-                    setRevealedAll(false);
-                    setRevealedEntries({});
-                  }
+                  if (target.kind === 'service') setService(await k8sResourcesApi.applyServiceYAML(clusterId, namespace, target.name, nextYaml));
+                  else if (target.kind === 'configmap') setConfigMap(await k8sResourcesApi.applyConfigMapYAML(clusterId, namespace, target.name, nextYaml));
+                  else { setSecret(await k8sResourcesApi.applySecretYAML(clusterId, namespace, target.name, nextYaml)); setRevealedAll(false); setRevealedEntries({}); }
                   toast.success(t('workloads.detail.yamlApplied', { name: target.name }));
                   onUpdated?.();
-                } catch (err) {
-                  toast.error(err instanceof Error ? err.message : t('common.error'));
-                  throw err;
-                }
+                } catch (err) { toast.error(err instanceof Error ? err.message : t('common.error')); throw err; }
               }}
             />
           </TabsContent>

@@ -8,85 +8,63 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import {
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetFooter,
-  SheetHeader,
-  SheetTitle,
-} from '@/components/ui/sheet';
+import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 
-interface NamespaceQuotaSheetProps {
-  clusterId: string;
-  namespaceName: string | null;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  onSave: (name: string, config: NamespaceQuotaConfig) => Promise<void>;
-}
+const HARD_FIELDS = [
+  ['cpu_request', 'namespaces.form.cpuRequest', '2', ''],
+  ['cpu_limit', 'namespaces.form.cpuLimit', '4', ''],
+  ['memory_request', 'namespaces.form.memRequest', '4Gi', ''],
+  ['memory_limit', 'namespaces.form.memLimit', '8Gi', ''],
+  ['pod_limit', 'namespaces.form.podLimit', '50', 'sm:col-span-2'],
+] as const;
 
-function QuotaEditorForm({
-  namespaceName,
-  initial,
-  onClose,
-  onSave,
-}: {
-  namespaceName: string;
-  initial: NamespaceQuotaConfig;
-  onClose: () => void;
+const DEFAULT_FIELDS = [
+  ['default_cpu_request', 'namespaces.form.defaultCpuReq', '100m'],
+  ['default_cpu_limit', 'namespaces.form.defaultCpuLim', '500m'],
+  ['default_memory_request', 'namespaces.form.defaultMemReq', '128Mi'],
+  ['default_memory_limit', 'namespaces.form.defaultMemLim', '512Mi'],
+] as const;
+
+function QuotaEditorForm({ namespaceName, initial, onClose, onSave }: {
+  namespaceName: string; initial: NamespaceQuotaConfig; onClose: () => void;
   onSave: (name: string, config: NamespaceQuotaConfig) => Promise<void>;
 }) {
   const { t } = useTranslation();
   const [enabled, setEnabled] = useState(initial.enabled);
-  const [cpuRequest, setCpuRequest] = useState(initial.cpu_request ?? '2');
-  const [cpuLimit, setCpuLimit] = useState(initial.cpu_limit ?? '4');
-  const [memRequest, setMemRequest] = useState(initial.memory_request ?? '4Gi');
-  const [memLimit, setMemLimit] = useState(initial.memory_limit ?? '8Gi');
-  const [podLimit, setPodLimit] = useState(initial.pod_limit ? String(initial.pod_limit) : '50');
-  const [defaultCpuReq, setDefaultCpuReq] = useState(initial.default_cpu_request ?? '');
-  const [defaultCpuLim, setDefaultCpuLim] = useState(initial.default_cpu_limit ?? '');
-  const [defaultMemReq, setDefaultMemReq] = useState(initial.default_memory_request ?? '');
-  const [defaultMemLim, setDefaultMemLim] = useState(initial.default_memory_limit ?? '');
-
+  const [vals, setVals] = useState<Record<string, string>>({
+    cpu_request: initial.cpu_request ?? '2', cpu_limit: initial.cpu_limit ?? '4',
+    memory_request: initial.memory_request ?? '4Gi', memory_limit: initial.memory_limit ?? '8Gi',
+    pod_limit: initial.pod_limit ? String(initial.pod_limit) : '50',
+    default_cpu_request: initial.default_cpu_request ?? '', default_cpu_limit: initial.default_cpu_limit ?? '',
+    default_memory_request: initial.default_memory_request ?? '', default_memory_limit: initial.default_memory_limit ?? '',
+  });
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const opt = (k: string) => vals[k]?.trim() || undefined;
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    setSubmitting(true);
-    setErrorMsg(null);
+    setSubmitting(true); setErrorMsg(null);
     try {
-      const parsedPods = Number.parseInt(podLimit, 10);
+      const parsedPods = Number.parseInt(vals.pod_limit, 10);
       await onSave(namespaceName, {
         enabled,
-        cpu_request: cpuRequest.trim() || undefined,
-        cpu_limit: cpuLimit.trim() || undefined,
-        memory_request: memRequest.trim() || undefined,
-        memory_limit: memLimit.trim() || undefined,
+        cpu_request: opt('cpu_request'), cpu_limit: opt('cpu_limit'),
+        memory_request: opt('memory_request'), memory_limit: opt('memory_limit'),
         pod_limit: Number.isFinite(parsedPods) && parsedPods > 0 ? parsedPods : undefined,
-        default_cpu_request: defaultCpuReq.trim() || undefined,
-        default_cpu_limit: defaultCpuLim.trim() || undefined,
-        default_memory_request: defaultMemReq.trim() || undefined,
-        default_memory_limit: defaultMemLim.trim() || undefined,
+        default_cpu_request: opt('default_cpu_request'), default_cpu_limit: opt('default_cpu_limit'),
+        default_memory_request: opt('default_memory_request'), default_memory_limit: opt('default_memory_limit'),
       });
       onClose();
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : String(err));
-    } finally {
-      setSubmitting(false);
-    }
+    } catch (err) { setErrorMsg(err instanceof Error ? err.message : String(err)); } finally { setSubmitting(false); }
   };
 
   return (
     <form onSubmit={handleSubmit} className="space-y-4">
       <div className="flex items-center justify-between rounded-lg border p-3.5">
         <div>
-          <Label htmlFor="quota-enabled-switch" className="cursor-pointer">
-            {t('namespaces.form.enableQuota')}
-          </Label>
-          <p className="mt-0.5 text-xs text-muted-foreground">
-            {t('namespaces.form.quotaHint')}
-          </p>
+          <Label htmlFor="quota-enabled-switch" className="cursor-pointer">{t('namespaces.form.enableQuota')}</Label>
+          <p className="mt-0.5 text-xs text-muted-foreground">{t('namespaces.form.quotaHint')}</p>
         </div>
         <Switch id="quota-enabled-switch" checked={enabled} onCheckedChange={setEnabled} />
       </div>
@@ -94,126 +72,58 @@ function QuotaEditorForm({
       {enabled && (
         <>
           <div className="grid gap-3 sm:grid-cols-2">
-            <FormField label={t('namespaces.form.cpuRequest')} labelClassName="text-xs">
-              <Input value={cpuRequest} onChange={(e) => setCpuRequest(e.target.value)} placeholder="2" className="font-mono text-xs" />
-            </FormField>
-            <FormField label={t('namespaces.form.cpuLimit')} labelClassName="text-xs">
-              <Input value={cpuLimit} onChange={(e) => setCpuLimit(e.target.value)} placeholder="4" className="font-mono text-xs" />
-            </FormField>
-            <FormField label={t('namespaces.form.memRequest')} labelClassName="text-xs">
-              <Input value={memRequest} onChange={(e) => setMemRequest(e.target.value)} placeholder="4Gi" className="font-mono text-xs" />
-            </FormField>
-            <FormField label={t('namespaces.form.memLimit')} labelClassName="text-xs">
-              <Input value={memLimit} onChange={(e) => setMemLimit(e.target.value)} placeholder="8Gi" className="font-mono text-xs" />
-            </FormField>
-            <FormField label={t('namespaces.form.podLimit')} labelClassName="text-xs" className="sm:col-span-2">
-              <Input type="number" min={1} value={podLimit} onChange={(e) => setPodLimit(e.target.value)} placeholder="50" className="font-mono text-xs" />
-            </FormField>
+            {HARD_FIELDS.map(([key, labelKey, placeholder, cls]) => (
+              <FormField key={key} label={t(labelKey)} labelClassName="text-xs" className={cls || undefined}>
+                <Input type={key === 'pod_limit' ? 'number' : undefined} min={key === 'pod_limit' ? 1 : undefined} value={vals[key]} onChange={(e) => setVals((p) => ({ ...p, [key]: e.target.value }))} placeholder={placeholder} className="font-mono text-xs" />
+              </FormField>
+            ))}
           </div>
-
           <div className="grid gap-3 border-t pt-3 sm:grid-cols-2">
-            <FormField label={t('namespaces.form.defaultCpuReq')} labelClassName="text-xs">
-              <Input value={defaultCpuReq} onChange={(e) => setDefaultCpuReq(e.target.value)} placeholder="100m" className="font-mono text-xs" />
-            </FormField>
-            <FormField label={t('namespaces.form.defaultCpuLim')} labelClassName="text-xs">
-              <Input value={defaultCpuLim} onChange={(e) => setDefaultCpuLim(e.target.value)} placeholder="500m" className="font-mono text-xs" />
-            </FormField>
-            <FormField label={t('namespaces.form.defaultMemReq')} labelClassName="text-xs">
-              <Input value={defaultMemReq} onChange={(e) => setDefaultMemReq(e.target.value)} placeholder="128Mi" className="font-mono text-xs" />
-            </FormField>
-            <FormField label={t('namespaces.form.defaultMemLim')} labelClassName="text-xs">
-              <Input value={defaultMemLim} onChange={(e) => setDefaultMemLim(e.target.value)} placeholder="512Mi" className="font-mono text-xs" />
-            </FormField>
+            {DEFAULT_FIELDS.map(([key, labelKey, placeholder]) => (
+              <FormField key={key} label={t(labelKey)} labelClassName="text-xs">
+                <Input value={vals[key]} onChange={(e) => setVals((p) => ({ ...p, [key]: e.target.value }))} placeholder={placeholder} className="font-mono text-xs" />
+              </FormField>
+            ))}
           </div>
         </>
       )}
 
-      {errorMsg && (
-        <Alert variant="destructive">
-          <AlertDescription className="text-xs">{errorMsg}</AlertDescription>
-        </Alert>
-      )}
+      {errorMsg && <Alert variant="destructive"><AlertDescription className="text-xs">{errorMsg}</AlertDescription></Alert>}
 
       <SheetFooter className="pt-2">
-        <Button type="button" variant="outline" onClick={onClose}>
-          {t('clusters.form.cancel')}
-        </Button>
-        <Button type="submit" disabled={submitting}>
-          {t('namespaces.form.saveQuota')}
-        </Button>
+        <Button type="button" variant="outline" onClick={onClose}>{t('clusters.form.cancel')}</Button>
+        <Button type="submit" disabled={submitting}>{t('namespaces.form.saveQuota')}</Button>
       </SheetFooter>
     </form>
   );
 }
 
-function NamespaceQuotaLoader({
-  clusterId,
-  namespaceName,
-  onClose,
-  onSave,
-}: {
-  clusterId: string;
-  namespaceName: string;
-  onClose: () => void;
+function NamespaceQuotaLoader({ clusterId, namespaceName, onClose, onSave }: {
+  clusterId: string; namespaceName: string; onClose: () => void;
   onSave: (name: string, config: NamespaceQuotaConfig) => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const fetcher = useCallback(
-    () => namespacesApi.get(clusterId, namespaceName),
-    [clusterId, namespaceName],
-  );
-  const { data, loading, error } = useFetchData(fetcher, {
-    requestKey: `${clusterId}:${namespaceName}`,
-  });
-
-  if (loading) {
-    return <div className="py-12 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>;
-  }
-  if (error || !data) {
-    return (
-      <Alert variant="destructive" className="mt-4">
-        <AlertDescription className="text-xs">{error?.message}</AlertDescription>
-      </Alert>
-    );
-  }
-  return (
-    <QuotaEditorForm
-      namespaceName={namespaceName}
-      initial={data.managed_quota}
-      onClose={onClose}
-      onSave={onSave}
-    />
-  );
+  const fetcher = useCallback(() => namespacesApi.get(clusterId, namespaceName), [clusterId, namespaceName]);
+  const { data, loading, error } = useFetchData(fetcher, { requestKey: `${clusterId}:${namespaceName}` });
+  if (loading) return <div className="py-12 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>;
+  if (error || !data) return <Alert variant="destructive" className="mt-4"><AlertDescription className="text-xs">{error?.message}</AlertDescription></Alert>;
+  return <QuotaEditorForm namespaceName={namespaceName} initial={data.managed_quota} onClose={onClose} onSave={onSave} />;
 }
 
-export function NamespaceQuotaSheet({
-  clusterId,
-  namespaceName,
-  open,
-  onOpenChange,
-  onSave,
-}: NamespaceQuotaSheetProps) {
+export function NamespaceQuotaSheet({ clusterId, namespaceName, open, onOpenChange, onSave }: {
+  clusterId: string; namespaceName: string | null; open: boolean;
+  onOpenChange: (open: boolean) => void; onSave: (name: string, config: NamespaceQuotaConfig) => Promise<void>;
+}) {
   const { t } = useTranslation();
   if (!namespaceName) return null;
-
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="sm:max-w-lg overflow-y-auto">
         <SheetHeader>
           <SheetTitle>{t('namespaces.form.quotaTitle')}</SheetTitle>
-          <SheetDescription>
-            {t('namespaces.form.quotaSubtitle', { name: namespaceName })}
-          </SheetDescription>
+          <SheetDescription>{t('namespaces.form.quotaSubtitle', { name: namespaceName })}</SheetDescription>
         </SheetHeader>
-        {open && (
-          <NamespaceQuotaLoader
-            key={`${clusterId}:${namespaceName}`}
-            clusterId={clusterId}
-            namespaceName={namespaceName}
-            onClose={() => onOpenChange(false)}
-            onSave={onSave}
-          />
-        )}
+        {open && <NamespaceQuotaLoader key={`${clusterId}:${namespaceName}`} clusterId={clusterId} namespaceName={namespaceName} onClose={() => onOpenChange(false)} onSave={onSave} />}
       </SheetContent>
     </Sheet>
   );

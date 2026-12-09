@@ -19,171 +19,108 @@ export const auditActions = [
   'crds.object.apply', 'crds.object.delete', 'rbac.role.scopes.update',
 ] as const;
 
-export function record(value: unknown): Record<string, unknown> {
-  return value && typeof value === 'object' && !Array.isArray(value)
-    ? value as Record<string, unknown> : {};
-}
+export const record = (value: unknown): Record<string, unknown> =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
 
-function entity(value: unknown) {
-  const snapshot = record(value);
-  return record(snapshot.user || snapshot.resource || value);
-}
+const entity = (value: unknown) => {
+  const s = record(value);
+  return record(s.user || s.resource || value);
+};
+
+const pick = (objs: Record<string, unknown>[], ...keys: string[]): string => {
+  for (const obj of objs) {
+    for (const k of keys) {
+      const v = obj[k];
+      if (typeof v === 'string' && v.trim()) return v.trim();
+    }
+  }
+  return '';
+};
 
 export function auditName(value: unknown): string {
-  const snapshot = entity(value);
-  const name = typeof snapshot.display_name === 'string' ? snapshot.display_name : snapshot.name;
-  const code = typeof snapshot.username === 'string' ? snapshot.username : snapshot.code;
-  return [name, code].filter((part, index, parts) =>
-    typeof part === 'string' && part && parts.indexOf(part) === index
-  ).join(' · ');
+  const s = entity(value);
+  const name = typeof s.display_name === 'string' ? s.display_name : s.name;
+  const code = typeof s.username === 'string' ? s.username : s.code;
+  return [name, code].filter((p, i, arr) => typeof p === 'string' && p && arr.indexOf(p) === i).join(' · ');
 }
 
-export function auditAction(action: string, t: TFunction): string {
-  return (auditActions as readonly string[]).includes(action)
-    ? t(`rbac.audit.actions.${action.replaceAll('.', '_')}`)
-    : t('rbac.audit.unknownAction');
+export const auditAction = (action: string, t: TFunction) =>
+  (auditActions as readonly string[]).includes(action) ? t(`rbac.audit.actions.${action.replaceAll('.', '_')}`) : t('rbac.audit.unknownAction');
+
+export type AuditTargetParts = { primary: string; secondary?: string; full: string };
+
+function extractK8sContext(details: Record<string, unknown>) {
+  const sources = [record(details.target_snapshot), details];
+  return {
+    cluster: pick(sources, 'cluster', 'cluster_code'),
+    ns: pick(sources, 'namespace'),
+    pod: pick(sources, 'pod', 'pod_name'),
+    node: pick(sources, 'node', 'node_name'),
+    host: pick(sources, 'host'),
+    kind: pick(sources, 'kind'),
+    resName: pick(sources, 'resource', 'resource_name'),
+  };
 }
-
-function strField(obj: Record<string, unknown>, ...keys: string[]): string {
-  for (const key of keys) {
-    const v = obj[key];
-    if (typeof v === 'string' && v.trim()) return v.trim();
-  }
-  return '';
-}
-
-function k8sTargetLabel(audit: Audit, details: Record<string, unknown>): string {
-  const snap = record(details.target_snapshot);
-  const cluster = strField(snap, 'cluster', 'cluster_code') || strField(details, 'cluster', 'cluster_code');
-  const ns = strField(snap, 'namespace') || strField(details, 'namespace');
-  const pod = strField(snap, 'pod', 'pod_name') || strField(details, 'pod', 'pod_name');
-  const node = strField(snap, 'node', 'node_name') || strField(details, 'node', 'node_name');
-  const host = strField(snap, 'host') || strField(details, 'host');
-  const kind = strField(snap, 'kind') || strField(details, 'kind');
-  const resName = strField(snap, 'resource', 'resource_name') || strField(details, 'resource', 'resource_name');
-
-  if (pod) {
-    return [cluster, ns, pod].filter(Boolean).join('/');
-  }
-  if (node) {
-    const base = [cluster, node].filter(Boolean).join('/');
-    return host && host !== node ? `${base} (${host})` : base;
-  }
-  if (resName) {
-    return [cluster, ns, kind, resName].filter(Boolean).join('/');
-  }
-  // 平台集群/节点/Pod/资源操作会把可读路径（如 clusterCode/ns/podName 或 clusterCode/nodeName）存入 target_id
-  if (typeof audit.target_id === 'string' && audit.target_id.includes('/')) {
-    return audit.target_id;
-  }
-  return '';
-}
-
-export type AuditTargetParts = {
-  primary: string;
-  secondary?: string;
-  full: string;
-};
 
 export function auditActorShort(audit: Audit, t: TFunction): { label: string; title: string } {
   const details = record(audit.details);
-  const historicalActor = audit.actor_id && [details.before, details.after].find(
-    (snapshot) => entity(snapshot).id === audit.actor_id
-  );
-  const snap = entity(details.actor_snapshot);
-  const hist = entity(historicalActor);
-  const username = strField(snap, 'username', 'code') || strField(hist, 'username', 'code');
+  const hist = audit.actor_id && [details.before, details.after].find((s) => entity(s).id === audit.actor_id);
+  const username = pick([entity(details.actor_snapshot), entity(hist)], 'username', 'code');
   const full = auditPeople(audit, t).actor;
-  if (username) {
-    return { label: username, title: full };
-  }
-  return { label: full, title: full };
+  return { label: username || full, title: full };
 }
 
 export function auditTargetParts(audit: Audit, t: TFunction): AuditTargetParts {
   const details = record(audit.details);
-  const snap = record(details.target_snapshot);
-  const cluster = strField(snap, 'cluster', 'cluster_code') || strField(details, 'cluster', 'cluster_code');
-  const ns = strField(snap, 'namespace') || strField(details, 'namespace');
-  const pod = strField(snap, 'pod', 'pod_name') || strField(details, 'pod', 'pod_name');
-  const node = strField(snap, 'node', 'node_name') || strField(details, 'node', 'node_name');
-  const host = strField(snap, 'host') || strField(details, 'host');
-  const kind = strField(snap, 'kind') || strField(details, 'kind');
-  const resName = strField(snap, 'resource', 'resource_name') || strField(details, 'resource', 'resource_name');
-
-  if (pod) {
-    const scope = [cluster, ns].filter(Boolean).join(' / ');
-    return { primary: pod, secondary: scope || undefined, full: [cluster, ns, pod].filter(Boolean).join('/') };
-  }
-  if (node) {
-    const meta = [cluster, host && host !== node ? host : ''].filter(Boolean).join(' · ');
-    return { primary: node, secondary: meta || undefined, full: [cluster, node].filter(Boolean).join('/') };
-  }
-  if (resName) {
-    const scope = [cluster, ns, kind].filter(Boolean).join(' / ');
-    return { primary: resName, secondary: scope || undefined, full: [cluster, ns, kind, resName].filter(Boolean).join('/') };
-  }
+  const { cluster, ns, pod, node, host, kind, resName } = extractK8sContext(details);
+  if (pod) return { primary: pod, secondary: [cluster, ns].filter(Boolean).join(' / ') || undefined, full: [cluster, ns, pod].filter(Boolean).join('/') };
+  if (node) return { primary: node, secondary: [cluster, host && host !== node ? host : ''].filter(Boolean).join(' · ') || undefined, full: [cluster, node].filter(Boolean).join('/') };
+  if (resName) return { primary: resName, secondary: [cluster, ns, kind].filter(Boolean).join(' / ') || undefined, full: [cluster, ns, kind, resName].filter(Boolean).join('/') };
   if (typeof audit.target_id === 'string' && audit.target_id.includes('/')) {
-    const segments = audit.target_id.split('/').filter(Boolean);
-    if (segments.length >= 2) {
-      const primary = segments[segments.length - 1];
-      const secondary = segments.slice(0, -1).join(' / ');
-      return { primary, secondary, full: audit.target_id };
-    }
-    return { primary: audit.target_id, full: audit.target_id };
+    const segs = audit.target_id.split('/').filter(Boolean);
+    return segs.length >= 2
+      ? { primary: segs[segs.length - 1], secondary: segs.slice(0, -1).join(' / '), full: audit.target_id }
+      : { primary: audit.target_id, full: audit.target_id };
   }
-
-  // RBAC 用户/角色/权限对象
-  const ent = entity(details.target_snapshot);
-  const fallbackEnt = entity(details.before);
-  const afterEnt = entity(details.after);
-  const code = strField(ent, 'username', 'code') || strField(fallbackEnt, 'username', 'code') || strField(afterEnt, 'username', 'code');
-  const displayName = strField(ent, 'display_name', 'name') || strField(fallbackEnt, 'display_name', 'name') || strField(afterEnt, 'display_name', 'name');
+  const ents = [entity(details.target_snapshot), entity(details.before), entity(details.after)];
+  const code = pick(ents, 'username', 'code'), displayName = pick(ents, 'display_name', 'name');
   const full = auditPeople(audit, t).target;
-  if (code && displayName && code !== displayName) {
-    return { primary: code, secondary: displayName, full };
-  }
-  return { primary: code || displayName || full, full };
+  return code && displayName && code !== displayName ? { primary: code, secondary: displayName, full } : { primary: code || displayName || full, full };
 }
 
 export function auditPeople(audit: Audit, t: TFunction) {
   const details = record(audit.details);
-  const historicalActor = audit.actor_id && [details.before, details.after].find(
-    (snapshot) => entity(snapshot).id === audit.actor_id
-  );
-  const k8sTarget = k8sTargetLabel(audit, details);
+  const hist = audit.actor_id && [details.before, details.after].find((s) => entity(s).id === audit.actor_id);
+  const { cluster, ns, pod, node, host, kind, resName } = extractK8sContext(details);
+  const k8sTarget = pod ? [cluster, ns, pod].filter(Boolean).join('/')
+    : node ? (() => { const b = [cluster, node].filter(Boolean).join('/'); return host && host !== node ? `${b} (${host})` : b; })()
+    : resName ? [cluster, ns, kind, resName].filter(Boolean).join('/')
+    : typeof audit.target_id === 'string' && audit.target_id.includes('/') ? audit.target_id : '';
   return {
-    actor: auditName(details.actor_snapshot) || auditName(historicalActor) ||
-      (audit.actor_id ? t('rbac.audit.nameUnavailable') : t('rbac.audit.system')),
-    target: k8sTarget || auditName(details.target_snapshot) || auditName(details.before) ||
-      auditName(details.after) || t('rbac.audit.nameUnavailable'),
+    actor: auditName(details.actor_snapshot) || auditName(hist) || (audit.actor_id ? t('rbac.audit.nameUnavailable') : t('rbac.audit.system')),
+    target: k8sTarget || auditName(details.target_snapshot) || auditName(details.before) || auditName(details.after) || t('rbac.audit.nameUnavailable'),
   };
 }
 
 export type AuditChange = { field: string; before: string; after: string };
 
+const AUDIT_FIELDS = ['username', 'display_name', 'code', 'name', 'environment', 'region', 'api_server_url', 'description', 'enabled', 'must_change_password'] as const;
+
 export function auditChanges(audit: Audit, t: TFunction): AuditChange[] {
   const details = record(audit.details);
-  const before = entity(details.before);
-  const after = entity(details.after);
+  const before = entity(details.before), after = entity(details.after);
   const changes: AuditChange[] = [];
-  const display = (value: unknown): string => {
-    if (typeof value === 'boolean') return t(value ? 'rbac.audit.yes' : 'rbac.audit.no');
-    return typeof value === 'string' && value ? value : '—';
-  };
-  for (const key of ['username', 'display_name', 'code', 'name', 'environment', 'region', 'api_server_url', 'description', 'enabled', 'must_change_password']) {
-    if (before[key] !== after[key]) {
-      changes.push({ field: t(`rbac.audit.fields.${key}`), before: display(before[key]), after: display(after[key]) });
-    }
+  const display = (v: unknown) => typeof v === 'boolean' ? t(v ? 'rbac.audit.yes' : 'rbac.audit.no') : typeof v === 'string' && v ? v : '—';
+
+  for (const key of AUDIT_FIELDS) {
+    if (before[key] !== after[key]) changes.push({ field: t(`rbac.audit.fields.${key}`), before: display(before[key]), after: display(after[key]) });
   }
-  for (const key of ['roles', 'permissions']) {
-    const oldList = record(details.before)[key];
-    const newList = record(details.after)[key];
-    if (!Array.isArray(oldList) && !Array.isArray(newList)) continue;
-    const oldEntries: unknown[] = Array.isArray(oldList) ? oldList : [];
-    const newEntries: unknown[] = Array.isArray(newList) ? newList : [];
-    const removed = oldEntries.filter((entry) => !newEntries.some((other) => record(other).id === record(entry).id));
-    const added = newEntries.filter((entry) => !oldEntries.some((other) => record(other).id === record(entry).id));
+  for (const key of ['roles', 'permissions'] as const) {
+    const oldL = record(details.before)[key], newL = record(details.after)[key];
+    if (!Array.isArray(oldL) && !Array.isArray(newL)) continue;
+    const oldArr: unknown[] = Array.isArray(oldL) ? oldL : [], newArr: unknown[] = Array.isArray(newL) ? newL : [];
+    const removed = oldArr.filter((e) => !newArr.some((o) => record(o).id === record(e).id));
+    const added = newArr.filter((e) => !oldArr.some((o) => record(o).id === record(e).id));
     if (removed.length || added.length) {
       changes.push({
         field: t(`rbac.${key}`),
@@ -195,73 +132,60 @@ export function auditChanges(audit: Audit, t: TFunction): AuditChange[] {
   const members = record(details.operation).members;
   if (Array.isArray(members) && members.length) {
     const names = members.map(auditName).join(', ');
-    changes.push({ field: t('rbac.audit.members'),
-      before: audit.action === 'roles.members.remove' ? names : '—',
-      after: audit.action === 'roles.members.add' ? names : '—' });
+    changes.push({ field: t('rbac.audit.members'), before: audit.action === 'roles.members.remove' ? names : '—', after: audit.action === 'roles.members.add' ? names : '—' });
   }
   if (typeof details.must_change_password === 'boolean') {
-    changes.push({ field: t('rbac.audit.fields.must_change_password'),
-      before: t('rbac.audit.notRecorded'), after: display(details.must_change_password) });
+    changes.push({ field: t('rbac.audit.fields.must_change_password'), before: t('rbac.audit.notRecorded'), after: display(details.must_change_password) });
   }
   return changes;
 }
+
+const SIMPLE_EFFECTS: Record<string, string> = {
+  'users.unlock': 'rbac.audit.unlocked',
+  'auth.login': 'rbac.audit.loggedIn',
+  'auth.logout': 'rbac.audit.loggedOut',
+  'clusters.credential.update': 'rbac.audit.clusterCredentialUpdated',
+  'clusters.delete': 'rbac.audit.clusterRemoved',
+  'namespaces.quota.update': 'rbac.audit.namespaceQuotaSaved',
+  'namespaces.delete': 'rbac.audit.namespaceDeleted',
+};
 
 export function auditEffect(audit: Audit, t: TFunction): string {
   const details = record(audit.details);
   if (details.sessions_revoked === true || audit.action === 'users.sessions.revoke') return t('rbac.audit.sessionsRevoked');
   if (audit.action === 'auth.sessions.revoke') {
-    const operation = record(details.operation);
-    if (operation.all === true) return t('rbac.audit.sessionsRevoked');
-    if (typeof operation.session_id === 'string' && operation.session_id) return t('rbac.audit.sessionRevoked');
+    const op = record(details.operation);
+    if (op.all === true) return t('rbac.audit.sessionsRevoked');
+    if (typeof op.session_id === 'string' && op.session_id) return t('rbac.audit.sessionRevoked');
   }
-  if (audit.action === 'users.unlock') return t('rbac.audit.unlocked');
-  if (audit.action === 'auth.login') return t('rbac.audit.loggedIn');
-  if (audit.action === 'auth.logout') return t('rbac.audit.loggedOut');
-  if (audit.action === 'clusters.credential.update') return t('rbac.audit.clusterCredentialUpdated');
-  if (audit.action === 'clusters.delete') return t('rbac.audit.clusterRemoved');
-  if (audit.action === 'namespaces.quota.update') return t('rbac.audit.namespaceQuotaSaved');
-  if (audit.action === 'namespaces.delete') return t('rbac.audit.namespaceDeleted');
+  if (SIMPLE_EFFECTS[audit.action]) return t(SIMPLE_EFFECTS[audit.action]);
 
-  const snap = record(details.target_snapshot);
-  const container = strField(snap, 'container') || strField(details, 'container');
-  const shell = strField(snap, 'shell') || strField(details, 'shell');
-  const command = strField(snap, 'command') || strField(details, 'command');
-  const host = strField(snap, 'host') || strField(details, 'host');
-  const sshUser = strField(snap, 'username') || strField(details, 'username');
-  const port = details.port ?? snap.port;
-  const path = strField(snap, 'path') || strField(details, 'path');
+  const sources = [record(details.target_snapshot), details];
+  const container = pick(sources, 'container'), shell = pick(sources, 'shell'), command = pick(sources, 'command');
+  const host = pick(sources, 'host'), sshUser = pick(sources, 'username'), path = pick(sources, 'path');
+  const port = details.port ?? record(details.target_snapshot).port;
 
   if (audit.action === 'clusters.node.ssh') {
     const endpoint = host ? `${sshUser ? `${sshUser}@` : ''}${host}${port ? `:${String(port)}` : ''}` : sshUser;
     return endpoint ? `SSH ${endpoint}` : '';
   }
   if (audit.action === 'clusters.node.ssh.exec' || audit.action === 'pods.exec.command') {
-    const parts: string[] = [];
-    if (container) parts.push(`container=${container}`);
-    if (command) parts.push(command.length > 60 ? `${command.slice(0, 60)}...` : command);
-    if (typeof details.exit_code === 'number') parts.push(`exit=${details.exit_code}`);
-    return parts.join(' · ');
+    return [
+      container && `container=${container}`,
+      command && (command.length > 60 ? `${command.slice(0, 60)}...` : command),
+      typeof details.exit_code === 'number' && `exit=${details.exit_code}`,
+    ].filter(Boolean).join(' · ');
   }
-  if (audit.action === 'pods.exec') {
-    const parts: string[] = [];
-    if (container) parts.push(`container=${container}`);
-    if (shell) parts.push(`shell=${shell}`);
-    return parts.join(' · ');
-  }
-  if (path && (audit.action.includes('.file.'))) {
-    return path;
-  }
-  if (audit.action === 'workloads.scale' && typeof details.replicas === 'number') {
-    return `replicas=${details.replicas}`;
-  }
+  if (audit.action === 'pods.exec') return [container && `container=${container}`, shell && `shell=${shell}`].filter(Boolean).join(' · ');
+  if (path && audit.action.includes('.file.')) return path;
+  if (audit.action === 'workloads.scale' && typeof details.replicas === 'number') return `replicas=${details.replicas}`;
   return '';
 }
 
 export function safeAuditDetails(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(safeAuditDetails);
   if (!value || typeof value !== 'object') return value;
-  return Object.fromEntries(Object.entries(record(value)).map(([key, item]) => [
-    key, key !== 'must_change_password' && /password|token|secret|authorization/i.test(key)
-      ? '[REDACTED]' : safeAuditDetails(item),
+  return Object.fromEntries(Object.entries(record(value)).map(([k, v]) => [
+    k, k !== 'must_change_password' && /password|token|secret|authorization/i.test(k) ? '[REDACTED]' : safeAuditDetails(v),
   ]));
 }

@@ -6,16 +6,8 @@ import { Check, ErrorNotice, Field } from '@/components/rbac/shared';
 import { EditorSurface } from '@/components/rbac/EditorSurface';
 import { useUnsavedChanges } from '@/hooks/use-unsaved-changes';
 
-export function PermissionEditor({
-  item,
-  close,
-  saved,
-  inline = false,
-}: {
-  item?: Entry;
-  close: () => void;
-  saved: () => void;
-  inline?: boolean;
+export function PermissionEditor({ item, close, saved, inline = false }: {
+  item?: Entry; close: () => void; saved: () => void; inline?: boolean;
 }) {
   const { t } = useTranslation();
   const [code, setCode] = useState(item?.code || '');
@@ -30,88 +22,39 @@ export function PermissionEditor({
     code !== (baseline?.code || '') || name !== (baseline?.name || '') ||
     description !== (baseline?.description || '') || enabled !== (baseline?.enabled ?? true)
   ));
+
   return (
-    <EditorSurface
-      inline={inline}
-      title={t(item ? 'rbac.edit' : 'rbac.create')}
-      description={t('rbac.permissionDefinitionHint')}
-      close={close}
-      busy={busy}
-    >
+    <EditorSurface inline={inline} title={t(item ? 'rbac.edit' : 'rbac.create')} description={t('rbac.permissionDefinitionHint')} close={close} busy={busy}>
       {guard}
       <ErrorNotice
         error={error}
-        retry={
-          item && !busy
-            ? () => confirmReload(() => {
-                setBusy(true);
-                void rbac
-                  .get<Entry>('permissions', item.id)
-                  .then((current) => {
-                    setBaseline(current);
-                    setName(current.name);
-                    setDescription(current.description);
-                    setEnabled(current.enabled);
-                    setVersion(current.version);
-                    setError(undefined);
-                  })
-                  .catch(setError)
-                  .finally(() => setBusy(false));
-              })
-            : undefined
-        }
+        retry={item && !busy ? () => confirmReload(() => {
+          setBusy(true);
+          void rbac.get<Entry>('permissions', item.id)
+            .then((cur) => { setBaseline(cur); setName(cur.name); setDescription(cur.description); setEnabled(cur.enabled); setVersion(cur.version); setError(undefined); })
+            .catch(setError).finally(() => setBusy(false));
+        }) : undefined}
       />
       <form
         className="w-full space-y-4"
-        onSubmit={async (event) => {
-          event.preventDefault();
+        onSubmit={async (e) => {
+          e.preventDefault();
           if (busy) return;
-          setBusy(true);
-          setError(undefined);
+          setBusy(true); setError(undefined);
           try {
-            if (item)
-              await rbac.patch('permissions', item.id, { name, description, enabled, version });
+            if (item) await rbac.patch('permissions', item.id, { name, description, enabled, version });
             else await rbac.create('permissions', { code, name, description, enabled });
-            allowNavigation();
-            saved();
-          } catch (reason) {
-            setError(reason);
-          } finally {
-            setBusy(false);
-          }
+            allowNavigation(); saved();
+          } catch (reason) { setError(reason); } finally { setBusy(false); }
         }}
       >
         <fieldset disabled={busy} className="space-y-4">
-          <Field
-            name="permission-code"
-            label={t('rbac.code')}
-            value={code}
-            onChange={(event) => setCode(event.target.value)}
-            disabled={!!item}
-            required
-            maxLength={64}
-            placeholder="orders.read"
-          />
-          <Field
-            name="permission-name"
-            label={t('rbac.name')}
-            value={name}
-            onChange={(event) => setName(event.target.value)}
-            required
-            maxLength={128}
-          />
-          <Field
-            name="permission-description"
-            label={t('rbac.description')}
-            value={description}
-            onChange={(event) => setDescription(event.target.value)}
-            maxLength={1024}
-          />
+          <Field name="permission-code" label={t('rbac.code')} value={code} onChange={(e) => setCode(e.target.value)} disabled={!!item} required maxLength={64} placeholder="orders.read" />
+          <Field name="permission-name" label={t('rbac.name')} value={name} onChange={(e) => setName(e.target.value)} required maxLength={128} />
+          <Field name="permission-description" label={t('rbac.description')} value={description} onChange={(e) => setDescription(e.target.value)} maxLength={1024} />
           <Check label={t('rbac.enabled')} checked={enabled} onChange={setEnabled} />
           <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={close}>
-              {t('rbac.cancel')}
-            </Button>
+            <Button type="button" variant="outline" onClick={close}>{t('rbac.cancel')}</Button>
             <Button type="submit">{t(busy ? 'rbac.saving' : 'rbac.save')}</Button>
           </div>
         </fieldset>

@@ -1,401 +1,203 @@
-// Lightweight, zero-dependency YAML serializer and parser tailored for Kubernetes manifests.
-
 type YamlPrimitive = string | number | boolean | null;
 export type YamlValue = YamlPrimitive | YamlValue[] | { [key: string]: YamlValue };
 
-const SPECIAL_SCALAR_RE =
-  /^(true|false|yes|no|on|off|null|~|[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?|0x[0-9a-fA-F]+)$/i;
+const SPECIAL_SCALAR_RE = /^(true|false|yes|no|on|off|null|~|[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?|0x[0-9a-fA-F]+)$/i;
+const BLOCK_HEADER_RE = /^[|>][-+]?$/;
 
-function needsQuotes(str: string): boolean {
-  if (str === '') return true;
-  if (SPECIAL_SCALAR_RE.test(str)) return true;
-  if (/^\s|\s$/.test(str)) return true;
-  if (/^[-?:,[\]{}#&*!|>'"%@`]/.test(str)) return true;
-  if (str.includes(': ') || str.endsWith(':') || str.includes(' #') || str.includes('\t')) {
-    return true;
-  }
-  return false;
-}
+const needsQuotes = (s: string) =>
+  s === '' || SPECIAL_SCALAR_RE.test(s) || /^\s|\s$/.test(s) || /^[-?:,[\]{}#&*!|>'"%@`]/.test(s) ||
+  s.includes(': ') || s.endsWith(':') || s.includes(' #') || s.includes('\t');
 
-function escapeDoubleQuoted(str: string): string {
-  return str
-    .replace(/\\/g, '\\\\')
-    .replace(/"/g, '\\"')
-    .replace(/\t/g, '\\t')
-    .replace(/\r/g, '\\r');
-}
-
-function formatKey(key: string): string {
-  if (/^[A-Za-z0-9_.-]+$/.test(key) && !SPECIAL_SCALAR_RE.test(key)) {
-    return key;
-  }
-  return `"${escapeDoubleQuoted(key)}"`;
-}
-
-function formatScalar(val: YamlPrimitive): string {
-  if (val === null || val === undefined) return 'null';
-  if (typeof val === 'boolean' || typeof val === 'number') return String(val);
-  if (needsQuotes(val)) {
-    return `"${escapeDoubleQuoted(val)}"`;
-  }
-  return val;
-}
+const escDQ = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\t/g, '\\t').replace(/\r/g, '\\r');
+const fmtKey = (k: string) => (/^[A-Za-z0-9_.-]+$/.test(k) && !SPECIAL_SCALAR_RE.test(k) ? k : `"${escDQ(k)}"`);
+const fmtScalar = (v: YamlPrimitive) => v === null || v === undefined ? 'null' : typeof v !== 'string' ? String(v) : needsQuotes(v) ? `"${escDQ(v)}"` : v;
 
 function dumpNode(value: unknown, indent: number): string {
   const pad = ' '.repeat(indent);
-
-  if (value === null || value === undefined) {
-    return 'null';
-  }
-  if (typeof value === 'boolean' || typeof value === 'number') {
-    return String(value);
-  }
+  if (value === null || value === undefined) return 'null';
+  if (typeof value === 'boolean' || typeof value === 'number') return String(value);
   if (typeof value === 'string') {
-    if (value.includes('\n')) {
-      const normalized = value.replace(/\r\n/g, '\n');
-      const chomp = normalized.endsWith('\n') ? '|' : '|-';
-      const lines = (normalized.endsWith('\n') ? normalized.slice(0, -1) : normalized).split('\n');
-      const blockPad = ' '.repeat(indent + 2);
-      return `${chomp}\n${lines.map((line) => (line === '' ? '' : `${blockPad}${line}`)).join('\n')}`;
-    }
-    return formatScalar(value);
+    if (!value.includes('\n')) return fmtScalar(value);
+    const norm = value.replace(/\r\n/g, '\n'), trail = norm.endsWith('\n');
+    const lines = (trail ? norm.slice(0, -1) : norm).split('\n'), bPad = ' '.repeat(indent + 2);
+    return `${trail ? '|' : '|-'}\n${lines.map((l) => (l === '' ? '' : `${bPad}${l}`)).join('\n')}`;
   }
   if (Array.isArray(value)) {
-    if (value.length === 0) return '[]';
-    return value
-      .map((item) => {
-        if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
-          const entries = Object.entries(item as Record<string, unknown>).filter(
-            ([, v]) => v !== undefined,
-          );
-          if (entries.length === 0) return `${pad}- {}`;
-          const [firstKey, firstVal] = entries[0];
-          const firstLine = formatEntry(firstKey, firstVal, indent + 2);
-          const rest = entries
-            .slice(1)
-            .map(([k, v]) => `${' '.repeat(indent + 2)}${formatEntry(k, v, indent + 2)}`);
-          return [`${pad}- ${firstLine}`, ...rest].join('\n');
-        }
-        if (Array.isArray(item)) {
-          const nested = dumpNode(item, indent + 2);
-          return `${pad}-\n${nested}`;
-        }
-        return `${pad}- ${dumpNode(item, indent + 2)}`;
-      })
-      .join('\n');
+    if (!value.length) return '[]';
+    return value.map((item) => {
+      if (item !== null && typeof item === 'object' && !Array.isArray(item)) {
+        const entries = Object.entries(item as Record<string, unknown>).filter(([, v]) => v !== undefined);
+        if (!entries.length) return `${pad}- {}`;
+        const [[k0, v0], ...rest] = entries;
+        return [`${pad}- ${fmtEntry(k0, v0, indent + 2)}`, ...rest.map(([k, v]) => `${' '.repeat(indent + 2)}${fmtEntry(k, v, indent + 2)}`)].join('\n');
+      }
+      return Array.isArray(item) ? `${pad}-\n${dumpNode(item, indent + 2)}` : `${pad}- ${dumpNode(item, indent + 2)}`;
+    }).join('\n');
   }
   if (typeof value === 'object') {
-    const entries = Object.entries(value as Record<string, unknown>).filter(
-      ([, v]) => v !== undefined,
-    );
-    if (entries.length === 0) return '{}';
-    return entries.map(([k, v]) => `${pad}${formatEntry(k, v, indent)}`).join('\n');
+    const entries = Object.entries(value as Record<string, unknown>).filter(([, v]) => v !== undefined);
+    return entries.length ? entries.map(([k, v]) => `${pad}${fmtEntry(k, v, indent)}`).join('\n') : '{}';
   }
   return String(value);
 }
 
-function formatEntry(key: string, val: unknown, indent: number): string {
-  const k = formatKey(key);
-  if (val === null || val === undefined) {
-    return `${k}: null`;
-  }
-  if (typeof val === 'string' && val.includes('\n')) {
-    return `${k}: ${dumpNode(val, indent)}`;
-  }
-  if (Array.isArray(val)) {
-    if (val.length === 0) return `${k}: []`;
-    return `${k}:\n${dumpNode(val, indent + 2)}`;
-  }
+function fmtEntry(key: string, val: unknown, indent: number): string {
+  const k = fmtKey(key);
+  if (val === null || val === undefined) return `${k}: null`;
+  if (typeof val === 'string' && val.includes('\n')) return `${k}: ${dumpNode(val, indent)}`;
+  if (Array.isArray(val)) return val.length ? `${k}:\n${dumpNode(val, indent + 2)}` : `${k}: []`;
   if (typeof val === 'object') {
-    const entries = Object.entries(val as Record<string, unknown>).filter(
-      ([, v]) => v !== undefined,
-    );
-    if (entries.length === 0) return `${k}: {}`;
-    return `${k}:\n${dumpNode(val, indent + 2)}`;
+    const entries = Object.entries(val as Record<string, unknown>).filter(([, v]) => v !== undefined);
+    return entries.length ? `${k}:\n${dumpNode(val, indent + 2)}` : `${k}: {}`;
   }
   return `${k}: ${dumpNode(val, indent)}`;
 }
 
-export function dumpYaml(value: Record<string, unknown>): string {
-  return `${dumpNode(value, 0)}\n`;
-}
+export const dumpYaml = (value: Record<string, unknown>): string => `${dumpNode(value, 0)}\n`;
 
-// --- Parser ---
-
-interface Line {
-  num: number;
-  indent: number;
-  raw: string;
-  content: string;
-}
+interface Line { num: number; indent: number; raw: string; content: string; }
 
 function isEscaped(text: string, idx: number): boolean {
-  let backslashes = 0;
-  for (let i = idx - 1; i >= 0 && text[i] === '\\'; i--) {
-    backslashes++;
-  }
-  return backslashes % 2 === 1;
+  let n = 0;
+  for (let i = idx - 1; i >= 0 && text[i] === '\\'; i--) n++;
+  return n % 2 === 1;
 }
 
 function stripInlineComment(text: string): string {
-  let inSingle = false;
-  let inDouble = false;
+  let s = false, d = false;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
-    } else if (ch === '"' && !inSingle && !isEscaped(text, i)) {
-      inDouble = !inDouble;
-    } else if (ch === '#' && !inSingle && !inDouble && (i === 0 || /\s/.test(text[i - 1]))) {
-      return text.slice(0, i).trimEnd();
-    }
+    if (ch === "'" && !d) s = !s;
+    else if (ch === '"' && !s && !isEscaped(text, i)) d = !d;
+    else if (ch === '#' && !s && !d && (i === 0 || /\s/.test(text[i - 1]))) return text.slice(0, i).trimEnd();
   }
   return text.trimEnd();
 }
 
-function parseQuotedOrScalar(raw: string): YamlValue {
-  const s = raw.trim();
-  if (s === '' || s === 'null' || s === '~') return null;
-  if (s === 'true') return true;
-  if (s === 'false') return false;
-  if (s === '{}') return {};
-  if (s === '[]') return [];
-
-  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) {
-    return s.slice(1, -1).replace(/\\([nrt"\\])/g, (_, ch: string) => {
-      switch (ch) {
-        case 'n':
-          return '\n';
-        case 'r':
-          return '\r';
-        case 't':
-          return '\t';
-        case '"':
-          return '"';
-        case '\\':
-          return '\\';
-        default:
-          return ch;
-      }
-    });
-  }
-  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) {
-    return s.slice(1, -1).replace(/''/g, "'");
-  }
-  if (s.startsWith('[') && s.endsWith(']')) {
-    const inner = s.slice(1, -1).trim();
-    if (!inner) return [];
-    return splitFlowItems(inner).map((item) => parseQuotedOrScalar(item));
-  }
-  if (s.startsWith('{') && s.endsWith('}')) {
-    const inner = s.slice(1, -1).trim();
-    if (!inner) return {};
-    const out: Record<string, YamlValue> = {};
-    for (const part of splitFlowItems(inner)) {
-      const idx = findKeyColon(part);
-      if (idx === -1) throw new Error(`Invalid inline mapping entry: ${part}`);
-      const k = String(parseQuotedOrScalar(part.slice(0, idx)) ?? '');
-      out[k] = parseQuotedOrScalar(part.slice(idx + 1));
-    }
-    return out;
-  }
-  if (/^[+-]?\d+$/.test(s)) {
-    const n = Number(s);
-    if (Number.isSafeInteger(n)) return n;
-  }
-  if (/^[+-]?\d+\.\d+$/.test(s)) {
-    return Number(s);
-  }
-  return s;
-}
-
 function splitFlowItems(text: string): string[] {
   const items: string[] = [];
-  let current = '';
-  let inSingle = false;
-  let inDouble = false;
-  let depth = 0;
+  let cur = '', s = false, d = false, depth = 0;
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && !isEscaped(text, i)) inDouble = !inDouble;
-    else if (!inSingle && !inDouble) {
+    if (ch === "'" && !d) s = !s;
+    else if (ch === '"' && !s && !isEscaped(text, i)) d = !d;
+    else if (!s && !d) {
       if (ch === '[' || ch === '{') depth++;
       else if (ch === ']' || ch === '}') depth--;
-      else if (ch === ',' && depth === 0) {
-        items.push(current.trim());
-        current = '';
-        continue;
-      }
+      else if (ch === ',' && depth === 0) { items.push(cur.trim()); cur = ''; continue; }
     }
-    current += ch;
+    cur += ch;
   }
-  if (current.trim() !== '') items.push(current.trim());
+  if (cur.trim()) items.push(cur.trim());
   return items;
 }
 
 function findKeyColon(line: string): number {
-  let inSingle = false;
-  let inDouble = false;
+  let s = false, d = false;
   for (let i = 0; i < line.length; i++) {
     const ch = line[i];
-    if (ch === "'" && !inDouble) inSingle = !inSingle;
-    else if (ch === '"' && !inSingle && !isEscaped(line, i)) inDouble = !inDouble;
-    else if (!inSingle && !inDouble && ch === ':') {
-      if (i === line.length - 1 || /\s/.test(line[i + 1])) {
-        return i;
-      }
-    }
+    if (ch === "'" && !d) s = !s;
+    else if (ch === '"' && !s && !isEscaped(line, i)) d = !d;
+    else if (!s && !d && ch === ':' && (i === line.length - 1 || /\s/.test(line[i + 1]))) return i;
   }
   return -1;
 }
 
-function preprocessLines(text: string): { lines: Line[]; rawLines: string[] } {
-  const rawLines = text.replace(/\r\n/g, '\n').split('\n');
-  const lines: Line[] = [];
-  for (let i = 0; i < rawLines.length; i++) {
-    const raw = rawLines[i];
-    const trimmed = raw.trim();
-    if (trimmed === '' || trimmed.startsWith('#') || trimmed === '---' || trimmed === '...') {
-      continue;
+const ESC_MAP: Record<string, string> = { n: '\n', r: '\r', t: '\t', '"': '"', '\\': '\\' };
+
+function parseScalar(raw: string): YamlValue {
+  const s = raw.trim();
+  if (!s || s === 'null' || s === '~') return null;
+  if (s === 'true') return true;
+  if (s === 'false') return false;
+  if (s === '{}') return {};
+  if (s === '[]') return [];
+  if (s.startsWith('"') && s.endsWith('"') && s.length >= 2) return s.slice(1, -1).replace(/\\([nrt"\\])/g, (_, c: string) => ESC_MAP[c] ?? c);
+  if (s.startsWith("'") && s.endsWith("'") && s.length >= 2) return s.slice(1, -1).replace(/''/g, "'");
+  if (s.startsWith('[') && s.endsWith(']')) { const inner = s.slice(1, -1).trim(); return inner ? splitFlowItems(inner).map(parseScalar) : []; }
+  if (s.startsWith('{') && s.endsWith('}')) {
+    const inner = s.slice(1, -1).trim(), out: Record<string, YamlValue> = {};
+    if (!inner) return out;
+    for (const part of splitFlowItems(inner)) {
+      const idx = findKeyColon(part);
+      if (idx === -1) throw new Error(`Invalid inline mapping entry: ${part}`);
+      out[String(parseScalar(part.slice(0, idx)) ?? '')] = parseScalar(part.slice(idx + 1));
     }
-    const indent = raw.length - raw.trimStart().length;
-    if (raw.slice(0, indent).includes('\t')) {
-      throw new Error(`Line ${i + 1}: tabs are not allowed for indentation in YAML`);
-    }
-    lines.push({
-      num: i + 1,
-      indent,
-      raw,
-      content: raw.slice(indent),
-    });
+    return out;
   }
-  return { lines, rawLines };
+  if (/^[+-]?\d+$/.test(s)) { const n = Number(s); if (Number.isSafeInteger(n)) return n; }
+  if (/^[+-]?\d+\.\d+$/.test(s)) return Number(s);
+  return s;
 }
 
 class YamlParser {
-  private lines: Line[];
+  private lines: Line[] = [];
   private rawLines: string[];
   private pos = 0;
 
   constructor(text: string) {
-    const pre = preprocessLines(text);
-    this.lines = pre.lines;
-    this.rawLines = pre.rawLines;
+    this.rawLines = text.replace(/\r\n/g, '\n').split('\n');
+    this.rawLines.forEach((raw, i) => {
+      const t = raw.trim();
+      if (!t || t.startsWith('#') || t === '---' || t === '...') return;
+      const indent = raw.length - raw.trimStart().length;
+      if (raw.slice(0, indent).includes('\t')) throw new Error(`Line ${i + 1}: tabs are not allowed for indentation in YAML`);
+      this.lines.push({ num: i + 1, indent, raw, content: raw.slice(indent) });
+    });
   }
 
-  parse(): YamlValue {
-    if (this.lines.length === 0) return {};
-    return this.parseBlock(this.lines[0].indent);
-  }
+  parse(): YamlValue { return this.lines.length ? this.parseBlock(this.lines[0].indent) : {}; }
 
   private parseBlock(minIndent: number): YamlValue {
     const cur = this.lines[this.pos];
     if (!cur || cur.indent < minIndent) return null;
-    if (cur.content === '-' || cur.content.startsWith('- ')) {
-      return this.parseSequence(cur.indent);
-    }
-    return this.parseMapping(cur.indent);
+    return cur.content === '-' || cur.content.startsWith('- ') ? this.parseSequence(cur.indent) : this.parseMapping(cur.indent);
   }
 
-  private parseBlockScalar(parentIndent: number, startRawLineIndex: number, header: string): string {
-    const folded = header.startsWith('>');
-    const keepNewline = header.includes('+');
-    const stripNewline = header.includes('-');
+  private parseValue(valRaw: string, parentIndent: number, lineNum: number): YamlValue {
+    if (BLOCK_HEADER_RE.test(valRaw)) return this.parseBlockScalar(parentIndent, lineNum - 1, valRaw);
+    if (!valRaw) return this.pos < this.lines.length && this.lines[this.pos].indent > parentIndent ? this.parseBlock(this.lines[this.pos].indent) : null;
+    return parseScalar(valRaw);
+  }
 
-    let blockIndent = -1;
+  private parseBlockScalar(parentIndent: number, startIdx: number, header: string): string {
+    const folded = header.startsWith('>'), keep = header.includes('+'), strip = header.includes('-');
+    let blockIndent = -1, rawIdx = startIdx + 1;
     const collected: string[] = [];
-    let rawIdx = startRawLineIndex + 1;
-
     while (rawIdx < this.rawLines.length) {
       const raw = this.rawLines[rawIdx];
-      if (raw.trim() === '') {
-        collected.push('');
-        rawIdx++;
-        continue;
-      }
+      if (!raw.trim()) { collected.push(''); rawIdx++; continue; }
       const ind = raw.length - raw.trimStart().length;
       if (ind <= parentIndent) break;
       if (blockIndent === -1) blockIndent = ind;
       collected.push(raw.slice(Math.min(blockIndent, ind)));
       rawIdx++;
     }
-
-    // Advance this.pos past all non-empty lines consumed by the block scalar
-    while (this.pos < this.lines.length && this.lines[this.pos].num <= rawIdx) {
-      this.pos++;
-    }
-
-    while (!keepNewline && collected.length > 0 && collected[collected.length - 1] === '') {
-      collected.pop();
-    }
-
-    const joined = folded ? collected.join(' ') : collected.join('\n');
-    if (stripNewline) return joined;
-    return joined === '' ? '' : `${joined}\n`;
+    while (this.pos < this.lines.length && this.lines[this.pos].num <= rawIdx) this.pos++;
+    while (!keep && collected.length && collected[collected.length - 1] === '') collected.pop();
+    const joined = collected.join(folded ? ' ' : '\n');
+    return strip || !joined ? joined : `${joined}\n`;
   }
 
   private parseSequence(seqIndent: number): YamlValue[] {
-    const result: YamlValue[] = [];
+    const res: YamlValue[] = [];
     while (this.pos < this.lines.length) {
       const line = this.lines[this.pos];
       if (line.indent < seqIndent) break;
-      if (line.indent > seqIndent) {
-        throw new Error(`Line ${line.num}: unexpected indentation in sequence`);
-      }
+      if (line.indent > seqIndent) throw new Error(`Line ${line.num}: unexpected indentation in sequence`);
       if (!(line.content === '-' || line.content.startsWith('- '))) break;
-
-      const afterDash = line.content.length > 1 ? line.content.slice(2) : '';
-      const trimmedAfter = stripInlineComment(afterDash).trim();
-      const dashLineNum = line.num;
+      const after = stripInlineComment(line.content.length > 1 ? line.content.slice(2) : '').trim();
       this.pos++;
-
-      if (trimmedAfter === '') {
-        if (this.pos < this.lines.length && this.lines[this.pos].indent > seqIndent) {
-          result.push(this.parseBlock(this.lines[this.pos].indent));
-        } else {
-          result.push(null);
-        }
-        continue;
-      }
-
-      if (trimmedAfter === '|' || trimmedAfter === '|-' || trimmedAfter === '|+' || trimmedAfter === '>' || trimmedAfter === '>-') {
-        result.push(this.parseBlockScalar(seqIndent, dashLineNum - 1, trimmedAfter));
-        continue;
-      }
-
-      const colonIdx = findKeyColon(trimmedAfter);
+      if (!after || BLOCK_HEADER_RE.test(after)) { res.push(this.parseValue(after, seqIndent, line.num)); continue; }
+      const colonIdx = findKeyColon(after);
       if (colonIdx !== -1) {
-        // Inline mapping inside sequence item
-        const itemIndent = seqIndent + 2;
-        const obj: Record<string, YamlValue> = {};
-        const keyRaw = trimmedAfter.slice(0, colonIdx).trim();
-        const key = String(parseQuotedOrScalar(keyRaw) ?? '');
-        const valRaw = trimmedAfter.slice(colonIdx + 1).trim();
-
-        if (valRaw === '|' || valRaw === '|-' || valRaw === '|+' || valRaw === '>' || valRaw === '>-') {
-          obj[key] = this.parseBlockScalar(itemIndent, dashLineNum - 1, valRaw);
-        } else if (valRaw === '') {
-          if (this.pos < this.lines.length && this.lines[this.pos].indent > itemIndent) {
-            obj[key] = this.parseBlock(this.lines[this.pos].indent);
-          } else {
-            obj[key] = null;
-          }
-        } else {
-          obj[key] = parseQuotedOrScalar(valRaw);
-        }
-
-        if (this.pos < this.lines.length && this.lines[this.pos].indent >= itemIndent) {
-          const rest = this.parseMapping(itemIndent);
-          Object.assign(obj, rest);
-        }
-        result.push(obj);
-        continue;
-      }
-
-      result.push(parseQuotedOrScalar(trimmedAfter));
+        const itemIndent = seqIndent + 2, key = String(parseScalar(after.slice(0, colonIdx)) ?? '');
+        const obj: Record<string, YamlValue> = { [key]: this.parseValue(after.slice(colonIdx + 1).trim(), itemIndent, line.num) };
+        if (this.pos < this.lines.length && this.lines[this.pos].indent >= itemIndent) Object.assign(obj, this.parseMapping(itemIndent));
+        res.push(obj);
+      } else res.push(parseScalar(after));
     }
-    return result;
+    return res;
   }
 
   private parseMapping(mapIndent: number): Record<string, YamlValue> {
@@ -403,43 +205,21 @@ class YamlParser {
     while (this.pos < this.lines.length) {
       const line = this.lines[this.pos];
       if (line.indent < mapIndent) break;
-      if (line.indent > mapIndent) {
-        throw new Error(`Line ${line.num}: unexpected indentation`);
-      }
+      if (line.indent > mapIndent) throw new Error(`Line ${line.num}: unexpected indentation`);
       if (line.content === '-' || line.content.startsWith('- ')) break;
-
       const colonIdx = findKeyColon(line.content);
-      if (colonIdx === -1) {
-        throw new Error(`Line ${line.num}: expected "key: value" mapping`);
-      }
-
-      const keyRaw = line.content.slice(0, colonIdx).trim();
-      const key = String(parseQuotedOrScalar(keyRaw) ?? '');
+      if (colonIdx === -1) throw new Error(`Line ${line.num}: expected "key: value" mapping`);
+      const key = String(parseScalar(line.content.slice(0, colonIdx)) ?? '');
       const valRaw = stripInlineComment(line.content.slice(colonIdx + 1)).trim();
-      const curLineNum = line.num;
       this.pos++;
-
-      if (valRaw === '|' || valRaw === '|-' || valRaw === '|+' || valRaw === '>' || valRaw === '>-') {
-        obj[key] = this.parseBlockScalar(mapIndent, curLineNum - 1, valRaw);
-      } else if (valRaw === '') {
-        if (this.pos < this.lines.length && this.lines[this.pos].indent > mapIndent) {
-          obj[key] = this.parseBlock(this.lines[this.pos].indent);
-        } else {
-          obj[key] = null;
-        }
-      } else {
-        obj[key] = parseQuotedOrScalar(valRaw);
-      }
+      obj[key] = this.parseValue(valRaw, mapIndent, line.num);
     }
     return obj;
   }
 }
 
 export function parseYaml(text: string): Record<string, unknown> {
-  const parser = new YamlParser(text);
-  const parsed = parser.parse();
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('YAML root must be a mapping object');
-  }
+  const parsed = new YamlParser(text).parse();
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('YAML root must be a mapping object');
   return parsed as Record<string, unknown>;
 }

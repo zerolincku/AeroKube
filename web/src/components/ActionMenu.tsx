@@ -3,25 +3,13 @@ import type { PointerEvent, ReactNode } from 'react';
 import { MoreHorizontal } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuSub,
-  DropdownMenuSubContent,
-  DropdownMenuSubTrigger,
-  DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator,
+  DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 
-type ActionMenuRenderProps = {
-  closeMenu: () => void;
-};
-
-type ActionMenuHoverContextValue = {
-  cancelClose: () => void;
-  scheduleClose: () => void;
-};
+type ActionMenuRenderProps = { closeMenu: () => void };
+type ActionMenuHoverContextValue = { cancelClose: () => void; scheduleClose: () => void };
 
 const ActionMenuHoverContext = createContext<ActionMenuHoverContextValue | null>(null);
 
@@ -51,14 +39,8 @@ export type ActionMenuSubmenuProps = {
 };
 
 export function ActionMenu({
-  ariaLabel,
-  trigger,
-  triggerClassName,
-  contentClassName,
-  align = 'end',
-  sideOffset = 4,
-  closeDelay = 120,
-  children,
+  ariaLabel, trigger, triggerClassName, contentClassName,
+  align = 'end', sideOffset = 4, closeDelay = 120, children,
 }: ActionMenuProps) {
   const [open, setOpen] = useState(false);
   const closeTimerRef = useRef<number | null>(null);
@@ -66,92 +48,37 @@ export function ActionMenu({
   const triggerContainerRef = useRef<HTMLSpanElement | null>(null);
 
   const cancelClose = () => {
-    if (closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
+    if (closeTimerRef.current !== null) { window.clearTimeout(closeTimerRef.current); closeTimerRef.current = null; }
   };
-
   const scheduleClose = () => {
     cancelClose();
-    closeTimerRef.current = window.setTimeout(() => {
-      closeTimerRef.current = null;
-      setOpen(false);
-    }, closeDelay);
+    closeTimerRef.current = window.setTimeout(() => { closeTimerRef.current = null; setOpen(false); }, closeDelay);
   };
 
-  useEffect(() => {
-    if (!open && closeTimerRef.current !== null) {
-      window.clearTimeout(closeTimerRef.current);
-      closeTimerRef.current = null;
-    }
-  }, [open]);
+  useEffect(() => { if (!open) cancelClose(); }, [open]);
+  useEffect(() => () => cancelClose(), []);
 
-  useEffect(() => {
-    return () => {
-      if (closeTimerRef.current !== null) {
-        window.clearTimeout(closeTimerRef.current);
-      }
-    };
-  }, []);
-
-  const closeMenu = () => {
-    setOpen(false);
-  };
-
-  const handlePointerEnter = (event: PointerEvent) => {
-    if (event.pointerType === 'touch') {
-      return;
-    }
+  const handlePointerEnter = (e: PointerEvent) => {
+    if (e.pointerType === 'touch') return;
     cancelClose();
-    if (!open) {
-      hoverOpenedRef.current = true;
-      setOpen(true);
-    }
+    if (!open) { hoverOpenedRef.current = true; setOpen(true); }
   };
-
-  const handlePointerLeave = (event: PointerEvent) => {
-    if (event.pointerType === 'touch') {
-      return;
-    }
-    scheduleClose();
-  };
-
-  const handleTriggerPointerDown = (event: PointerEvent) => {
-    if (open && event.pointerType !== 'touch') {
-      // Prevent Radix trigger from toggling the menu closed right after hover opens it
-      event.preventDefault();
-    }
-  };
-
-  const handleOpenChange = (nextOpen: boolean) => {
-    cancelClose();
-    if (nextOpen) {
-      hoverOpenedRef.current = false;
-    }
-    setOpen(nextOpen);
+  const handlePointerLeave = (e: PointerEvent) => {
+    if (e.pointerType !== 'touch') scheduleClose();
   };
 
   return (
     <ActionMenuHoverContext.Provider value={{ cancelClose, scheduleClose }}>
-      <DropdownMenu modal={false} open={open} onOpenChange={handleOpenChange}>
+      <DropdownMenu modal={false} open={open} onOpenChange={(next) => { cancelClose(); if (next) hoverOpenedRef.current = false; setOpen(next); }}>
         <span ref={triggerContainerRef} className="inline-flex">
           <DropdownMenuTrigger
             asChild
             onPointerEnter={handlePointerEnter}
             onPointerLeave={handlePointerLeave}
-            onPointerDown={handleTriggerPointerDown}
+            onPointerDown={(e) => { if (open && e.pointerType !== 'touch') e.preventDefault(); }}
           >
             {trigger ?? (
-              <Button
-                variant="ghost"
-                size="icon"
-                className={cn(
-                  'h-8 w-8 text-muted-foreground hover:text-foreground',
-                  triggerClassName,
-                )}
-                aria-label={ariaLabel}
-              >
+              <Button variant="ghost" size="icon" className={cn('h-8 w-8 text-muted-foreground hover:text-foreground', triggerClassName)} aria-label={ariaLabel}>
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             )}
@@ -163,95 +90,45 @@ export function ActionMenu({
           className={cn('w-44', contentClassName)}
           onPointerEnter={handlePointerEnter}
           onPointerLeave={handlePointerLeave}
-          onPointerDownOutside={(event) => {
-            if (
-              event.target instanceof Node &&
-              triggerContainerRef.current?.contains(event.target)
-            ) {
-              event.preventDefault();
-            }
-          }}
-          onCloseAutoFocus={(event) => {
-            if (hoverOpenedRef.current) {
-              event.preventDefault();
-            }
-          }}
+          onPointerDownOutside={(e) => { if (e.target instanceof Node && triggerContainerRef.current?.contains(e.target)) e.preventDefault(); }}
+          onCloseAutoFocus={(e) => { if (hoverOpenedRef.current) e.preventDefault(); }}
         >
-          {typeof children === 'function' ? children({ closeMenu }) : children}
+          {typeof children === 'function' ? children({ closeMenu: () => setOpen(false) }) : children}
         </DropdownMenuContent>
       </DropdownMenu>
     </ActionMenuHoverContext.Provider>
   );
 }
 
-export function ActionMenuItem({
-  icon,
-  trailing,
-  className,
-  asChild,
-  children,
-  ...props
-}: ActionMenuItemProps) {
+export function ActionMenuItem({ icon, trailing, className, asChild, children, ...props }: ActionMenuItemProps) {
   if (asChild) {
-    return (
-      <DropdownMenuItem asChild className={cn('cursor-pointer', className)} {...props}>
-        {children}
-      </DropdownMenuItem>
-    );
+    return <DropdownMenuItem asChild className={cn('cursor-pointer', className)} {...props}>{children}</DropdownMenuItem>;
   }
-
   return (
     <DropdownMenuItem className={cn('cursor-pointer', className)} {...props}>
-      {icon ? (
-        <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>
-      ) : null}
+      {icon && <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>}
       <span className="flex-1 truncate">{children}</span>
-      {trailing ? (
-        <span className="ml-auto inline-flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground">
-          {trailing}
-        </span>
-      ) : null}
+      {trailing && <span className="ml-auto inline-flex h-4 w-4 shrink-0 items-center justify-center text-muted-foreground">{trailing}</span>}
     </DropdownMenuItem>
   );
 }
 
-export function ActionMenuSeparator({
-  className,
-  ...props
-}: React.ComponentProps<typeof DropdownMenuSeparator>) {
+export function ActionMenuSeparator({ className, ...props }: React.ComponentProps<typeof DropdownMenuSeparator>) {
   return <DropdownMenuSeparator className={className} {...props} />;
 }
 
-export function ActionMenuSubmenu({
-  icon,
-  label,
-  disabled = false,
-  title,
-  panelClassName,
-  children,
-}: ActionMenuSubmenuProps) {
-  const hoverContext = useContext(ActionMenuHoverContext);
-
+export function ActionMenuSubmenu({ icon, label, disabled = false, title, panelClassName, children }: ActionMenuSubmenuProps) {
+  const hover = useContext(ActionMenuHoverContext);
   return (
     <DropdownMenuSub>
       <DropdownMenuSubTrigger disabled={disabled} title={title}>
-        {icon ? (
-          <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>
-        ) : null}
+        {icon && <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">{icon}</span>}
         <span className="flex-1 truncate">{label}</span>
       </DropdownMenuSubTrigger>
       <DropdownMenuSubContent
         className={panelClassName}
-        onPointerEnter={(event) => {
-          if (event.pointerType !== 'touch') {
-            hoverContext?.cancelClose();
-          }
-        }}
-        onPointerLeave={(event) => {
-          if (event.pointerType !== 'touch') {
-            hoverContext?.scheduleClose();
-          }
-        }}
+        onPointerEnter={(e) => { if (e.pointerType !== 'touch') hover?.cancelClose(); }}
+        onPointerLeave={(e) => { if (e.pointerType !== 'touch') hover?.scheduleClose(); }}
       >
         {children}
       </DropdownMenuSubContent>
