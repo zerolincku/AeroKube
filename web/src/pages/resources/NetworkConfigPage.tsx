@@ -6,6 +6,7 @@ import { toast } from 'sonner';
 import { k8sResourcesApi, type ConfigMapItem, type SecretItem, type ServiceItem } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
@@ -41,11 +42,13 @@ const SECRET_TYPES = [
 ] as const;
 
 function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [searchParams] = useSearchParams();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canRevealSecret = can(identity, 'resources.secrets.read');
   const canWrite = can(identity, resourceType === 'secrets' ? 'resources.secrets.write' : 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
 
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
@@ -146,6 +149,14 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
       inspectLabel={t(DETAIL_TITLE_KEY[resourceType], { name: item.name })}
       deleteLabel={t('k8sResources.actions.delete', { name: item.name })}
       canWrite={canWrite}
+      onDiagnose={canUseAI && selectedClusterId ? () => launchAiPrompt(buildResourceDiagnoseLaunch({
+        clusterId: selectedClusterId,
+        namespace: item.namespace,
+        kind: resourceType,
+        kindLabel: WIZARD_KIND[resourceType],
+        name: item.name,
+        lang: i18n.language,
+      })) : undefined}
       onInspect={() => setInspectTarget({ kind, name: item.name, namespace: item.namespace })}
       onDelete={() => setDeleteTarget({ kind, name: item.name, namespace: item.namespace })}
     />
@@ -159,12 +170,12 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
   );
 
   const svcCols: K8sColumn<ServiceItem>[] = [
-    { header: t('k8sResources.serviceColumns.name'), headClassName: 'w-[15%]', sortKey: 'name', render: nameCell },
-    { header: t('k8sResources.serviceColumns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: nsCell },
-    { header: t('k8sResources.serviceColumns.type'), headClassName: 'w-[10%]', sortKey: 'type', render: (s) => <Badge variant="outline" className="font-mono text-[11px]">{s.type || 'ClusterIP'}</Badge> },
+    { header: t('k8sResources.serviceColumns.name'), headClassName: 'w-[14%]', sortKey: 'name', render: nameCell },
+    { header: t('k8sResources.serviceColumns.namespace'), headClassName: 'w-[10%]', sortKey: 'namespace', render: nsCell },
+    { header: t('k8sResources.serviceColumns.type'), headClassName: 'w-[9%]', sortKey: 'type', render: (s) => <Badge variant="outline" className="font-mono text-[11px]">{s.type || 'ClusterIP'}</Badge> },
     { header: t('k8sResources.serviceColumns.clusterIP'), headClassName: 'w-[11%]', sortKey: 'cluster_ip', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (s) => s.cluster_ip || 'None' },
     {
-      header: t('k8sResources.detail.externalIps', { defaultValue: 'External IPs' }), headClassName: 'w-[12%]',
+      header: t('k8sResources.detail.externalIps', { defaultValue: 'External IPs' }), headClassName: 'w-[11%]',
       render: (s) => (
         <div className="flex min-w-0 flex-wrap gap-1">
           {s.external_ips?.length > 0
@@ -174,7 +185,7 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
       ),
     },
     {
-      header: t('k8sResources.serviceColumns.ports'), headClassName: 'w-[18%]',
+      header: t('k8sResources.serviceColumns.ports'), headClassName: 'w-[17%]',
       render: (s) => (
         <div className="flex min-w-0 flex-wrap gap-1">
           {s.ports.length > 0
@@ -192,26 +203,26 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
     },
     { header: t('k8sResources.serviceColumns.selector'), headClassName: 'w-[10%]', cellClassName: 'text-xs text-muted-foreground', render: (s) => <TruncatedText mono text={Object.entries(s.selector || {}).map(([k, v]) => `${k}=${v}`).join(', ') || '—'} /> },
     { header: t('k8sResources.serviceColumns.createdAt'), headClassName: 'w-[8%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (s) => formatDateTime(s.created_at) },
-    { header: t('k8sResources.serviceColumns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: actionsCell },
+    { header: t('k8sResources.serviceColumns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: actionsCell },
   ];
 
   const cmCols: K8sColumn<ConfigMapItem>[] = [
-    { header: t('k8sResources.configColumns.name'), headClassName: 'w-[22%]', sortKey: 'name', render: nameCell },
-    { header: t('k8sResources.configColumns.namespace'), headClassName: 'w-[14%]', sortKey: 'namespace', render: nsCell },
-    { header: t('k8sResources.configColumns.keys'), headClassName: 'w-[37%]', render: (cm) => keysCell([...(cm.keys ?? []), ...(cm.binary_keys ?? []).map((k) => `${k} (bin)`)], 4) },
+    { header: t('k8sResources.configColumns.name'), headClassName: 'w-[21%]', sortKey: 'name', render: nameCell },
+    { header: t('k8sResources.configColumns.namespace'), headClassName: 'w-[13%]', sortKey: 'namespace', render: nsCell },
+    { header: t('k8sResources.configColumns.keys'), headClassName: 'w-[35%]', render: (cm) => keysCell([...(cm.keys ?? []), ...(cm.binary_keys ?? []).map((k) => `${k} (bin)`)], 4) },
     { header: t('k8sResources.configColumns.count'), headClassName: 'w-[8%]', sortKey: 'data_count', sortValue: (cm) => cm.data_count, cellClassName: 'font-mono text-xs', render: (cm) => cm.data_count },
-    { header: t('k8sResources.configColumns.createdAt'), headClassName: 'w-[13%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (cm) => formatDateTime(cm.created_at) },
-    { header: t('k8sResources.configColumns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: actionsCell },
+    { header: t('k8sResources.configColumns.createdAt'), headClassName: 'w-[12%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (cm) => formatDateTime(cm.created_at) },
+    { header: t('k8sResources.configColumns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: actionsCell },
   ];
 
   const secCols: K8sColumn<SecretItem>[] = [
-    { header: t('k8sResources.secretColumns.name'), headClassName: 'w-[19%]', sortKey: 'name', render: nameCell },
-    { header: t('k8sResources.secretColumns.namespace'), headClassName: 'w-[13%]', sortKey: 'namespace', render: nsCell },
-    { header: t('k8sResources.secretColumns.type'), headClassName: 'w-[18%]', sortKey: 'type', cellClassName: 'text-xs text-muted-foreground', render: (s) => <TruncatedText text={s.type} mono /> },
-    { header: t('k8sResources.secretColumns.keys'), headClassName: 'w-[24%]', render: (s) => keysCell(s.keys, 3) },
+    { header: t('k8sResources.secretColumns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: nameCell },
+    { header: t('k8sResources.secretColumns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: nsCell },
+    { header: t('k8sResources.secretColumns.type'), headClassName: 'w-[17%]', sortKey: 'type', cellClassName: 'text-xs text-muted-foreground', render: (s) => <TruncatedText text={s.type} mono /> },
+    { header: t('k8sResources.secretColumns.keys'), headClassName: 'w-[23%]', render: (s) => keysCell(s.keys, 3) },
     { header: t('k8sResources.secretColumns.count'), headClassName: 'w-[7%]', sortKey: 'data_count', sortValue: (s) => s.data_count, cellClassName: 'font-mono text-xs', render: (s) => s.data_count },
-    { header: t('k8sResources.secretColumns.createdAt'), headClassName: 'w-[13%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (s) => formatDateTime(s.created_at) },
-    { header: t('k8sResources.secretColumns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: actionsCell },
+    { header: t('k8sResources.secretColumns.createdAt'), headClassName: 'w-[12%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (s) => formatDateTime(s.created_at) },
+    { header: t('k8sResources.secretColumns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: actionsCell },
   ];
 
   const emptyIcon = resourceType === 'services' ? <Network className="h-6 w-6 text-muted-foreground" /> : resourceType === 'configmaps' ? <FileCode2 className="h-6 w-6 text-muted-foreground" /> : <LockKeyhole className="h-6 w-6 text-muted-foreground" />;

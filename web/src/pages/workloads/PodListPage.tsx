@@ -343,22 +343,23 @@ export default function PodListPage() {
       header: t('pods.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (pod) => (
         <ActionMenu ariaLabel={t('rbac.moreActions', { name: pod.name })} contentClassName="w-48">
-          <ActionMenuItem icon={<Terminal className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'logs' })}>{t('pods.actions.logs')}</ActionMenuItem>
-          {canExec && (
-            <>
-              <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setTerminalPod(pod)}>{t('pods.actions.terminal')}</ActionMenuItem>
-              <ActionMenuItem icon={<FolderUp className="h-4 w-4" />} onClick={() => setFilePod(pod)}>{t('fileTransfer.openButton')}</ActionMenuItem>
-              <ActionMenuItem icon={<Bug className="h-4 w-4" />} onClick={() => setDebugPod(pod)}>{t('pods.actions.debugContainer', { defaultValue: 'Debug Container' })}</ActionMenuItem>
-              <ActionMenuItem icon={<Plug className="h-4 w-4" />} onClick={() => setPortForwardPod({ name: pod.name, namespace: pod.namespace })}>{t('pods.actions.portForward', { defaultValue: 'Port-Forward' })}</ActionMenuItem>
-            </>
-          )}
-          <ActionMenuItem icon={<Activity className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'events' })}>{t('pods.actions.events')}</ActionMenuItem>
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })}>{t('pods.actions.detail')}</ActionMenuItem>
+          <ActionMenuItem icon={<Terminal className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'logs' })}>{t('pods.actions.logs')}</ActionMenuItem>
+          <ActionMenuItem icon={<Activity className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'events' })}>{t('pods.actions.events')}</ActionMenuItem>
           <ActionMenuItem icon={<Network className="h-4 w-4" />} onClick={() => setTopologyTarget({ name: pod.name, namespace: pod.namespace })}>{t('workloads.detail.tabTopology')}</ActionMenuItem>
           {canUseAI && selectedClusterId && (
             <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-500" />} onClick={() => launchAiPrompt(buildPodDiagnoseLaunch({ clusterId: selectedClusterId, namespace: pod.namespace, podName: pod.name, lang: i18n.language }))}>
               {t('ai.aiDiagnose')}
             </ActionMenuItem>
+          )}
+          {canExec && (
+            <>
+              <ActionMenuSeparator />
+              <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setTerminalPod(pod)}>{t('pods.actions.terminal')}</ActionMenuItem>
+              <ActionMenuItem icon={<FolderUp className="h-4 w-4" />} onClick={() => setFilePod(pod)}>{t('fileTransfer.openButton')}</ActionMenuItem>
+              <ActionMenuItem icon={<Bug className="h-4 w-4" />} onClick={() => setDebugPod(pod)}>{t('pods.actions.debugContainer', { defaultValue: 'Debug Container' })}</ActionMenuItem>
+              <ActionMenuItem icon={<Plug className="h-4 w-4" />} onClick={() => setPortForwardPod({ name: pod.name, namespace: pod.namespace })}>{t('pods.actions.portForward', { defaultValue: 'Port-Forward' })}</ActionMenuItem>
+            </>
           )}
           {canWrite && (
             <>
@@ -366,6 +367,7 @@ export default function PodListPage() {
               <ActionMenuItem className="text-amber-600 focus:text-amber-600 dark:text-amber-400" icon={<ShieldAlert className="h-4 w-4" />} onClick={() => void handleEvictPod(pod)}>
                 {t('pods.actions.evict', { defaultValue: 'Evict' })}
               </ActionMenuItem>
+              <ActionMenuSeparator />
               <ActionMenuItem variant="destructive" icon={<Trash2 className="h-4 w-4" />} onClick={() => setDeleteTarget({ name: pod.name, namespace: pod.namespace })}>{t('pods.actions.delete')}</ActionMenuItem>
               <ActionMenuItem variant="destructive" icon={<Zap className="h-4 w-4" />} onClick={() => setForceDeleteTarget({ name: pod.name, namespace: pod.namespace })}>
                 {t('pods.actions.forceDelete', { defaultValue: 'Force Delete' })}

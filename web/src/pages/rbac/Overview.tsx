@@ -459,6 +459,15 @@ function SingleClusterOverview({
                           </div>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="h-7 px-2 text-xs"
+                            onClick={() => onInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'logs' })}
+                          >
+                            <Terminal className="mr-1 h-3.5 w-3.5" />{t('pods.actions.logs')}
+                          </Button>
                           {canUseAI && (
                             <Button
                               type="button"
@@ -470,15 +479,6 @@ function SingleClusterOverview({
                               <Sparkles className="mr-1 h-3.5 w-3.5" />{t('ai.aiDiagnose')}
                             </Button>
                           )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            className="h-7 px-2 text-xs"
-                            onClick={() => onInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'logs' })}
-                          >
-                            <Terminal className="mr-1 h-3.5 w-3.5" />{t('pods.actions.logs')}
-                          </Button>
                         </div>
                       </div>
                     );

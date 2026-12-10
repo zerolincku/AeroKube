@@ -13,6 +13,7 @@ import {
 import { can } from '@/api/modules/rbac';
 import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
@@ -54,10 +55,13 @@ function KVBlock({ title, map }: { title: string; map?: Record<string, string> }
 const PV_STATUSES = ['Available', 'Bound', 'Released', 'Failed'] as const;
 
 export function PVListPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const canWrite = can(useStore((s) => s.identity), 'clusters.write');
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'clusters.write');
+  const canUseAI = can(identity, 'ai.use');
   const { clusters, clustersLoaded, selectedClusterId, setClusterId } = useClusterNamespaceContext({ loadNamespaces: false });
 
   const urlSearch = searchParams.get('search') ?? '';
@@ -139,15 +143,26 @@ export function PVListPage() {
     }
   };
 
+  const diagnosePV = (name: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      kind: 'pvs',
+      kindLabel: 'PersistentVolume',
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const cols: K8sColumn<PVItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: (pv) => <TruncatedText text={pv.name} mono onClick={() => setInspectName(pv.name)} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.name'), headClassName: 'w-[17%]', sortKey: 'name', render: (pv) => <TruncatedText text={pv.name} mono onClick={() => setInspectName(pv.name)} className="font-medium hover:text-primary hover:underline" /> },
     { header: t('workloads.columns.status'), headClassName: 'w-[10%]', sortKey: 'status', render: (pv) => <StatusBadge status={pv.status === 'Bound' || pv.status === 'Available' ? 'ready' : pv.status === 'Failed' ? 'failed' : 'pending'} dot label={pv.status} /> },
-    { header: t('k8sResources.pvcColumns.capacity'), headClassName: 'w-[9%]', sortKey: 'capacity', cellClassName: 'font-mono text-xs font-medium', render: (pv) => pv.capacity || '—' },
+    { header: t('k8sResources.pvcColumns.capacity'), headClassName: 'w-[8%]', sortKey: 'capacity', cellClassName: 'font-mono text-xs font-medium', render: (pv) => pv.capacity || '—' },
     { header: t('k8sResources.pvcColumns.accessModes'), headClassName: 'w-[10%]', render: (pv) => <div className="flex flex-wrap gap-1">{pv.access_modes.map((m) => <Badge key={m} variant="outline" className="font-mono text-[10px]">{m}</Badge>)}</div> },
-    { header: t('k8sResources.scColumns.reclaimPolicy'), headClassName: 'w-[10%]', sortKey: 'reclaim_policy', cellClassName: 'font-mono text-xs', render: (pv) => pv.reclaim_policy || '—' },
-    { header: t('k8sResources.pvcColumns.storageClass'), headClassName: 'w-[13%]', sortKey: 'storage_class', cellClassName: 'font-mono text-xs text-muted-foreground', render: (pv) => <TruncatedText text={pv.storage_class || '—'} mono /> },
+    { header: t('k8sResources.scColumns.reclaimPolicy'), headClassName: 'w-[9%]', sortKey: 'reclaim_policy', cellClassName: 'font-mono text-xs', render: (pv) => pv.reclaim_policy || '—' },
+    { header: t('k8sResources.pvcColumns.storageClass'), headClassName: 'w-[12%]', sortKey: 'storage_class', cellClassName: 'font-mono text-xs text-muted-foreground', render: (pv) => <TruncatedText text={pv.storage_class || '—'} mono /> },
     {
-      header: t('storageExt.pv.claimRef', { defaultValue: 'Claim' }), headClassName: 'w-[15%]',
+      header: t('storageExt.pv.claimRef', { defaultValue: 'Claim' }), headClassName: 'w-[14%]',
       render: (pv) => pv.claim_ref ? (
         <button type="button" onClick={() => jumpClaimRef(pv.claim_ref)} className="max-w-full truncate font-mono text-xs text-primary hover:underline">
           {pv.claim_ref}
@@ -156,10 +171,11 @@ export function PVListPage() {
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (pv) => formatDateTime(pv.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (pv) => (
         <RowInspectDeleteActions
           inspectLabel={pv.name} deleteLabel={t('k8sResources.actions.delete', { name: pv.name })} canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId ? () => diagnosePV(pv.name) : undefined}
           onInspect={() => setInspectName(pv.name)} onDelete={() => setDeleteName(pv.name)}
         />
       ),
@@ -232,6 +248,7 @@ export function PVListPage() {
         description={t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectName ? `pv/${inspectName}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectName ? () => diagnosePV(inspectName) : undefined}
         successMessage={inspectName ? t('workloads.detail.yamlApplied', { name: inspectName }) : undefined}
         load={() => k8sResourcesApi.getPV(selectedClusterId, inspectName ?? '')}
         save={(nextYaml) => k8sResourcesApi.applyPVYAML(selectedClusterId, inspectName ?? '', nextYaml)}
@@ -301,8 +318,11 @@ export function PVListPage() {
 // ---- VolumeSnapshot & VolumeSnapshotClass Page ----
 
 export function VolumeSnapshotListPage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'resources.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -403,23 +423,35 @@ export function VolumeSnapshotListPage() {
     void refetch();
   };
 
+  const diagnoseSnapshotResource = (kind: SnapshotTab, name: string, namespace?: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace,
+      kind,
+      kindLabel: kind === 'volumesnapshots' ? 'VolumeSnapshot' : 'VolumeSnapshotClass',
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const vsCols: K8sColumn<VolumeSnapshotItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: (v) => <TruncatedText text={v.name} mono onClick={() => setInspectTarget({ kind: 'volumesnapshots', name: v.name, namespace: v.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (v) => <TruncatedBadge variant="secondary" text={v.namespace} className="font-mono text-[11px]" /> },
-    { header: t('workloads.columns.status'), headClassName: 'w-[12%]', render: (v) => <StatusBadge status={v.ready_to_use ? 'ready' : v.error_message ? 'failed' : 'pending'} dot label={v.ready_to_use ? 'Ready' : v.error_message ? 'Error' : 'Pending'} /> },
+    { header: t('workloads.columns.name'), headClassName: 'w-[17%]', sortKey: 'name', render: (v) => <TruncatedText text={v.name} mono onClick={() => setInspectTarget({ kind: 'volumesnapshots', name: v.name, namespace: v.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (v) => <TruncatedBadge variant="secondary" text={v.namespace} className="font-mono text-[11px]" /> },
+    { header: t('workloads.columns.status'), headClassName: 'w-[11%]', render: (v) => <StatusBadge status={v.ready_to_use ? 'ready' : v.error_message ? 'failed' : 'pending'} dot label={v.ready_to_use ? 'Ready' : v.error_message ? 'Error' : 'Pending'} /> },
     { header: t('storageExt.snapshot.sourcePvc', { defaultValue: 'Source PVC' }), headClassName: 'w-[15%]', cellClassName: 'font-mono text-xs', render: (v) => v.source_pvc_name || '—' },
-    { header: t('storageExt.snapshot.className', { defaultValue: 'SnapshotClass' }), headClassName: 'w-[16%]', cellClassName: 'font-mono text-xs text-muted-foreground', render: (v) => v.volume_snapshot_class_name || '—' },
+    { header: t('storageExt.snapshot.className', { defaultValue: 'SnapshotClass' }), headClassName: 'w-[15%]', cellClassName: 'font-mono text-xs text-muted-foreground', render: (v) => v.volume_snapshot_class_name || '—' },
     { header: t('storageExt.snapshot.restoreSize', { defaultValue: 'Restore Size' }), headClassName: 'w-[10%]', cellClassName: 'font-mono text-xs', render: (v) => v.restore_size || '—' },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[11%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (v) => formatDateTime(v.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
-      render: (v) => <RowInspectDeleteActions inspectLabel={v.name} deleteLabel={t('k8sResources.actions.delete', { name: v.name })} canWrite={canWrite} onInspect={() => setInspectTarget({ kind: 'volumesnapshots', name: v.name, namespace: v.namespace })} onDelete={() => setDeleteTarget({ kind: 'volumesnapshots', name: v.name, namespace: v.namespace })} />,
+      header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      render: (v) => <RowInspectDeleteActions inspectLabel={v.name} deleteLabel={t('k8sResources.actions.delete', { name: v.name })} canWrite={canWrite} onDiagnose={canUseAI && selectedClusterId ? () => diagnoseSnapshotResource('volumesnapshots', v.name, v.namespace) : undefined} onInspect={() => setInspectTarget({ kind: 'volumesnapshots', name: v.name, namespace: v.namespace })} onDelete={() => setDeleteTarget({ kind: 'volumesnapshots', name: v.name, namespace: v.namespace })} />,
     },
   ];
 
   const vscCols: K8sColumn<VolumeSnapshotClassItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[26%]', sortKey: 'name',
+      header: t('workloads.columns.name'), headClassName: 'w-[24%]', sortKey: 'name',
       render: (c) => (
         <div className="flex items-center gap-1.5">
           <TruncatedText text={c.name} mono onClick={() => setInspectTarget({ kind: 'volumesnapshotclasses', name: c.name })} className="font-medium hover:text-primary hover:underline" />
@@ -427,12 +459,12 @@ export function VolumeSnapshotListPage() {
         </div>
       ),
     },
-    { header: t('storageExt.snapshot.driver', { defaultValue: 'Driver' }), headClassName: 'w-[34%]', sortKey: 'driver', cellClassName: 'font-mono text-xs text-muted-foreground', render: (c) => <TruncatedText text={c.driver} mono /> },
-    { header: t('storageExt.snapshot.deletionPolicy', { defaultValue: 'Deletion Policy' }), headClassName: 'w-[16%]', cellClassName: 'font-mono text-xs', render: (c) => c.deletion_policy },
+    { header: t('storageExt.snapshot.driver', { defaultValue: 'Driver' }), headClassName: 'w-[32%]', sortKey: 'driver', cellClassName: 'font-mono text-xs text-muted-foreground', render: (c) => <TruncatedText text={c.driver} mono /> },
+    { header: t('storageExt.snapshot.deletionPolicy', { defaultValue: 'Deletion Policy' }), headClassName: 'w-[15%]', cellClassName: 'font-mono text-xs', render: (c) => c.deletion_policy },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[16%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (c) => formatDateTime(c.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[8%] pr-4 text-right', cellClassName: 'pr-4 text-right',
-      render: (c) => <RowInspectDeleteActions inspectLabel={c.name} deleteLabel={t('k8sResources.actions.delete', { name: c.name })} canWrite={canWrite} onInspect={() => setInspectTarget({ kind: 'volumesnapshotclasses', name: c.name })} onDelete={() => setDeleteTarget({ kind: 'volumesnapshotclasses', name: c.name })} />,
+      header: t('workloads.columns.actions'), headClassName: 'w-[13%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      render: (c) => <RowInspectDeleteActions inspectLabel={c.name} deleteLabel={t('k8sResources.actions.delete', { name: c.name })} canWrite={canWrite} onDiagnose={canUseAI && selectedClusterId ? () => diagnoseSnapshotResource('volumesnapshotclasses', c.name) : undefined} onInspect={() => setInspectTarget({ kind: 'volumesnapshotclasses', name: c.name })} onDelete={() => setDeleteTarget({ kind: 'volumesnapshotclasses', name: c.name })} />,
     },
   ];
 
@@ -537,6 +569,7 @@ export function VolumeSnapshotListPage() {
         description={inspectTarget?.namespace ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectTarget ? `${inspectTarget.kind}/${inspectTarget.name}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseSnapshotResource(inspectTarget.kind, inspectTarget.name, inspectTarget.namespace) : undefined}
         successMessage={inspectTarget ? t('workloads.detail.yamlApplied', { name: inspectTarget.name }) : undefined}
         load={() => inspectTarget?.kind === 'volumesnapshots'
           ? k8sResourcesApi.getVolumeSnapshot(selectedClusterId, inspectTarget.namespace ?? '', inspectTarget.name)
@@ -629,8 +662,11 @@ export function VolumeSnapshotListPage() {
 // ---- CSIDriver List Page ----
 
 export function CSIDriverListPage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'resources.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const { clusters, clustersLoaded, selectedClusterId, setClusterId } = useClusterNamespaceContext({ loadNamespaces: false });
 
   const [search, setSearch] = useState('');
@@ -686,14 +722,25 @@ export function CSIDriverListPage() {
     void refetch();
   };
 
+  const diagnoseCSIDriver = (name: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      kind: 'csidrivers',
+      kindLabel: 'CSIDriver',
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const cols: K8sColumn<CSIDriverItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[28%]', sortKey: 'name', render: (d) => <TruncatedText text={d.name} mono onClick={() => setInspectName(d.name)} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('storageExt.csi.attachRequired', { defaultValue: 'Attach Required' }), headClassName: 'w-[12%]', render: (d) => <Badge variant={d.attach_required ? 'secondary' : 'outline'} className="text-[10px]">{d.attach_required ? t('rbac.audit.yes') : t('rbac.audit.no')}</Badge> },
-    { header: t('storageExt.csi.podInfoOnMount', { defaultValue: 'Pod Info On Mount' }), headClassName: 'w-[13%]', render: (d) => <Badge variant={d.pod_info_on_mount ? 'secondary' : 'outline'} className="text-[10px]">{d.pod_info_on_mount ? t('rbac.audit.yes') : t('rbac.audit.no')}</Badge> },
+    { header: t('workloads.columns.name'), headClassName: 'w-[26%]', sortKey: 'name', render: (d) => <TruncatedText text={d.name} mono onClick={() => setInspectName(d.name)} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('storageExt.csi.attachRequired', { defaultValue: 'Attach Required' }), headClassName: 'w-[11%]', render: (d) => <Badge variant={d.attach_required ? 'secondary' : 'outline'} className="text-[10px]">{d.attach_required ? t('rbac.audit.yes') : t('rbac.audit.no')}</Badge> },
+    { header: t('storageExt.csi.podInfoOnMount', { defaultValue: 'Pod Info On Mount' }), headClassName: 'w-[12%]', render: (d) => <Badge variant={d.pod_info_on_mount ? 'secondary' : 'outline'} className="text-[10px]">{d.pod_info_on_mount ? t('rbac.audit.yes') : t('rbac.audit.no')}</Badge> },
     { header: t('storageExt.csi.fsGroupPolicy', { defaultValue: 'FSGroup Policy' }), headClassName: 'w-[15%]', cellClassName: 'font-mono text-xs text-muted-foreground', render: (d) => d.fs_group_policy || '—' },
-    { header: t('storageExt.csi.lifecycleModes', { defaultValue: 'Lifecycle Modes' }), headClassName: 'w-[16%]', render: (d) => <div className="flex flex-wrap gap-1">{d.volume_lifecycle_modes?.map((m) => <Badge key={m} variant="outline" className="font-mono text-[10px]">{m}</Badge>) || '—'}</div> },
+    { header: t('storageExt.csi.lifecycleModes', { defaultValue: 'Lifecycle Modes' }), headClassName: 'w-[15%]', render: (d) => <div className="flex flex-wrap gap-1">{d.volume_lifecycle_modes?.map((m) => <Badge key={m} variant="outline" className="font-mono text-[10px]">{m}</Badge>) || '—'}</div> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (d) => formatDateTime(d.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (d) => <RowInspectDeleteActions inspectLabel={d.name} deleteLabel={t('k8sResources.actions.delete', { name: d.name })} canWrite={canWrite} onInspect={() => setInspectName(d.name)} onDelete={() => setDeleteName(d.name)} /> },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (d) => <RowInspectDeleteActions inspectLabel={d.name} deleteLabel={t('k8sResources.actions.delete', { name: d.name })} canWrite={canWrite} onDiagnose={canUseAI && selectedClusterId ? () => diagnoseCSIDriver(d.name) : undefined} onInspect={() => setInspectName(d.name)} onDelete={() => setDeleteName(d.name)} /> },
   ];
 
   const items = data?.items ?? [];
@@ -758,6 +805,7 @@ export function CSIDriverListPage() {
         description={t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectName ? `csidriver/${inspectName}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectName ? () => diagnoseCSIDriver(inspectName) : undefined}
         successMessage={inspectName ? t('workloads.detail.yamlApplied', { name: inspectName }) : undefined}
         load={() => k8sResourcesApi.getCSIDriver(selectedClusterId, inspectName ?? '')}
         save={(nextYaml) => k8sResourcesApi.applyCSIDriverYAML(selectedClusterId, inspectName ?? '', nextYaml)}

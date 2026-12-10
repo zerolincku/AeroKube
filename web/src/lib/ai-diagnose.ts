@@ -90,6 +90,82 @@ export function buildNodeDiagnoseLaunch({
   };
 }
 
+export function buildNamespaceDiagnoseLaunch({
+  clusterId,
+  namespace,
+  lang,
+}: {
+  clusterId: string;
+  namespace: string;
+  lang?: string;
+}): LaunchPayload {
+  if (isEnglish(lang)) {
+    return {
+      title: `AI Diagnose · NS ${namespace}`,
+      mode: 'read_only',
+      clusterId,
+      namespace,
+      newSession: true,
+      prompt: [
+        `Perform a read-only health diagnosis for Namespace "${namespace}" (cluster_id: ${clusterId}).`,
+        'Use read-only MCP tools only (get_namespace, list_pods, list_workloads, list_events with event_type=Warning, list_resources for pvcs/resourcequotas) to check quota utilization, abnormal workloads/Pods, pending PVCs, and recent Warning events.',
+        'Summarize findings and prioritized recommendations without modifying anything.',
+      ].join('\n'),
+    };
+  }
+  return {
+    title: `AI 诊断 · 命名空间 ${namespace}`,
+    mode: 'read_only',
+    clusterId,
+    namespace,
+    newSession: true,
+    prompt: [
+      `请对命名空间「${namespace}」（cluster_id: ${clusterId}）执行只读健康诊断。`,
+      '请仅使用只读 MCP 工具（get_namespace、list_pods、list_workloads、list_events 筛选 Warning、list_resources 检查 PVC/配额），排查资源配额水位、异常工作负载/Pod、未绑定存储卷与近期告警事件，并给出优先级建议（不执行任何变更）。',
+    ].join('\n'),
+  };
+}
+
+export function buildWorkloadDiagnoseLaunch({
+  clusterId,
+  namespace,
+  kind,
+  name,
+  lang,
+}: {
+  clusterId: string;
+  namespace: string;
+  kind: string;
+  name: string;
+  lang?: string;
+}): LaunchPayload {
+  if (isEnglish(lang)) {
+    return {
+      title: `AI Diagnose · ${name}`,
+      mode: 'read_only',
+      clusterId,
+      namespace,
+      newSession: true,
+      prompt: [
+        `Perform a read-only diagnosis for Kubernetes workload "${kind}/${name}" in namespace "${namespace}" (cluster_id: ${clusterId}).`,
+        'Use read-only MCP tools only (get_workload, get_workload_topology, list_pods, list_events, and get_pod_logs for any unhealthy Pod) to analyze rollout/replica status, pod template configuration, probes/resources, associated Service/PVC/HPA/PDB, and recent errors.',
+        'Provide root cause analysis and actionable recommendations without making any changes.',
+      ].join('\n'),
+    };
+  }
+  return {
+    title: `AI 诊断 · ${name}`,
+    mode: 'read_only',
+    clusterId,
+    namespace,
+    newSession: true,
+    prompt: [
+      `请对命名空间「${namespace}」下的工作负载「${kind}/${name}」（cluster_id: ${clusterId}）执行只读健康诊断。`,
+      '请仅使用只读 MCP 工具（get_workload、get_workload_topology、list_pods、list_events，以及对异常 Pod 调用 get_pod_logs），排查副本就绪与滚动发布状态、容器规格/探针/资源配额、关联网络存储与近期报错，输出根因定位和修复建议（不执行任何变更）。',
+    ].join('\n'),
+  };
+}
+
 export function buildPodDiagnoseLaunch({
   clusterId,
   namespace,
@@ -124,6 +200,133 @@ export function buildPodDiagnoseLaunch({
     prompt: [
       `请对容器组「${namespace}/${podName}」（cluster_id: ${clusterId}）执行只读根因诊断。`,
       '请仅使用只读 MCP 工具（get_pod、get_pod_logs 如有重启一并检查 previous 日志、list_events、get_pod_topology），分析容器状态、退出码/重启原因、探针配置、资源配额、关联事件与日志报错，输出清晰根因定位和修复建议（不执行任何变更）。',
+    ].join('\n'),
+  };
+}
+
+export function buildCustomObjectDiagnoseLaunch({
+  clusterId,
+  crdName,
+  kind,
+  version,
+  namespace,
+  objectName,
+  lang,
+}: {
+  clusterId: string;
+  crdName: string;
+  kind: string;
+  version?: string;
+  namespace?: string;
+  objectName: string;
+  lang?: string;
+}): LaunchPayload {
+  const scopeLabel = namespace ? `${namespace}/${objectName}` : objectName;
+  if (isEnglish(lang)) {
+    return {
+      title: `AI Diagnose · ${kind} ${objectName}`,
+      mode: 'read_only',
+      clusterId,
+      namespace: namespace || '',
+      newSession: true,
+      prompt: [
+        `Perform a read-only diagnosis for Custom Resource ${kind} "${scopeLabel}" (crd_name: ${crdName}${version ? `, version: ${version}` : ''}, cluster_id: ${clusterId}).`,
+        'Use read-only MCP tools only (get_custom_object, get_custom_object_topology, list_events or list_cluster_events) to inspect spec/status conditions, owned child workloads/Pods, and any reconciliation warnings or errors.',
+        'Provide root cause analysis and recommendations without making any mutations.',
+      ].join('\n'),
+    };
+  }
+  return {
+    title: `AI 诊断 · ${kind} ${objectName}`,
+    mode: 'read_only',
+    clusterId,
+    namespace: namespace || '',
+    newSession: true,
+    prompt: [
+      `请对自定义资源 ${kind}「${scopeLabel}」（crd_name: ${crdName}${version ? `，version: ${version}` : ''}，cluster_id: ${clusterId}）执行只读诊断。`,
+      '请仅使用只读 MCP 工具（get_custom_object、get_custom_object_topology、list_events / list_cluster_events），排查 spec 与 status conditions、关联下级资源/Pod 状态以及控制器调谐告警，给出根因分析与建议（不执行任何变更）。',
+    ].join('\n'),
+  };
+}
+
+export function buildHelmReleaseDiagnoseLaunch({
+  clusterId,
+  namespace,
+  releaseName,
+  lang,
+}: {
+  clusterId: string;
+  namespace: string;
+  releaseName: string;
+  lang?: string;
+}): LaunchPayload {
+  if (isEnglish(lang)) {
+    return {
+      title: `AI Diagnose · Helm ${releaseName}`,
+      mode: 'read_only',
+      clusterId,
+      namespace,
+      newSession: true,
+      prompt: [
+        `Perform a read-only health diagnosis for Helm Release "${namespace}/${releaseName}" (cluster_id: ${clusterId}).`,
+        'Use read-only MCP tools only (get_helm_release, list_pods, list_events) to inspect release status, values, managed resources, unhealthy Pods, and recent events.',
+        'Summarize findings and recommendations without modifying the cluster.',
+      ].join('\n'),
+    };
+  }
+  return {
+    title: `AI 诊断 · Helm ${releaseName}`,
+    mode: 'read_only',
+    clusterId,
+    namespace,
+    newSession: true,
+    prompt: [
+      `请对 Helm 发布「${namespace}/${releaseName}」（cluster_id: ${clusterId}）执行只读健康诊断。`,
+      '请仅使用只读 MCP 工具（get_helm_release、list_pods、list_events），检查发布状态、Values 配置、托管资源运行情况、关联异常 Pod 与近期告警事件，输出排查结论和建议（不执行任何变更）。',
+    ].join('\n'),
+  };
+}
+
+export function buildResourceDiagnoseLaunch({
+  clusterId,
+  namespace,
+  kind,
+  kindLabel,
+  name,
+  lang,
+}: {
+  clusterId: string;
+  namespace?: string;
+  kind: string;
+  kindLabel?: string;
+  name: string;
+  lang?: string;
+}): LaunchPayload {
+  const displayKind = kindLabel || kind;
+  const target = namespace ? `${namespace}/${name}` : name;
+  if (isEnglish(lang)) {
+    return {
+      title: `AI Diagnose · ${displayKind} ${name}`,
+      mode: 'read_only',
+      clusterId,
+      namespace: namespace || '',
+      newSession: true,
+      prompt: [
+        `Perform a read-only configuration and health diagnosis for Kubernetes resource ${displayKind} "${target}" (kind: ${kind}, cluster_id: ${clusterId}).`,
+        'Use read-only MCP tools only (get_resource, list_events or list_cluster_events, and related read-only queries as needed) to check status, configuration pitfalls, selector/target bindings, and recent Warning events.',
+        'Summarize findings and actionable suggestions without making any changes.',
+      ].join('\n'),
+    };
+  }
+  return {
+    title: `AI 诊断 · ${displayKind} ${name}`,
+    mode: 'read_only',
+    clusterId,
+    namespace: namespace || '',
+    newSession: true,
+    prompt: [
+      `请对 Kubernetes 资源 ${displayKind}「${target}」（kind: ${kind}，cluster_id: ${clusterId}）执行只读配置与健康诊断。`,
+      '请仅使用只读 MCP 工具（get_resource、list_events / list_cluster_events 及必要的关联只读查询），检查资源状态、配置合理性、选择器/后端关联情况与近期告警事件，输出清晰诊断结论和优化建议（不执行任何变更）。',
     ].join('\n'),
   };
 }

@@ -10,6 +10,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
@@ -56,9 +57,20 @@ function KVBlock({ title, map }: { title: string; map?: Record<string, string> }
   );
 }
 
+const RBAC_KIND_LABELS: Record<K8sRbacTab, string> = {
+  serviceaccounts: 'ServiceAccount',
+  roles: 'Role',
+  clusterroles: 'ClusterRole',
+  rolebindings: 'RoleBinding',
+  clusterrolebindings: 'ClusterRoleBinding',
+};
+
 export function K8sRbacPage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'clusters.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'clusters.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -148,22 +160,35 @@ export function K8sRbacPage() {
     void refetch();
   };
 
+  const diagnoseRbacResource = (kind: K8sRbacTab, name: string, ns?: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace: ns,
+      kind,
+      kindLabel: RBAC_KIND_LABELS[kind],
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const actionsCell = (kind: K8sRbacTab, name: string, ns?: string) => (
     <RowInspectDeleteActions
       inspectLabel={name}
       deleteLabel={t('k8sResources.actions.delete', { name })}
       canWrite={canWrite}
+      onDiagnose={canUseAI && selectedClusterId ? () => diagnoseRbacResource(kind, name, ns) : undefined}
       onInspect={() => setInspectTarget({ kind, name, namespace: ns })}
       onDelete={() => setDeleteTarget({ kind, name, namespace: ns })}
     />
   );
 
   const saCols: K8sColumn<ServiceAccountItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[20%]', sortKey: 'name', render: (sa) => <TruncatedText text={sa.name} mono onClick={() => setInspectTarget({ kind: 'serviceaccounts', name: sa.name, namespace: sa.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[14%]', sortKey: 'namespace', render: (sa) => <TruncatedBadge variant="secondary" text={sa.namespace} className="font-mono text-[11px]" /> },
-    { header: t('k8sRbac.columns.secretsCount', { defaultValue: 'Secrets' }), headClassName: 'w-[10%]', sortKey: 'secrets_count', sortValue: (sa) => sa.secrets_count, cellClassName: 'font-mono text-xs', render: (sa) => sa.secrets_count },
+    { header: t('workloads.columns.name'), headClassName: 'w-[19%]', sortKey: 'name', render: (sa) => <TruncatedText text={sa.name} mono onClick={() => setInspectTarget({ kind: 'serviceaccounts', name: sa.name, namespace: sa.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[13%]', sortKey: 'namespace', render: (sa) => <TruncatedBadge variant="secondary" text={sa.namespace} className="font-mono text-[11px]" /> },
+    { header: t('k8sRbac.columns.secretsCount', { defaultValue: 'Secrets' }), headClassName: 'w-[9%]', sortKey: 'secrets_count', sortValue: (sa) => sa.secrets_count, cellClassName: 'font-mono text-xs', render: (sa) => sa.secrets_count },
     {
-      header: t('k8sRbac.columns.imagePullSecrets', { defaultValue: 'ImagePullSecrets' }), headClassName: 'w-[24%]',
+      header: t('k8sRbac.columns.imagePullSecrets', { defaultValue: 'ImagePullSecrets' }), headClassName: 'w-[23%]',
       render: (sa) => (
         <OverflowPillList
           items={sa.image_pull_secrets} max={2} title="ImagePullSecrets"
@@ -172,8 +197,8 @@ export function K8sRbacPage() {
       ),
     },
     { header: t('k8sRbac.columns.automount', { defaultValue: 'Automount Token' }), headClassName: 'w-[12%]', render: (sa) => <Badge variant={sa.automount_token === false ? 'outline' : 'secondary'} className="text-[10px]">{sa.automount_token === false ? t('rbac.audit.no') : t('rbac.audit.yes')}</Badge> },
-    { header: t('workloads.columns.createdAt'), headClassName: 'w-[14%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (sa) => formatDateTime(sa.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (sa) => actionsCell('serviceaccounts', sa.name, sa.namespace) },
+    { header: t('workloads.columns.createdAt'), headClassName: 'w-[13%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (sa) => formatDateTime(sa.created_at) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (sa) => actionsCell('serviceaccounts', sa.name, sa.namespace) },
   ];
 
   const roleCols = (clusterScoped: boolean): K8sColumn<K8sRoleItem>[] => [
@@ -181,15 +206,15 @@ export function K8sRbacPage() {
     ...(!clusterScoped ? [{ header: t('workloads.columns.namespace'), headClassName: 'w-[18%]', sortKey: 'namespace', render: (r: K8sRoleItem) => <TruncatedBadge variant="secondary" text={r.namespace || '—'} className="font-mono text-[11px]" /> }] : []),
     { header: t('k8sRbac.columns.rulesCount', { defaultValue: 'Policy Rules' }), headClassName: 'w-[16%]', sortKey: 'rules_count', sortValue: (r) => r.rules_count, cellClassName: 'font-mono text-xs', render: (r) => r.rules_count },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[20%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (r) => formatDateTime(r.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell(clusterScoped ? 'clusterroles' : 'roles', r.name, r.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[13%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell(clusterScoped ? 'clusterroles' : 'roles', r.name, r.namespace) },
   ];
 
   const bindingCols = (clusterScoped: boolean): K8sColumn<K8sRoleBindingItem>[] => [
-    { header: t('workloads.columns.name'), headClassName: clusterScoped ? 'w-[24%]' : 'w-[20%]', sortKey: 'name', render: (b) => <TruncatedText text={b.name} mono onClick={() => setInspectTarget({ kind: clusterScoped ? 'clusterrolebindings' : 'rolebindings', name: b.name, namespace: b.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    ...(!clusterScoped ? [{ header: t('workloads.columns.namespace'), headClassName: 'w-[14%]', sortKey: 'namespace', render: (b: K8sRoleBindingItem) => <TruncatedBadge variant="secondary" text={b.namespace || '—'} className="font-mono text-[11px]" /> }] : []),
-    { header: t('k8sRbac.columns.roleRef', { defaultValue: 'Role Ref' }), headClassName: 'w-[22%]', sortKey: 'role_ref_name', render: (b) => <Badge variant="outline" className="font-mono text-[11px]">{b.role_ref_kind}/{b.role_ref_name}</Badge> },
+    { header: t('workloads.columns.name'), headClassName: clusterScoped ? 'w-[24%]' : 'w-[19%]', sortKey: 'name', render: (b) => <TruncatedText text={b.name} mono onClick={() => setInspectTarget({ kind: clusterScoped ? 'clusterrolebindings' : 'rolebindings', name: b.name, namespace: b.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    ...(!clusterScoped ? [{ header: t('workloads.columns.namespace'), headClassName: 'w-[13%]', sortKey: 'namespace', render: (b: K8sRoleBindingItem) => <TruncatedBadge variant="secondary" text={b.namespace || '—'} className="font-mono text-[11px]" /> }] : []),
+    { header: t('k8sRbac.columns.roleRef', { defaultValue: 'Role Ref' }), headClassName: 'w-[21%]', sortKey: 'role_ref_name', render: (b) => <Badge variant="outline" className="font-mono text-[11px]">{b.role_ref_kind}/{b.role_ref_name}</Badge> },
     {
-      header: t('k8sRbac.columns.subjects', { defaultValue: 'Subjects' }), headClassName: 'w-[26%]',
+      header: t('k8sRbac.columns.subjects', { defaultValue: 'Subjects' }), headClassName: 'w-[24%]',
       render: (b) => (
         <OverflowPillList
           items={b.subjects} max={2} title={t('k8sRbac.columns.subjects', { defaultValue: 'Subjects' })}
@@ -198,7 +223,7 @@ export function K8sRbacPage() {
       ),
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[12%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (b) => formatDateTime(b.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (b) => actionsCell(clusterScoped ? 'clusterrolebindings' : 'rolebindings', b.name, b.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: `${clusterScoped ? 'w-[12%]' : 'w-[11%]'} pr-4 text-right`, cellClassName: 'pr-4 text-right', render: (b) => actionsCell(clusterScoped ? 'clusterrolebindings' : 'rolebindings', b.name, b.namespace) },
   ];
 
   const loadDetail = (kind: K8sRbacTab, name: string, ns?: string): Promise<RbacAnyDetail> => {
@@ -387,6 +412,7 @@ export function K8sRbacPage() {
         description={inspectTarget?.namespace ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectTarget ? `${inspectTarget.kind}/${inspectTarget.name}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseRbacResource(inspectTarget.kind, inspectTarget.name, inspectTarget.namespace) : undefined}
         successMessage={inspectTarget ? t('workloads.detail.yamlApplied', { name: inspectTarget.name }) : undefined}
         load={() => loadDetail(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', inspectTarget?.namespace)}
         save={(nextYaml) => applyDetail(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', inspectTarget?.namespace, nextYaml)}

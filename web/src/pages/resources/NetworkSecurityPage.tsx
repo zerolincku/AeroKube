@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Eye, FileCode2, Globe, Network, Shield, Sparkles, Trash2 } from 'lucide-react';
+import { FileCode2, Globe, Network, Shield, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   k8sResourcesApi,
@@ -12,6 +12,7 @@ import {
 import { can } from '@/api/modules/rbac';
 import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
@@ -49,8 +50,11 @@ function KVBlock({ title, map }: { title: string; map?: Record<string, string> }
 // ---- NetworkPolicy List Page ----
 
 export function NetworkPolicyListPage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'resources.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -115,14 +119,26 @@ export function NetworkPolicyListPage() {
     void refetch();
   };
 
+  const diagnoseNetPol = (namespace: string, name: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace,
+      kind: 'networkpolicies',
+      kindLabel: 'NetworkPolicy',
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const cols: K8sColumn<NetworkPolicyItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[19%]', sortKey: 'name', render: (np) => <TruncatedText text={np.name} mono onClick={() => setInspectTarget({ namespace: np.namespace, name: np.name })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[13%]', sortKey: 'namespace', render: (np) => <TruncatedBadge variant="secondary" text={np.namespace} className="font-mono text-[11px]" /> },
-    { header: t('k8sResources.serviceColumns.selector'), headClassName: 'w-[22%]', cellClassName: 'font-mono text-xs text-muted-foreground', render: (np) => <TruncatedText text={np.pod_selector || '*'} mono /> },
-    { header: t('netSec.netpol.policyTypes', { defaultValue: 'Policy Types' }), headClassName: 'w-[16%]', render: (np) => <div className="flex flex-wrap gap-1">{np.policy_types.map((pt) => <Badge key={pt} variant="outline" className="text-[10px]">{pt}</Badge>)}</div> },
-    { header: t('netSec.netpol.rules', { defaultValue: 'Ingress / Egress' }), headClassName: 'w-[13%]', cellClassName: 'font-mono text-xs', render: (np) => `${np.ingress_rules_count} / ${np.egress_rules_count}` },
+    { header: t('workloads.columns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: (np) => <TruncatedText text={np.name} mono onClick={() => setInspectTarget({ namespace: np.namespace, name: np.name })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (np) => <TruncatedBadge variant="secondary" text={np.namespace} className="font-mono text-[11px]" /> },
+    { header: t('k8sResources.serviceColumns.selector'), headClassName: 'w-[21%]', cellClassName: 'font-mono text-xs text-muted-foreground', render: (np) => <TruncatedText text={np.pod_selector || '*'} mono /> },
+    { header: t('netSec.netpol.policyTypes', { defaultValue: 'Policy Types' }), headClassName: 'w-[15%]', render: (np) => <div className="flex flex-wrap gap-1">{np.policy_types.map((pt) => <Badge key={pt} variant="outline" className="text-[10px]">{pt}</Badge>)}</div> },
+    { header: t('netSec.netpol.rules', { defaultValue: 'Ingress / Egress' }), headClassName: 'w-[12%]', cellClassName: 'font-mono text-xs', render: (np) => `${np.ingress_rules_count} / ${np.egress_rules_count}` },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[11%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (np) => formatDateTime(np.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (np) => <RowInspectDeleteActions inspectLabel={np.name} deleteLabel={t('k8sResources.actions.delete', { name: np.name })} canWrite={canWrite} onInspect={() => setInspectTarget({ namespace: np.namespace, name: np.name })} onDelete={() => setDeleteTarget({ namespace: np.namespace, name: np.name })} /> },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (np) => <RowInspectDeleteActions inspectLabel={np.name} deleteLabel={t('k8sResources.actions.delete', { name: np.name })} canWrite={canWrite} onDiagnose={canUseAI && selectedClusterId ? () => diagnoseNetPol(np.namespace, np.name) : undefined} onInspect={() => setInspectTarget({ namespace: np.namespace, name: np.name })} onDelete={() => setDeleteTarget({ namespace: np.namespace, name: np.name })} /> },
   ];
 
   const items = data?.items ?? [];
@@ -193,6 +209,7 @@ export function NetworkPolicyListPage() {
         description={inspectTarget ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : ''}
         resourceLabel={inspectTarget ? `networkpolicy/${inspectTarget.name}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseNetPol(inspectTarget.namespace, inspectTarget.name) : undefined}
         successMessage={inspectTarget ? t('workloads.detail.yamlApplied', { name: inspectTarget.name }) : undefined}
         load={() => k8sResourcesApi.getNetworkPolicy(selectedClusterId, inspectTarget?.namespace ?? '', inspectTarget?.name ?? '')}
         save={(nextYaml) => k8sResourcesApi.applyNetworkPolicyYAML(selectedClusterId, inspectTarget?.namespace ?? '', inspectTarget?.name ?? '', nextYaml)}
@@ -274,8 +291,11 @@ export function NetworkPolicyListPage() {
 // ---- IngressClass List Page ----
 
 export function IngressClassListPage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'resources.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const { clusters, clustersLoaded, selectedClusterId, setClusterId } = useClusterNamespaceContext({ loadNamespaces: false });
 
   const [search, setSearch] = useState('');
@@ -331,9 +351,20 @@ export function IngressClassListPage() {
     void refetch();
   };
 
+  const diagnoseIngressClass = (name: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      kind: 'ingressclasses',
+      kindLabel: 'IngressClass',
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const cols: K8sColumn<IngressClassItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[24%]', sortKey: 'name',
+      header: t('workloads.columns.name'), headClassName: 'w-[22%]', sortKey: 'name',
       render: (ic) => (
         <div className="flex items-center gap-1.5">
           <TruncatedText text={ic.name} mono onClick={() => setInspectName(ic.name)} className="font-medium hover:text-primary hover:underline" />
@@ -341,10 +372,10 @@ export function IngressClassListPage() {
         </div>
       ),
     },
-    { header: t('k8sResources.gatewayApi.columns.controller'), headClassName: 'w-[34%]', sortKey: 'controller', cellClassName: 'font-mono text-xs text-muted-foreground', render: (ic) => <TruncatedText text={ic.controller} mono /> },
-    { header: t('netSec.ingressClass.parameters', { defaultValue: 'Parameters' }), headClassName: 'w-[22%]', cellClassName: 'font-mono text-xs', render: (ic) => ic.parameters_name ? `${ic.parameters_kind || ''}/${ic.parameters_name}` : '—' },
+    { header: t('k8sResources.gatewayApi.columns.controller'), headClassName: 'w-[32%]', sortKey: 'controller', cellClassName: 'font-mono text-xs text-muted-foreground', render: (ic) => <TruncatedText text={ic.controller} mono /> },
+    { header: t('netSec.ingressClass.parameters', { defaultValue: 'Parameters' }), headClassName: 'w-[20%]', cellClassName: 'font-mono text-xs', render: (ic) => ic.parameters_name ? `${ic.parameters_kind || ''}/${ic.parameters_name}` : '—' },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[14%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (ic) => formatDateTime(ic.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (ic) => <RowInspectDeleteActions inspectLabel={ic.name} deleteLabel={t('k8sResources.actions.delete', { name: ic.name })} canWrite={canWrite} onInspect={() => setInspectName(ic.name)} onDelete={() => setDeleteName(ic.name)} /> },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[12%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (ic) => <RowInspectDeleteActions inspectLabel={ic.name} deleteLabel={t('k8sResources.actions.delete', { name: ic.name })} canWrite={canWrite} onDiagnose={canUseAI && selectedClusterId ? () => diagnoseIngressClass(ic.name) : undefined} onInspect={() => setInspectName(ic.name)} onDelete={() => setDeleteName(ic.name)} /> },
   ];
 
   const items = data?.items ?? [];
@@ -394,7 +425,7 @@ export function IngressClassListPage() {
             </div>
           )}
 
-          <K8sDataTable columns={cols} items={items} rowKey={(ic) => ic.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[860px] table-fixed" emptyIcon={<Globe className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+          <K8sDataTable columns={cols} items={items} rowKey={(ic) => ic.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[900px] table-fixed" emptyIcon={<Globe className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />
@@ -409,6 +440,7 @@ export function IngressClassListPage() {
         description={t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectName ? `ingressclass/${inspectName}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectName ? () => diagnoseIngressClass(inspectName) : undefined}
         successMessage={inspectName ? t('workloads.detail.yamlApplied', { name: inspectName }) : undefined}
         load={() => k8sResourcesApi.getIngressClass(selectedClusterId, inspectName ?? '')}
         save={(nextYaml) => k8sResourcesApi.applyIngressClassYAML(selectedClusterId, inspectName ?? '', nextYaml)}
@@ -472,8 +504,11 @@ export function IngressClassListPage() {
 // ---- EndpointSlice Read-Only Page ----
 
 export function EndpointSliceListPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -497,8 +532,20 @@ export function EndpointSliceListPage() {
     requestKey: `endpointslices:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}`,
   });
 
+  const diagnoseEndpointSlice = (namespace: string, name: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace,
+      kind: 'endpointslices',
+      kindLabel: 'EndpointSlice',
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const cols: K8sColumn<EndpointSliceItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[22%]', sortKey: 'name', render: (es) => <TruncatedText text={es.name} mono onClick={() => setInspectTarget({ namespace: es.namespace, name: es.name })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.name'), headClassName: 'w-[20%]', sortKey: 'name', render: (es) => <TruncatedText text={es.name} mono onClick={() => setInspectTarget({ namespace: es.namespace, name: es.name })} className="font-medium hover:text-primary hover:underline" /> },
     { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (es) => <TruncatedBadge variant="secondary" text={es.namespace} className="font-mono text-[11px]" /> },
     {
       header: t('netSec.endpointSlice.service', { defaultValue: 'Service' }), headClassName: 'w-[16%]', sortKey: 'service_name',
@@ -513,15 +560,20 @@ export function EndpointSliceListPage() {
       ) : <span className="text-xs text-muted-foreground">—</span>,
     },
     { header: t('netSec.endpointSlice.addressType', { defaultValue: 'Address Type' }), headClassName: 'w-[10%]', render: (es) => <Badge variant="outline" className="font-mono text-[10px]">{es.address_type}</Badge> },
-    { header: t('k8sResources.serviceColumns.ports'), headClassName: 'w-[18%]', render: (es) => <div className="flex flex-wrap gap-1">{es.ports.map((p) => <Badge key={p} variant="secondary" className="font-mono text-[10px]">{p}</Badge>)}</div> },
+    { header: t('k8sResources.serviceColumns.ports'), headClassName: 'w-[17%]', render: (es) => <div className="flex flex-wrap gap-1">{es.ports.map((p) => <Badge key={p} variant="secondary" className="font-mono text-[10px]">{p}</Badge>)}</div> },
     { header: t('netSec.endpointSlice.readyCount', { defaultValue: 'Ready / Total' }), headClassName: 'w-[10%]', sortKey: 'ready_count', sortValue: (es) => es.ready_count, cellClassName: 'font-mono text-xs', render: (es) => `${es.ready_count} / ${es.endpoints_count}` },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[7%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (es) => formatDateTime(es.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('workloads.columns.actions'), headClassName: 'w-[8%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (es) => (
-        <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label={es.name} onClick={() => setInspectTarget({ namespace: es.namespace, name: es.name })}>
-          <Eye className="h-4 w-4" />
-        </Button>
+        <RowInspectDeleteActions
+          inspectLabel={es.name}
+          deleteLabel=""
+          canWrite={false}
+          onDiagnose={canUseAI && selectedClusterId ? () => diagnoseEndpointSlice(es.namespace, es.name) : undefined}
+          onInspect={() => setInspectTarget({ namespace: es.namespace, name: es.name })}
+          onDelete={() => {}}
+        />
       ),
     },
   ];
@@ -574,6 +626,7 @@ export function EndpointSliceListPage() {
         description={inspectTarget ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : ''}
         resourceLabel={inspectTarget ? `endpointslice/${inspectTarget.name}` : undefined}
         canWrite={false}
+        onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseEndpointSlice(inspectTarget.namespace, inspectTarget.name) : undefined}
         load={() => k8sResourcesApi.getEndpointSlice(selectedClusterId, inspectTarget?.namespace ?? '', inspectTarget?.name ?? '')}
         save={async () => { throw new Error('Read-only resource'); }}
         renderSummary={(es) => (

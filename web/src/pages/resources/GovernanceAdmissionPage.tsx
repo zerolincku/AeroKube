@@ -13,6 +13,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
@@ -50,8 +51,11 @@ function KVBlock({ title, map }: { title: string; map?: Record<string, string> }
 type QuotaTab = 'resourcequotas' | 'limitranges';
 
 export function QuotasLimitsPage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'resources.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -126,11 +130,23 @@ export function QuotasLimitsPage() {
     void refetch();
   };
 
+  const diagnoseQuotaResource = (kind: QuotaTab, namespace: string, name: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace,
+      kind,
+      kindLabel: kind === 'resourcequotas' ? 'ResourceQuota' : 'LimitRange',
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const rqCols: K8sColumn<ResourceQuotaItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[20%]', sortKey: 'name', render: (rq) => <TruncatedText text={rq.name} mono onClick={() => setInspectTarget({ kind: 'resourcequotas', namespace: rq.namespace, name: rq.name })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[14%]', sortKey: 'namespace', render: (rq) => <TruncatedBadge variant="secondary" text={rq.namespace} className="font-mono text-[11px]" /> },
+    { header: t('workloads.columns.name'), headClassName: 'w-[19%]', sortKey: 'name', render: (rq) => <TruncatedText text={rq.name} mono onClick={() => setInspectTarget({ kind: 'resourcequotas', namespace: rq.namespace, name: rq.name })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[13%]', sortKey: 'namespace', render: (rq) => <TruncatedBadge variant="secondary" text={rq.namespace} className="font-mono text-[11px]" /> },
     {
-      header: t('governance.quotas.entries', { defaultValue: 'Quota Usage' }), headClassName: 'w-[34%]',
+      header: t('governance.quotas.entries', { defaultValue: 'Quota Usage' }), headClassName: 'w-[32%]',
       render: (rq) => (
         <OverflowPillList
           items={rq.entries} max={3} title={rq.name}
@@ -138,24 +154,24 @@ export function QuotasLimitsPage() {
         />
       ),
     },
-    { header: t('governance.quotas.scopes', { defaultValue: 'Scopes' }), headClassName: 'w-[14%]', render: (rq) => rq.scopes.length ? rq.scopes.map((s) => <Badge key={s} variant="secondary" className="mr-1 text-[10px]">{s}</Badge>) : <span className="text-xs text-muted-foreground">—</span> },
+    { header: t('governance.quotas.scopes', { defaultValue: 'Scopes' }), headClassName: 'w-[13%]', render: (rq) => rq.scopes.length ? rq.scopes.map((s) => <Badge key={s} variant="secondary" className="mr-1 text-[10px]">{s}</Badge>) : <span className="text-xs text-muted-foreground">—</span> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[12%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (rq) => formatDateTime(rq.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (rq) => <RowInspectDeleteActions inspectLabel={rq.name} deleteLabel={t('k8sResources.actions.delete', { name: rq.name })} canWrite={canWrite} onInspect={() => setInspectTarget({ kind: 'resourcequotas', namespace: rq.namespace, name: rq.name })} onDelete={() => setDeleteTarget({ kind: 'resourcequotas', namespace: rq.namespace, name: rq.name })} /> },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (rq) => <RowInspectDeleteActions inspectLabel={rq.name} deleteLabel={t('k8sResources.actions.delete', { name: rq.name })} canWrite={canWrite} onDiagnose={canUseAI && selectedClusterId ? () => diagnoseQuotaResource('resourcequotas', rq.namespace, rq.name) : undefined} onInspect={() => setInspectTarget({ kind: 'resourcequotas', namespace: rq.namespace, name: rq.name })} onDelete={() => setDeleteTarget({ kind: 'resourcequotas', namespace: rq.namespace, name: rq.name })} /> },
   ];
 
   const lrCols: K8sColumn<K8sLimitRangeItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[24%]', sortKey: 'name', render: (lr) => <TruncatedText text={lr.name} mono onClick={() => setInspectTarget({ kind: 'limitranges', namespace: lr.namespace, name: lr.name })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[16%]', sortKey: 'namespace', render: (lr) => <TruncatedBadge variant="secondary" text={lr.namespace} className="font-mono text-[11px]" /> },
+    { header: t('workloads.columns.name'), headClassName: 'w-[23%]', sortKey: 'name', render: (lr) => <TruncatedText text={lr.name} mono onClick={() => setInspectTarget({ kind: 'limitranges', namespace: lr.namespace, name: lr.name })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[15%]', sortKey: 'namespace', render: (lr) => <TruncatedBadge variant="secondary" text={lr.namespace} className="font-mono text-[11px]" /> },
     {
-      header: t('governance.limitRanges.types', { defaultValue: 'Limit Items' }), headClassName: 'w-[34%]',
+      header: t('governance.limitRanges.types', { defaultValue: 'Limit Items' }), headClassName: 'w-[32%]',
       render: (lr) => (
         <div className="flex flex-wrap gap-1">
           {lr.items.map((it, idx) => <Badge key={`${it.type}-${idx}`} variant="outline" className="font-mono text-[10px]">{it.type}</Badge>)}
         </div>
       ),
     },
-    { header: t('workloads.columns.createdAt'), headClassName: 'w-[18%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (lr) => formatDateTime(lr.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[8%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (lr) => <RowInspectDeleteActions inspectLabel={lr.name} deleteLabel={t('k8sResources.actions.delete', { name: lr.name })} canWrite={canWrite} onInspect={() => setInspectTarget({ kind: 'limitranges', namespace: lr.namespace, name: lr.name })} onDelete={() => setDeleteTarget({ kind: 'limitranges', namespace: lr.namespace, name: lr.name })} /> },
+    { header: t('workloads.columns.createdAt'), headClassName: 'w-[17%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (lr) => formatDateTime(lr.created_at) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[13%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (lr) => <RowInspectDeleteActions inspectLabel={lr.name} deleteLabel={t('k8sResources.actions.delete', { name: lr.name })} canWrite={canWrite} onDiagnose={canUseAI && selectedClusterId ? () => diagnoseQuotaResource('limitranges', lr.namespace, lr.name) : undefined} onInspect={() => setInspectTarget({ kind: 'limitranges', namespace: lr.namespace, name: lr.name })} onDelete={() => setDeleteTarget({ kind: 'limitranges', namespace: lr.namespace, name: lr.name })} /> },
   ];
 
   const rowKeyFn = (it: ResourceQuotaItem | K8sLimitRangeItem) => `${it.namespace}/${it.name}`;
@@ -240,6 +256,7 @@ export function QuotasLimitsPage() {
         description={inspectTarget ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : ''}
         resourceLabel={inspectTarget ? `${inspectTarget.kind}/${inspectTarget.name}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseQuotaResource(inspectTarget.kind, inspectTarget.namespace, inspectTarget.name) : undefined}
         successMessage={inspectTarget ? t('workloads.detail.yamlApplied', { name: inspectTarget.name }) : undefined}
         load={() => inspectTarget?.kind === 'resourcequotas'
           ? k8sResourcesApi.getResourceQuota(selectedClusterId, inspectTarget.namespace, inspectTarget.name)
@@ -354,9 +371,20 @@ const GOVERNANCE_TABS: { id: GovernanceTab; label: string; namespaced?: boolean 
 type GovernanceAnyItem = PriorityClassItem | RuntimeClassItem | LeaseItem | WebhookConfigurationItem;
 type GovernanceAnyDetail = PriorityClassDetail | RuntimeClassDetail | LeaseDetail | WebhookConfigurationDetail;
 
+const GOVERNANCE_DIAGNOSE_META: Record<GovernanceTab, { mcpKind: string; label: string }> = {
+  priorityclasses: { mcpKind: 'priorityclasses', label: 'PriorityClass' },
+  runtimeclasses: { mcpKind: 'runtimeclasses', label: 'RuntimeClass' },
+  leases: { mcpKind: 'leases', label: 'Lease' },
+  mutatingwebhooks: { mcpKind: 'mutatingwebhookconfigurations', label: 'MutatingWebhookConfiguration' },
+  validatingwebhooks: { mcpKind: 'validatingwebhookconfigurations', label: 'ValidatingWebhookConfiguration' },
+};
+
 export function ClusterGovernancePage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'clusters.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'clusters.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -445,9 +473,23 @@ export function ClusterGovernancePage() {
     void refetch();
   };
 
+  const diagnoseGovernanceResource = (kind: GovernanceTab, name: string, ns?: string) => {
+    if (!selectedClusterId) return;
+    const meta = GOVERNANCE_DIAGNOSE_META[kind];
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace: ns,
+      kind: meta.mcpKind,
+      kindLabel: meta.label,
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const actionsCell = (kind: GovernanceTab, name: string, ns?: string) => (
     <RowInspectDeleteActions
       inspectLabel={name} deleteLabel={t('k8sResources.actions.delete', { name })} canWrite={canWrite}
+      onDiagnose={canUseAI && selectedClusterId ? () => diagnoseGovernanceResource(kind, name, ns) : undefined}
       onInspect={() => setInspectTarget({ kind, name, namespace: ns })}
       onDelete={() => setDeleteTarget({ kind, name, namespace: ns })}
     />
@@ -455,7 +497,7 @@ export function ClusterGovernancePage() {
 
   const pcCols: K8sColumn<PriorityClassItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[24%]', sortKey: 'name',
+      header: t('workloads.columns.name'), headClassName: 'w-[23%]', sortKey: 'name',
       render: (pc) => (
         <div className="flex items-center gap-1.5">
           <TruncatedText text={pc.name} mono onClick={() => setInspectTarget({ kind: 'priorityclasses', name: pc.name })} className="font-medium hover:text-primary hover:underline" />
@@ -463,36 +505,36 @@ export function ClusterGovernancePage() {
         </div>
       ),
     },
-    { header: t('governance.pc.value', { defaultValue: 'Priority Value' }), headClassName: 'w-[14%]', sortKey: 'value', sortValue: (pc) => pc.value, cellClassName: 'font-mono text-xs font-semibold', render: (pc) => pc.value },
-    { header: t('governance.pc.preemption', { defaultValue: 'Preemption' }), headClassName: 'w-[18%]', cellClassName: 'font-mono text-xs', render: (pc) => pc.preemption_policy || 'PreemptLowerPriority' },
-    { header: t('clusters.form.description'), headClassName: 'w-[28%]', cellClassName: 'truncate text-xs text-muted-foreground', render: (pc) => pc.description || '—' },
+    { header: t('governance.pc.value', { defaultValue: 'Priority Value' }), headClassName: 'w-[13%]', sortKey: 'value', sortValue: (pc) => pc.value, cellClassName: 'font-mono text-xs font-semibold', render: (pc) => pc.value },
+    { header: t('governance.pc.preemption', { defaultValue: 'Preemption' }), headClassName: 'w-[17%]', cellClassName: 'font-mono text-xs', render: (pc) => pc.preemption_policy || 'PreemptLowerPriority' },
+    { header: t('clusters.form.description'), headClassName: 'w-[25%]', cellClassName: 'truncate text-xs text-muted-foreground', render: (pc) => pc.description || '—' },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (pc) => formatDateTime(pc.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (pc) => actionsCell('priorityclasses', pc.name) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[12%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (pc) => actionsCell('priorityclasses', pc.name) },
   ];
 
   const rcCols: K8sColumn<RuntimeClassItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[26%]', sortKey: 'name', render: (rc) => <TruncatedText text={rc.name} mono onClick={() => setInspectTarget({ kind: 'runtimeclasses', name: rc.name })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('governance.rc.handler', { defaultValue: 'Handler' }), headClassName: 'w-[22%]', sortKey: 'handler', cellClassName: 'font-mono text-xs', render: (rc) => rc.handler },
-    { header: t('governance.rc.overhead', { defaultValue: 'Pod Overhead' }), headClassName: 'w-[30%]', cellClassName: 'font-mono text-xs text-muted-foreground', render: (rc) => (rc.overhead_cpu || rc.overhead_memory) ? `CPU: ${rc.overhead_cpu || '—'} · Mem: ${rc.overhead_memory || '—'}` : '—' },
-    { header: t('workloads.columns.createdAt'), headClassName: 'w-[16%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (rc) => formatDateTime(rc.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (rc) => actionsCell('runtimeclasses', rc.name) },
+    { header: t('workloads.columns.name'), headClassName: 'w-[24%]', sortKey: 'name', render: (rc) => <TruncatedText text={rc.name} mono onClick={() => setInspectTarget({ kind: 'runtimeclasses', name: rc.name })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('governance.rc.handler', { defaultValue: 'Handler' }), headClassName: 'w-[20%]', sortKey: 'handler', cellClassName: 'font-mono text-xs', render: (rc) => rc.handler },
+    { header: t('governance.rc.overhead', { defaultValue: 'Pod Overhead' }), headClassName: 'w-[28%]', cellClassName: 'font-mono text-xs text-muted-foreground', render: (rc) => (rc.overhead_cpu || rc.overhead_memory) ? `CPU: ${rc.overhead_cpu || '—'} · Mem: ${rc.overhead_memory || '—'}` : '—' },
+    { header: t('workloads.columns.createdAt'), headClassName: 'w-[15%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (rc) => formatDateTime(rc.created_at) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[13%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (rc) => actionsCell('runtimeclasses', rc.name) },
   ];
 
   const leaseCols: K8sColumn<LeaseItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[20%]', sortKey: 'name', render: (l) => <TruncatedText text={l.name} mono onClick={() => setInspectTarget({ kind: 'leases', name: l.name, namespace: l.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[13%]', sortKey: 'namespace', render: (l) => <TruncatedBadge variant="secondary" text={l.namespace} className="font-mono text-[11px]" /> },
-    { header: t('governance.lease.holder', { defaultValue: 'Holder Identity' }), headClassName: 'w-[26%]', sortKey: 'holder_identity', cellClassName: 'font-mono text-xs', render: (l) => <TruncatedText text={l.holder_identity || '—'} mono /> },
-    { header: t('governance.lease.duration', { defaultValue: 'Duration (s)' }), headClassName: 'w-[10%]', cellClassName: 'font-mono text-xs', render: (l) => l.lease_duration_seconds ?? '—' },
-    { header: t('governance.lease.renewTime', { defaultValue: 'Renew Time' }), headClassName: 'w-[15%]', sortKey: 'renew_time', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (l) => formatDateTime(l.renew_time) },
+    { header: t('workloads.columns.name'), headClassName: 'w-[19%]', sortKey: 'name', render: (l) => <TruncatedText text={l.name} mono onClick={() => setInspectTarget({ kind: 'leases', name: l.name, namespace: l.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (l) => <TruncatedBadge variant="secondary" text={l.namespace} className="font-mono text-[11px]" /> },
+    { header: t('governance.lease.holder', { defaultValue: 'Holder Identity' }), headClassName: 'w-[25%]', sortKey: 'holder_identity', cellClassName: 'font-mono text-xs', render: (l) => <TruncatedText text={l.holder_identity || '—'} mono /> },
+    { header: t('governance.lease.duration', { defaultValue: 'Duration (s)' }), headClassName: 'w-[9%]', cellClassName: 'font-mono text-xs', render: (l) => l.lease_duration_seconds ?? '—' },
+    { header: t('governance.lease.renewTime', { defaultValue: 'Renew Time' }), headClassName: 'w-[14%]', sortKey: 'renew_time', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (l) => formatDateTime(l.renew_time) },
     { header: t('governance.lease.transitions', { defaultValue: 'Transitions' }), headClassName: 'w-[10%]', cellClassName: 'font-mono text-xs', render: (l) => l.lease_transitions ?? 0 },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (l) => actionsCell('leases', l.name, l.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (l) => actionsCell('leases', l.name, l.namespace) },
   ];
 
   const webhookCols = (kind: 'mutatingwebhooks' | 'validatingwebhooks'): K8sColumn<WebhookConfigurationItem>[] => [
-    { header: t('workloads.columns.name'), headClassName: 'w-[28%]', sortKey: 'name', render: (w) => <TruncatedText text={w.name} mono onClick={() => setInspectTarget({ kind, name: w.name })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('governance.webhooks.count', { defaultValue: 'Webhooks' }), headClassName: 'w-[12%]', sortKey: 'webhooks_count', sortValue: (w) => w.webhooks_count, cellClassName: 'font-mono text-xs', render: (w) => w.webhooks_count },
+    { header: t('workloads.columns.name'), headClassName: 'w-[26%]', sortKey: 'name', render: (w) => <TruncatedText text={w.name} mono onClick={() => setInspectTarget({ kind, name: w.name })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('governance.webhooks.count', { defaultValue: 'Webhooks' }), headClassName: 'w-[11%]', sortKey: 'webhooks_count', sortValue: (w) => w.webhooks_count, cellClassName: 'font-mono text-xs', render: (w) => w.webhooks_count },
     {
-      header: t('governance.webhooks.entries', { defaultValue: 'Endpoints & Policies' }), headClassName: 'w-[40%]',
+      header: t('governance.webhooks.entries', { defaultValue: 'Endpoints & Policies' }), headClassName: 'w-[37%]',
       render: (w) => (
         <OverflowPillList
           items={w.webhooks} max={2} title={w.name}
@@ -501,7 +543,7 @@ export function ClusterGovernancePage() {
       ),
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[14%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (w) => formatDateTime(w.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (w) => actionsCell(kind, w.name) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[12%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (w) => actionsCell(kind, w.name) },
   ];
 
   const loadDetail = (kind: GovernanceTab, name: string, ns?: string): Promise<GovernanceAnyDetail> => {
@@ -690,6 +732,7 @@ export function ClusterGovernancePage() {
         description={inspectTarget?.namespace ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectTarget ? `${inspectTarget.kind}/${inspectTarget.name}` : undefined}
         canWrite={canWrite && inspectTarget?.kind !== 'leases'}
+        onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseGovernanceResource(inspectTarget.kind, inspectTarget.name, inspectTarget.namespace) : undefined}
         successMessage={inspectTarget ? t('workloads.detail.yamlApplied', { name: inspectTarget.name }) : undefined}
         load={() => loadDetail(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', inspectTarget?.namespace)}
         save={(nextYaml) => applyDetail(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', nextYaml)}

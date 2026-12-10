@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowLeft, ChevronDown, ChevronRight, Eye, FileCode2, Info, Network, Puzzle, Trash2 } from 'lucide-react';
+import { ArrowLeft, ChevronDown, ChevronRight, Eye, FileCode2, Info, Network, Puzzle, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { clustersApi } from '@/api/modules/clusters';
 import {
@@ -10,6 +10,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildCustomObjectDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
@@ -149,10 +150,12 @@ function CustomObjectSummaryWithEvents({
 }
 
 export default function CRDListPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'resources.write');
   const canDeleteCRD = can(identity, 'clusters.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, selectedClusterId, setClusterId,
     namespaces, namespacesLoading, selectedNamespace, setNamespace,
@@ -339,6 +342,19 @@ export default function CRDListPage() {
     [selectedCRD],
   );
 
+  const diagnoseCustomObject = (o: CustomObjectItem) => {
+    if (!selectedClusterId || !selectedCRD) return;
+    launchAiPrompt(buildCustomObjectDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      crdName: selectedCRD.name,
+      kind: selectedCRD.kind,
+      version: effectiveVersion,
+      namespace: o.namespace || undefined,
+      objectName: o.name,
+      lang: i18n.language,
+    }));
+  };
+
   const objCols: K8sColumn<CustomObjectItem>[] = [
     {
       header: t('crds.objectColumns.name'), sortKey: 'name', cellClassName: 'font-mono text-xs font-medium',
@@ -361,6 +377,11 @@ export default function CRDListPage() {
         <ActionMenu ariaLabel={t('rbac.moreActions', { name: o.name })}>
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setInspectObj(o)}>{t('crds.actions.inspectYaml')}</ActionMenuItem>
           <ActionMenuItem icon={<Network className="h-4 w-4" />} onClick={() => setTopologyTarget(o)}>{t('workloads.detail.tabTopology')}</ActionMenuItem>
+          {canUseAI && selectedClusterId && (
+            <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />} onClick={() => diagnoseCustomObject(o)}>
+              {t('ai.aiDiagnose')}
+            </ActionMenuItem>
+          )}
           {canWrite && (
             <>
               <ActionMenuSeparator />
@@ -543,12 +564,13 @@ export default function CRDListPage() {
         description={selectedCRD ? `${selectedCRD.group}/${effectiveVersion}` : ''}
         resourceLabel={inspectObj ? `${selectedCRD?.kind ?? 'CR'}/${inspectObj.name}` : undefined}
         canWrite={canWrite}
-        renderHeaderActions={inspectObj ? () => (
-          <QuickActionButton tone="indigo" onClick={() => setTopologyTarget(inspectObj)}>
+        renderInspectActions={inspectObj ? () => (
+          <QuickActionButton tone="cyan" onClick={() => setTopologyTarget(inspectObj)}>
             <Network className="mr-1.5 h-3.5 w-3.5" />
             {t('workloads.detail.tabTopology')}
           </QuickActionButton>
         ) : undefined}
+        onDiagnose={canUseAI && selectedClusterId && inspectObj && selectedCRD ? () => diagnoseCustomObject(inspectObj) : undefined}
         successMessage={inspectObj ? t('crds.toast.updated', { name: inspectObj.name }) : undefined}
         load={() => k8sResourcesApi.getCustomObject(selectedClusterId, selectedCRD?.name ?? '', inspectObj?.name ?? '', { namespace: inspectObj?.namespace || undefined, version: selectedVersion || undefined })}
         save={(nextYaml) => k8sResourcesApi.applyCustomObjectYAML(selectedClusterId, selectedCRD?.name ?? '', inspectObj?.name ?? '', nextYaml, { namespace: inspectObj?.namespace || undefined, version: selectedVersion || undefined })}

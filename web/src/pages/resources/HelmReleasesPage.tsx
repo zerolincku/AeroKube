@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { Copy, Eye, History, Package, RotateCcw, Trash2 } from 'lucide-react';
+import { Copy, History, Package, RotateCcw, Sparkles } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   k8sResourcesApi,
@@ -8,6 +8,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildHelmReleaseDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
@@ -16,8 +17,8 @@ import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-contex
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
-  AutoRefreshControl, ConfirmDeleteDialog, K8sDataTable, SearchInput,
-  SelectFilter, type AutoRefreshInterval, type K8sColumn,
+  AutoRefreshControl, ConfirmDeleteDialog, K8sDataTable, QuickActionButton, RowInspectDeleteActions,
+  SearchInput, SelectFilter, type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -40,8 +41,11 @@ function helmStatusVariant(status: string): string {
 }
 
 export function HelmReleasesPage() {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'resources.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -149,6 +153,16 @@ export function HelmReleasesPage() {
     }
   };
 
+  const diagnoseRelease = (ns: string, releaseName: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildHelmReleaseDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace: ns,
+      releaseName,
+      lang: i18n.language,
+    }));
+  };
+
   const cols: K8sColumn<HelmReleaseItem>[] = [
     {
       header: t('helm.columns.name', { defaultValue: 'Release' }), headClassName: 'w-[18%]', sortKey: 'name',
@@ -180,7 +194,7 @@ export function HelmReleasesPage() {
       render: (r) => <TruncatedText text={`${r.chart}-${r.chart_version}`} mono />,
     },
     {
-      header: t('helm.columns.appVersion', { defaultValue: 'App Version' }), headClassName: 'w-[11%]',
+      header: t('helm.columns.appVersion', { defaultValue: 'App Version' }), headClassName: 'w-[10%]',
       cellClassName: 'font-mono text-xs text-muted-foreground',
       render: (r) => r.app_version || '—',
     },
@@ -190,22 +204,19 @@ export function HelmReleasesPage() {
       render: (r) => formatDateTime(r.updated),
     },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[7%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('workloads.columns.actions'), headClassName: 'w-[8%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (r) => (
-        <div className="inline-flex items-center justify-end gap-1">
-          <Button type="button" variant="ghost" size="icon" className="h-8 w-8" aria-label={r.name} onClick={() => setInspectTarget({ namespace: r.namespace, name: r.name })}>
-            <Eye className="h-4 w-4" />
-          </Button>
-          {canWrite && (
-            <Button
-              type="button" variant="ghost" size="icon" className="h-8 w-8 text-destructive hover:text-destructive"
-              aria-label={t('helm.actions.uninstall', { defaultValue: 'Uninstall {{name}}', name: r.name })}
-              onClick={() => setUninstallTarget({ namespace: r.namespace, name: r.name })}
-            >
-              <Trash2 className="h-4 w-4" />
-            </Button>
-          )}
-        </div>
+        <RowInspectDeleteActions
+          compact
+          inspectLabel={r.name}
+          inspectMenuLabel={t('workloads.actions.viewDetail')}
+          deleteLabel={t('helm.actions.uninstall', { defaultValue: 'Uninstall {{name}}', name: r.name })}
+          deleteMenuLabel={t('helm.actions.uninstallBtn', { defaultValue: 'Uninstall' })}
+          canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId ? () => diagnoseRelease(r.namespace, r.name) : undefined}
+          onInspect={() => setInspectTarget({ namespace: r.namespace, name: r.name })}
+          onDelete={() => setUninstallTarget({ namespace: r.namespace, name: r.name })}
+        />
       ),
     },
   ];
@@ -282,6 +293,14 @@ export function HelmReleasesPage() {
             <SheetDescription className="font-mono text-xs">
               {detail ? `${detail.namespace} · ${detail.chart}-${detail.chart_version}${detail.app_version ? ` (${detail.app_version})` : ''}` : inspectTarget?.namespace}
             </SheetDescription>
+            {canUseAI && selectedClusterId && inspectTarget && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-2">
+                <QuickActionButton tone="indigo" onClick={() => diagnoseRelease(inspectTarget.namespace, inspectTarget.name)}>
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                  {t('ai.aiDiagnose')}
+                </QuickActionButton>
+              </div>
+            )}
           </SheetHeader>
 
           {detailLoading ? (

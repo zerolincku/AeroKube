@@ -390,7 +390,8 @@ describe('Milestone M7: Network, Storage, Gateway, CRD, RBAC, Governance & Helm'
       </MemoryRouter>,
     );
 
-    await user.click(await screen.findByRole('button', { name: /Resize PVC|k8sResources\.pvcDetail\.resizeAction/i }));
+    await user.click(await screen.findByRole('button', { name: /More actions for pg-data|更多操作/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /Resize PVC|k8sResources\.pvcDetail\.resizeAction/i }));
     const sizeInput = await screen.findByLabelText(/Target Storage Size|k8sResources\.pvcDetail\.newSize/i);
     await user.clear(sizeInput);
     await user.type(sizeInput, '20Gi');
@@ -439,7 +440,8 @@ describe('Milestone M7: Network, Storage, Gateway, CRD, RBAC, Governance & Helm'
       </MemoryRouter>,
     );
 
-    await user.click(await screen.findByRole('button', { name: /Set as Default|k8sResources\.scDetail\.setDefault/i }));
+    await user.click(await screen.findByRole('button', { name: /More actions for fast-ssd|更多操作/i }));
+    await user.click(await screen.findByRole('menuitem', { name: /Set as Default|k8sResources\.scDetail\.setDefault/i }));
     await waitFor(() => expect(setDefaultSpy).toHaveBeenCalledWith('c1', 'fast-ssd'));
   });
 

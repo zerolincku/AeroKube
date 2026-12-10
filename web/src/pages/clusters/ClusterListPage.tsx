@@ -11,6 +11,7 @@ import { invalidateClusterContextCache } from '@/hooks/use-cluster-namespace-con
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildClusterDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
 import { PageHeader } from '@/components/rbac/shared';
 import { ClusterEnvBadge, ClusterKpiGrid, ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
@@ -43,11 +44,13 @@ function UsageCell({ label, pct }: { label: string; pct: number }) {
 }
 
 export default function ClusterListPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'clusters.write');
   const canReadNamespaces = can(identity, 'namespaces.read');
+  const canUseAI = can(identity, 'ai.use');
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
@@ -185,6 +188,7 @@ export default function ClusterListPage() {
             cluster={c} canWrite={canWrite} canReadNamespaces={canReadNamespaces}
             onViewDetail={(x) => navigate(`${ROUTE_PATHS.CLUSTERS}/${x.id}`)}
             onOpenNamespaces={(x) => navigate(`${ROUTE_PATHS.NAMESPACES}?cluster=${x.id}`)}
+            onDiagnose={canUseAI ? (x) => launchAiPrompt(buildClusterDiagnoseLaunch({ clusterId: x.id, clusterName: x.name, lang: i18n.language })) : undefined}
             onSync={(x) => void handleSyncCluster(x)}
             onEdit={setEditTarget}
             onRotateCredential={(x) => { setSheetMode('credential'); setCredentialTarget(x); setSheetOpen(true); }}

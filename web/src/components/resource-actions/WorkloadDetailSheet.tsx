@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   FileDiff, Network, Pause, Play, RefreshCw, RotateCcw, RotateCw, Scaling,
-  Sliders, Terminal,
+  Sliders, Sparkles, Terminal,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -12,6 +12,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildWorkloadDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { buildDisplayDiffRows, computeLineDiff } from '@/lib/line-diff';
 import { EventsListPanel, QuickActionButton, TopologyDialog } from '@/components/k8s/K8sPrimitives';
@@ -99,8 +100,11 @@ function WorkloadDetailBody({
   onOpenPodLogs: (podName: string) => void;
   onUpdated?: () => void;
 }) {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'workloads.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'workloads.write');
+  const canUseAI = can(identity, 'ai.use');
   const [detail, setDetail] = useState<WorkloadDetail | null>(null);
   const [loading, setLoading] = useState(true);
   const [pods, setPods] = useState<PodItem[]>([]);
@@ -283,9 +287,14 @@ function WorkloadDetailBody({
 
         {detail && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <QuickActionButton tone="indigo" onClick={() => setTopologyOpen(true)}>
+            <QuickActionButton tone="cyan" onClick={() => setTopologyOpen(true)}>
               <Network className="mr-1.5 h-3.5 w-3.5" />{t('workloads.detail.tabTopology')}
             </QuickActionButton>
+            {canUseAI && (
+              <QuickActionButton tone="indigo" onClick={() => launchAiPrompt(buildWorkloadDiagnoseLaunch({ clusterId, namespace, kind, name: workloadName, lang: i18n.language }))}>
+                <Sparkles className="mr-1.5 h-3.5 w-3.5" />{t('ai.aiDiagnose')}
+              </QuickActionButton>
+            )}
             {canWrite && (
               <>
                 {supportsScale && (
@@ -294,40 +303,8 @@ function WorkloadDetailBody({
                   </QuickActionButton>
                 )}
                 {supportsRestart && (
-                  <QuickActionButton
-                    tone="cyan"
-                    disabled={actionBusy || detail.paused}
-                    onClick={async () => {
-                      setActionBusy(true);
-                      try {
-                        await k8sResourcesApi.restartWorkload(clusterId, namespace, kind, workloadName);
-                        toast.success(t('workloads.toast.restarted'));
-                        onUpdated?.();
-                        setReloadTick((v) => v + 1);
-                      } catch (err) { toast.error(err instanceof Error ? err.message : t('common.error')); }
-                      finally { setActionBusy(false); }
-                    }}
-                  >
-                    <RotateCw className="mr-1.5 h-3.5 w-3.5" />{t('workloads.actions.restart')}
-                  </QuickActionButton>
-                )}
-                {supportsSuspend && (
-                  <QuickActionButton
-                    tone={detail.paused ? 'emerald' : 'amber'}
-                    disabled={actionBusy}
-                    onClick={async () => {
-                      setActionBusy(true);
-                      try {
-                        await k8sResourcesApi.setWorkloadSuspended(clusterId, namespace, kind, workloadName, !detail.paused);
-                        toast.success(!detail.paused ? t('workloads.toast.suspended') : t('workloads.toast.resumed'));
-                        onUpdated?.();
-                        setReloadTick((v) => v + 1);
-                      } catch (err) { toast.error(err instanceof Error ? err.message : t('common.error')); }
-                      finally { setActionBusy(false); }
-                    }}
-                  >
-                    {detail.paused ? <Play className="mr-1.5 h-3.5 w-3.5" /> : <Pause className="mr-1.5 h-3.5 w-3.5" />}
-                    {detail.paused ? t('workloads.actions.resume') : t('workloads.actions.suspend')}
+                  <QuickActionButton tone="violet" onClick={() => setQuickOpen(true)}>
+                    <Sliders className="mr-1.5 h-3.5 w-3.5" />{t('workloads.actions.quickUpdate', { defaultValue: 'Quick Update' })}
                   </QuickActionButton>
                 )}
                 {kind === 'cronjobs' && (
@@ -367,8 +344,40 @@ function WorkloadDetailBody({
                   </QuickActionButton>
                 )}
                 {supportsRestart && (
-                  <QuickActionButton tone="violet" onClick={() => setQuickOpen(true)}>
-                    <Sliders className="mr-1.5 h-3.5 w-3.5" />{t('workloads.actions.quickUpdate', { defaultValue: 'Quick Update' })}
+                  <QuickActionButton
+                    tone="cyan"
+                    disabled={actionBusy || detail.paused}
+                    onClick={async () => {
+                      setActionBusy(true);
+                      try {
+                        await k8sResourcesApi.restartWorkload(clusterId, namespace, kind, workloadName);
+                        toast.success(t('workloads.toast.restarted'));
+                        onUpdated?.();
+                        setReloadTick((v) => v + 1);
+                      } catch (err) { toast.error(err instanceof Error ? err.message : t('common.error')); }
+                      finally { setActionBusy(false); }
+                    }}
+                  >
+                    <RotateCw className="mr-1.5 h-3.5 w-3.5" />{t('workloads.actions.restart')}
+                  </QuickActionButton>
+                )}
+                {supportsSuspend && (
+                  <QuickActionButton
+                    tone={detail.paused ? 'emerald' : 'amber'}
+                    disabled={actionBusy}
+                    onClick={async () => {
+                      setActionBusy(true);
+                      try {
+                        await k8sResourcesApi.setWorkloadSuspended(clusterId, namespace, kind, workloadName, !detail.paused);
+                        toast.success(!detail.paused ? t('workloads.toast.suspended') : t('workloads.toast.resumed'));
+                        onUpdated?.();
+                        setReloadTick((v) => v + 1);
+                      } catch (err) { toast.error(err instanceof Error ? err.message : t('common.error')); }
+                      finally { setActionBusy(false); }
+                    }}
+                  >
+                    {detail.paused ? <Play className="mr-1.5 h-3.5 w-3.5" /> : <Pause className="mr-1.5 h-3.5 w-3.5" />}
+                    {detail.paused ? t('workloads.actions.resume') : t('workloads.actions.suspend')}
                   </QuickActionButton>
                 )}
               </>

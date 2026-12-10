@@ -16,7 +16,10 @@ import {
   type TCPRouteDetail, type TCPRouteItem,
   type TLSRouteDetail, type TLSRouteItem,
 } from '@/api/modules/k8sResources';
+import { can } from '@/api/modules/rbac';
+import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
@@ -251,8 +254,11 @@ export function GatewayApiPanel({
   capabilities: GatewayAPICapabilities | null; capabilitiesLoading: boolean;
   refreshNonce: number; onLoadingChange?: (loading: boolean) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canUseAI = can(identity, 'ai.use');
 
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 250);
@@ -356,9 +362,22 @@ export function GatewayApiPanel({
     void refetch();
   };
 
+  const diagnoseGatewayResource = (kind: GatewayApiTab, name: string, ns?: string) => {
+    if (!clusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId,
+      namespace: ns,
+      kind,
+      kindLabel: KIND_LABELS[kind],
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const actionsCell = (kind: GatewayApiTab, name: string, ns?: string) => (
     <RowInspectDeleteActions
       compact inspectLabel={name} deleteLabel={t('k8sResources.actions.delete', { name })} canWrite={canWrite}
+      onDiagnose={canUseAI && clusterId ? () => diagnoseGatewayResource(kind, name, ns) : undefined}
       onInspect={() => setInspectTarget({ kind, name, namespace: ns })}
       onDelete={() => setDeleteTarget({ kind, name, namespace: ns })}
     />
@@ -397,11 +416,11 @@ export function GatewayApiPanel({
   );
 
   const routeCols: K8sColumn<HTTPRouteItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[15%]', sortKey: 'name', render: (hr) => <TruncatedText text={hr.name} mono onClick={() => setInspectTarget({ kind: 'httproutes', name: hr.name, namespace: hr.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[14%]', sortKey: 'name', render: (hr) => <TruncatedText text={hr.name} mono onClick={() => setInspectTarget({ kind: 'httproutes', name: hr.name, namespace: hr.namespace })} className="font-medium hover:text-primary hover:underline" /> },
     { header: t('workloads.columns.namespace'), headClassName: 'w-[10%]', sortKey: 'namespace', render: (hr) => <TruncatedBadge variant="secondary" text={hr.namespace} className="font-mono text-[11px] font-normal" /> },
-    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[15%]', render: (hr) => renderParentRefPills(hr.parent_refs) },
+    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[14%]', render: (hr) => renderParentRefPills(hr.parent_refs) },
     {
-      header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[15%]',
+      header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[14%]',
       render: (hr) => (
         <div className="flex min-w-0 flex-wrap gap-1">
           {hr.hostnames.length > 0 ? hr.hostnames.slice(0, 2).map((h) => <TruncatedBadge key={h} text={h} className="font-mono text-[10px] font-normal" />) : <span className="text-xs text-muted-foreground">*</span>}
@@ -409,7 +428,7 @@ export function GatewayApiPanel({
       ),
     },
     {
-      header: t('k8sResources.ingressColumns.rules'), headClassName: 'w-[21%]',
+      header: t('k8sResources.ingressColumns.rules'), headClassName: 'w-[19%]',
       render: (hr) => (
         <OverflowPillList
           items={hr.rules} max={2} empty="" title={t('k8sResources.ingressColumns.rules')} popoverWidth="w-96" layout="col"
@@ -431,15 +450,15 @@ export function GatewayApiPanel({
     },
     { header: t('workloads.columns.status'), headClassName: 'w-[12%]', render: (hr) => <RouteStatusBadges accepted={hr.accepted} resolvedRefs={hr.resolved_refs} /> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[7%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (hr) => formatDateTime(hr.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (hr) => actionsCell('httproutes', hr.name, hr.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (hr) => actionsCell('httproutes', hr.name, hr.namespace) },
   ];
 
   const gatewayCols: K8sColumn<GatewayItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[15%]', sortKey: 'name', render: (gw) => <TruncatedText text={gw.name} mono onClick={() => setInspectTarget({ kind: 'gateways', name: gw.name, namespace: gw.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[14%]', sortKey: 'name', render: (gw) => <TruncatedText text={gw.name} mono onClick={() => setInspectTarget({ kind: 'gateways', name: gw.name, namespace: gw.namespace })} className="font-medium hover:text-primary hover:underline" /> },
     { header: t('workloads.columns.namespace'), headClassName: 'w-[10%]', sortKey: 'namespace', render: (gw) => <TruncatedBadge variant="secondary" text={gw.namespace} className="font-mono text-[11px] font-normal" /> },
     { header: t('k8sResources.gatewayApi.columns.gatewayClass'), headClassName: 'w-[11%]', sortKey: 'gateway_class_name', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (gw) => gw.gateway_class_name || '—' },
     {
-      header: t('k8sResources.gatewayApi.columns.listeners'), headClassName: 'w-[19%]',
+      header: t('k8sResources.gatewayApi.columns.listeners'), headClassName: 'w-[18%]',
       render: (gw) => (
         <OverflowPillList
           items={gw.listeners} max={2} empty="" title={t('k8sResources.gatewayApi.columns.listeners')}
@@ -449,7 +468,7 @@ export function GatewayApiPanel({
       ),
     },
     {
-      header: t('k8sResources.gatewayApi.columns.addresses'), headClassName: 'w-[13%]',
+      header: t('k8sResources.gatewayApi.columns.addresses'), headClassName: 'w-[12%]',
       render: (gw) => (
         <div className="flex min-w-0 flex-wrap gap-1">
           {gw.addresses.length > 0 ? gw.addresses.slice(0, 2).map((a) => <TruncatedBadge key={a} text={a} className="font-mono text-[10px] font-normal" />) : <span className="text-xs text-muted-foreground">—</span>}
@@ -458,56 +477,56 @@ export function GatewayApiPanel({
     },
     { header: t('k8sResources.gatewayApi.columns.routes'), headClassName: 'w-[7%]', sortKey: 'attached_routes', sortValue: (gw) => gw.attached_routes, cellClassName: 'font-mono text-xs', render: (gw) => gw.attached_routes },
     { header: t('workloads.columns.status'), headClassName: 'w-[9%]', render: (gw) => <StatusBadge status={gw.programmed ? 'ready' : gw.accepted ? 'updating' : 'pending'} dot label={t(gw.programmed ? 'k8sResources.gatewayApi.status.programmed' : gw.accepted ? 'k8sResources.gatewayApi.status.accepted' : 'k8sResources.gatewayApi.status.pending')} /> },
-    { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (gw) => formatDateTime(gw.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (gw) => actionsCell('gateways', gw.name, gw.namespace) },
+    { header: t('workloads.columns.createdAt'), headClassName: 'w-[9%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (gw) => formatDateTime(gw.created_at) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (gw) => actionsCell('gateways', gw.name, gw.namespace) },
   ];
 
   const gcCols: K8sColumn<GatewayClassItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: (gc) => <TruncatedText text={gc.name} mono onClick={() => setInspectTarget({ kind: 'gatewayclasses', name: gc.name })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('k8sResources.gatewayApi.columns.controller'), headClassName: 'w-[34%]', sortKey: 'controller_name', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (gc) => <span title={gc.controller_name}>{gc.controller_name || '—'}</span> },
-    { header: t('k8sResources.gatewayApi.columns.description'), headClassName: 'w-[22%]', cellClassName: 'truncate text-xs text-muted-foreground', render: (gc) => <span title={gc.description}>{gc.description || '—'}</span> },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[17%]', sortKey: 'name', render: (gc) => <TruncatedText text={gc.name} mono onClick={() => setInspectTarget({ kind: 'gatewayclasses', name: gc.name })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('k8sResources.gatewayApi.columns.controller'), headClassName: 'w-[32%]', sortKey: 'controller_name', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (gc) => <span title={gc.controller_name}>{gc.controller_name || '—'}</span> },
+    { header: t('k8sResources.gatewayApi.columns.description'), headClassName: 'w-[20%]', cellClassName: 'truncate text-xs text-muted-foreground', render: (gc) => <span title={gc.description}>{gc.description || '—'}</span> },
     { header: t('workloads.columns.status'), headClassName: 'w-[10%]', render: (gc) => <StatusBadge status={gc.accepted ? 'ready' : 'pending'} dot label={t(gc.accepted ? 'k8sResources.gatewayApi.status.accepted' : 'k8sResources.gatewayApi.status.pending')} /> },
-    { header: t('workloads.columns.createdAt'), headClassName: 'w-[11%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (gc) => formatDateTime(gc.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (gc) => actionsCell('gatewayclasses', gc.name) },
+    { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (gc) => formatDateTime(gc.created_at) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (gc) => actionsCell('gatewayclasses', gc.name) },
   ];
 
   const grpcCols: K8sColumn<GRPCRouteItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[16%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'grpcroutes', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
-    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[16%]', render: (r) => renderParentRefPills(r.parent_refs) },
-    { header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[16%]', render: (r) => r.hostnames.length > 0 ? r.hostnames.slice(0, 2).map((h) => <TruncatedBadge key={h} text={h} className="mr-1 font-mono text-[10px]" />) : <span className="text-xs text-muted-foreground">*</span> },
-    { header: t('k8sResources.ingressColumns.rules'), headClassName: 'w-[18%]', render: (r) => renderBackendCell(r.rules.flatMap((x) => x.backends), r.namespace) },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[15%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'grpcroutes', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[10%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
+    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[15%]', render: (r) => renderParentRefPills(r.parent_refs) },
+    { header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[15%]', render: (r) => r.hostnames.length > 0 ? r.hostnames.slice(0, 2).map((h) => <TruncatedBadge key={h} text={h} className="mr-1 font-mono text-[10px]" />) : <span className="text-xs text-muted-foreground">*</span> },
+    { header: t('k8sResources.ingressColumns.rules'), headClassName: 'w-[17%]', render: (r) => renderBackendCell(r.rules.flatMap((x) => x.backends), r.namespace) },
     { header: t('workloads.columns.status'), headClassName: 'w-[12%]', render: (r) => <RouteStatusBadges accepted={r.accepted} resolvedRefs={r.resolved_refs} /> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[6%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (r) => formatDateTime(r.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('grpcroutes', r.name, r.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('grpcroutes', r.name, r.namespace) },
   ];
 
   const tcpCols: K8sColumn<TCPRouteItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'tcproutes', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
-    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[20%]', render: (r) => renderParentRefPills(r.parent_refs) },
-    { header: t('k8sResources.gatewayApi.columns.backends', { defaultValue: 'Backends' }), headClassName: 'w-[24%]', render: (r) => renderBackendCell(r.backends, r.namespace) },
-    { header: t('workloads.columns.status'), headClassName: 'w-[13%]', render: (r) => <RouteStatusBadges accepted={r.accepted} resolvedRefs={r.resolved_refs} /> },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[17%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'tcproutes', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
+    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[19%]', render: (r) => renderParentRefPills(r.parent_refs) },
+    { header: t('k8sResources.gatewayApi.columns.backends', { defaultValue: 'Backends' }), headClassName: 'w-[22%]', render: (r) => renderBackendCell(r.backends, r.namespace) },
+    { header: t('workloads.columns.status'), headClassName: 'w-[12%]', render: (r) => <RouteStatusBadges accepted={r.accepted} resolvedRefs={r.resolved_refs} /> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[8%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (r) => formatDateTime(r.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('tcproutes', r.name, r.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('tcproutes', r.name, r.namespace) },
   ];
 
   const tlsCols: K8sColumn<TLSRouteItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[16%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'tlsroutes', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
-    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[16%]', render: (r) => renderParentRefPills(r.parent_refs) },
-    { header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[16%]', render: (r) => r.hostnames.length > 0 ? r.hostnames.slice(0, 2).map((h) => <TruncatedBadge key={h} text={h} className="mr-1 font-mono text-[10px]" />) : <span className="text-xs text-muted-foreground">*</span> },
-    { header: t('k8sResources.gatewayApi.columns.backends', { defaultValue: 'Backends' }), headClassName: 'w-[18%]', render: (r) => renderBackendCell(r.backends, r.namespace) },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[15%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'tlsroutes', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[10%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
+    { header: t('k8sResources.gatewayApi.columns.parentGateways'), headClassName: 'w-[15%]', render: (r) => renderParentRefPills(r.parent_refs) },
+    { header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[15%]', render: (r) => r.hostnames.length > 0 ? r.hostnames.slice(0, 2).map((h) => <TruncatedBadge key={h} text={h} className="mr-1 font-mono text-[10px]" />) : <span className="text-xs text-muted-foreground">*</span> },
+    { header: t('k8sResources.gatewayApi.columns.backends', { defaultValue: 'Backends' }), headClassName: 'w-[17%]', render: (r) => renderBackendCell(r.backends, r.namespace) },
     { header: t('workloads.columns.status'), headClassName: 'w-[12%]', render: (r) => <RouteStatusBadges accepted={r.accepted} resolvedRefs={r.resolved_refs} /> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[6%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (r) => formatDateTime(r.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('tlsroutes', r.name, r.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('tlsroutes', r.name, r.namespace) },
   ];
 
   const rgCols: K8sColumn<ReferenceGrantItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'referencegrants', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[17%]', sortKey: 'name', render: (r) => <TruncatedText text={r.name} mono onClick={() => setInspectTarget({ kind: 'referencegrants', name: r.name, namespace: r.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (r) => <TruncatedBadge variant="secondary" text={r.namespace} className="font-mono text-[11px]" /> },
     {
-      header: t('k8sResources.gatewayApi.columns.from', { defaultValue: 'From' }), headClassName: 'w-[28%]',
+      header: t('k8sResources.gatewayApi.columns.from', { defaultValue: 'From' }), headClassName: 'w-[26%]',
       render: (r) => (
         <div className="flex flex-wrap gap-1">
           {r.from.map((f, i) => <TruncatedBadge key={i} variant="outline" text={`${f.kind} (${f.namespace})`} className="font-mono text-[10px]" />)}
@@ -515,7 +534,7 @@ export function GatewayApiPanel({
       ),
     },
     {
-      header: t('k8sResources.gatewayApi.columns.to', { defaultValue: 'To' }), headClassName: 'w-[28%]',
+      header: t('k8sResources.gatewayApi.columns.to', { defaultValue: 'To' }), headClassName: 'w-[26%]',
       render: (r) => (
         <div className="flex flex-wrap gap-1">
           {r.to.map((toItem, i) => <TruncatedBadge key={i} variant="secondary" text={`${toItem.kind}${toItem.name ? `/${toItem.name}` : '/*'}`} className="font-mono text-[10px]" />)}
@@ -523,20 +542,20 @@ export function GatewayApiPanel({
       ),
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[9%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (r) => formatDateTime(r.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('referencegrants', r.name, r.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (r) => actionsCell('referencegrants', r.name, r.namespace) },
   ];
 
   const btpCols: K8sColumn<BackendTLSPolicyItem>[] = [
-    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[18%]', sortKey: 'name', render: (b) => <TruncatedText text={b.name} mono onClick={() => setInspectTarget({ kind: 'backendtlspolicies', name: b.name, namespace: b.namespace })} className="font-medium hover:text-primary hover:underline" /> },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (b) => <TruncatedBadge variant="secondary" text={b.namespace} className="font-mono text-[11px]" /> },
+    { header: t('k8sResources.gatewayApi.columns.name'), headClassName: 'w-[17%]', sortKey: 'name', render: (b) => <TruncatedText text={b.name} mono onClick={() => setInspectTarget({ kind: 'backendtlspolicies', name: b.name, namespace: b.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (b) => <TruncatedBadge variant="secondary" text={b.namespace} className="font-mono text-[11px]" /> },
     {
-      header: t('k8sResources.gatewayApi.columns.targetRefs', { defaultValue: 'Target Refs' }), headClassName: 'w-[22%]',
+      header: t('k8sResources.gatewayApi.columns.targetRefs', { defaultValue: 'Target Refs' }), headClassName: 'w-[21%]',
       render: (b) => <div className="flex flex-wrap gap-1">{b.target_refs.map((tr) => <TruncatedBadge key={tr} variant="outline" text={tr} className="font-mono text-[10px]" />)}</div>,
     },
-    { header: t('k8sResources.gatewayApi.columns.hostname', { defaultValue: 'Hostname' }), headClassName: 'w-[20%]', cellClassName: 'font-mono text-xs', render: (b) => <TruncatedText text={b.hostname || '—'} mono /> },
-    { header: t('workloads.columns.status'), headClassName: 'w-[13%]', render: (b) => <RouteStatusBadges accepted={b.accepted} resolvedRefs={b.resolved_refs} /> },
-    { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (b) => formatDateTime(b.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (b) => actionsCell('backendtlspolicies', b.name, b.namespace) },
+    { header: t('k8sResources.gatewayApi.columns.hostname', { defaultValue: 'Hostname' }), headClassName: 'w-[19%]', cellClassName: 'font-mono text-xs', render: (b) => <TruncatedText text={b.hostname || '—'} mono /> },
+    { header: t('workloads.columns.status'), headClassName: 'w-[12%]', render: (b) => <RouteStatusBadges accepted={b.accepted} resolvedRefs={b.resolved_refs} /> },
+    { header: t('workloads.columns.createdAt'), headClassName: 'w-[9%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (b) => formatDateTime(b.created_at) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (b) => actionsCell('backendtlspolicies', b.name, b.namespace) },
   ];
 
   const emptyIcon = tab === 'gatewayclasses'
@@ -801,6 +820,7 @@ export function GatewayApiPanel({
         description={inspectTarget?.namespace ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectTarget?.name}
         canWrite={canWrite}
+        onDiagnose={canUseAI && clusterId && inspectTarget ? () => diagnoseGatewayResource(inspectTarget.kind, inspectTarget.name, inspectTarget.namespace) : undefined}
         load={() => loadByKind(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', inspectTarget?.namespace)}
         save={(nextYAML) => applyByKind(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', inspectTarget?.namespace, nextYAML)}
         onDryRun={canWrite && inspectTarget ? async (nextYAML) => {

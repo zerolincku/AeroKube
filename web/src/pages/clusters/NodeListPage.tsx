@@ -370,14 +370,19 @@ export default function NodeListPage() {
               {t('ai.aiDiagnose')}
             </ActionMenuItem>
           )}
-          {canSSH && <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setSshTarget(n)}>{t('nodes.actions.ssh')}</ActionMenuItem>}
+          {canSSH && (
+            <>
+              <ActionMenuSeparator />
+              <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setSshTarget(n)}>{t('nodes.actions.ssh')}</ActionMenuItem>
+            </>
+          )}
           {canWrite && (
             <>
               <ActionMenuSeparator />
+              <ActionMenuItem icon={<Tags className="h-4 w-4" />} onClick={() => setMetaTarget(n)}>{t('nodes.actions.editMeta')}</ActionMenuItem>
               <ActionMenuItem icon={n.unschedulable ? <CheckCircle2 className="h-4 w-4" /> : <Ban className="h-4 w-4" />} onClick={() => void handleToggleCordon(n)}>
                 {n.unschedulable ? t('nodes.actions.uncordon') : t('nodes.actions.cordon')}
               </ActionMenuItem>
-              <ActionMenuItem icon={<Tags className="h-4 w-4" />} onClick={() => setMetaTarget(n)}>{t('nodes.actions.editMeta')}</ActionMenuItem>
               <ActionMenuItem className="text-amber-600 focus:text-amber-600 dark:text-amber-400" icon={<LogOut className="h-4 w-4" />} onClick={() => setDrainTarget(n)}>
                 {t('nodes.actions.drain')}
               </ActionMenuItem>

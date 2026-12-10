@@ -213,14 +213,14 @@ function PodDetailBody({
 
         {detail && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            <QuickActionButton tone="cyan" onClick={() => setTopologyOpen(true)}>
+              <Network className="mr-1.5 h-3.5 w-3.5" />{t('workloads.detail.tabTopology')}
+            </QuickActionButton>
             {canUseAI && (
               <QuickActionButton tone="indigo" onClick={() => launchAiPrompt(buildPodDiagnoseLaunch({ clusterId, namespace, podName, lang: i18n.language }))}>
                 <Sparkles className="mr-1.5 h-3.5 w-3.5" />{t('ai.aiDiagnose')}
               </QuickActionButton>
             )}
-            <QuickActionButton tone="cyan" onClick={() => setTopologyOpen(true)}>
-              <Network className="mr-1.5 h-3.5 w-3.5" />{t('workloads.detail.tabTopology')}
-            </QuickActionButton>
             {canExec && (
               <>
                 <QuickActionButton tone="sky" onClick={() => setFileManagerOpen(true)}>

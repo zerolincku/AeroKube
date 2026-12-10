@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useInRouterContext, useNavigate } from 'react-router-dom';
 import {
   AlertTriangle, Copy, Download, Eye, EyeOff, FileUp, Link2, Lock,
-  LockKeyhole, Pencil, Plus, RefreshCw, Save, ShieldCheck, Trash2,
+  LockKeyhole, Pencil, Plus, RefreshCw, Save, ShieldCheck, Sparkles, Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -18,8 +18,9 @@ import {
 import { can } from '@/api/modules/rbac';
 import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatBytes, formatDateTime } from '@/lib/format';
-import { EventsListPanel } from '@/components/k8s/K8sPrimitives';
+import { EventsListPanel, QuickActionButton } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -504,8 +505,11 @@ export function ResourceDetailSheet({
 function ResourceDetailBody({
   clusterId, namespace, target, canRevealSecret, onUpdated,
 }: { clusterId: string; namespace: string; target: InspectResourceTarget; canRevealSecret: boolean; onUpdated?: () => void }) {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), target.kind === 'secret' ? 'resources.secrets.write' : 'resources.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, target.kind === 'secret' ? 'resources.secrets.write' : 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const [service, setService] = useState<ServiceDetail | null>(null);
   const [configMap, setConfigMap] = useState<ConfigMapDetail | null>(null);
   const [secret, setSecret] = useState<SecretDetail | null>(null);
@@ -757,6 +761,24 @@ function ResourceDetailBody({
             {t('common.refresh')}
           </Button>
         </div>
+        {canUseAI && clusterId && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <QuickActionButton
+              tone="indigo"
+              onClick={() => launchAiPrompt(buildResourceDiagnoseLaunch({
+                clusterId,
+                namespace,
+                kind: target.kind === 'service' ? 'services' : target.kind === 'configmap' ? 'configmaps' : 'secrets',
+                kindLabel: target.kind === 'service' ? 'Service' : target.kind === 'configmap' ? 'ConfigMap' : 'Secret',
+                name: target.name,
+                lang: i18n.language,
+              }))}
+            >
+              <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+              {t('ai.aiDiagnose')}
+            </QuickActionButton>
+          </div>
+        )}
         <SheetDescription className="sr-only">{title}</SheetDescription>
       </SheetHeader>
 

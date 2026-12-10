@@ -1068,6 +1068,24 @@ function NodeDetailBody({
                 {t('ai.aiDiagnose')}
               </QuickActionButton>
             )}
+            {canSSH && onOpenSsh && (
+              <QuickActionButton tone="cyan" onClick={() => onOpenSsh(detail)}>
+                <SquareTerminal className="mr-1.5 h-3.5 w-3.5" />
+                {t('nodes.actions.ssh')}
+              </QuickActionButton>
+            )}
+            {canWrite && (
+              <QuickActionButton
+                tone="violet"
+                onClick={() => {
+                  if (onEditMeta) onEditMeta(detail);
+                  else setLocalMetaOpen(true);
+                }}
+              >
+                <Tags className="mr-1.5 h-3.5 w-3.5" />
+                {t('nodes.actions.editMeta')}
+              </QuickActionButton>
+            )}
             {canWrite && (
               <QuickActionButton
                 tone={detail.unschedulable ? 'emerald' : 'amber'}
@@ -1096,24 +1114,6 @@ function NodeDetailBody({
               >
                 {detail.unschedulable ? <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" /> : <Ban className="mr-1.5 h-3.5 w-3.5" />}
                 {detail.unschedulable ? t('nodes.actions.uncordon') : t('nodes.actions.cordon')}
-              </QuickActionButton>
-            )}
-            {canWrite && (
-              <QuickActionButton
-                tone="violet"
-                onClick={() => {
-                  if (onEditMeta) onEditMeta(detail);
-                  else setLocalMetaOpen(true);
-                }}
-              >
-                <Tags className="mr-1.5 h-3.5 w-3.5" />
-                {t('nodes.actions.editMeta')}
-              </QuickActionButton>
-            )}
-            {canSSH && onOpenSsh && (
-              <QuickActionButton tone="cyan" onClick={() => onOpenSsh(detail)}>
-                <SquareTerminal className="mr-1.5 h-3.5 w-3.5" />
-                {t('nodes.actions.ssh')}
               </QuickActionButton>
             )}
             {canWrite && (

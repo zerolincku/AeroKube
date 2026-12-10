@@ -17,6 +17,7 @@ import { GatewayApiPanel, type GatewayApiTab } from './GatewayApiPanel';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
@@ -29,7 +30,7 @@ import {
   AutoRefreshControl, BatchActionBar, ClusterOnlySelector, ConfirmDeleteDialog,
   EventsListPanel, K8sDataTable, OverflowPillList, QuickActionButton, RowInspectDeleteActions,
   SearchInput, SelectFilter, YamlDetailSheet,
-  type AutoRefreshInterval, type K8sColumn,
+  type AutoRefreshInterval, type K8sColumn, type RowExtraAction,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
@@ -195,11 +196,20 @@ function StorageClassBoundPvcs({ clusterId, scName }: { clusterId: string; scNam
   );
 }
 
+const EXTENDED_KIND_LABELS: Record<ExtendedKind, string> = {
+  ingresses: 'Ingress',
+  pvcs: 'PersistentVolumeClaim',
+  storageclasses: 'StorageClass',
+};
+
 function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
-  const canWrite = can(useStore((s) => s.identity), 'resources.write');
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'resources.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -348,12 +358,27 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
     }
   };
 
+  const diagnoseResource = (kind: ExtendedKind, name: string, namespace?: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace,
+      kind,
+      kindLabel: EXTENDED_KIND_LABELS[kind],
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const nsCell = (ns: string) => <TruncatedBadge variant="secondary" text={ns} className="font-mono text-[11px] font-normal" />;
-  const actionsCell = (kind: ExtendedKind, name: string, namespace?: string) => (
+  const actionsCell = (kind: ExtendedKind, name: string, namespace?: string, compact = false, extraActions?: RowExtraAction[]) => (
     <RowInspectDeleteActions
+      compact={compact}
       inspectLabel={name}
       deleteLabel={t('k8sResources.actions.delete', { name })}
       canWrite={canWrite}
+      onDiagnose={canUseAI && selectedClusterId ? () => diagnoseResource(kind, name, namespace) : undefined}
+      extraActions={extraActions}
       onInspect={() => setInspectTarget({ kind, name, namespace })}
       onDelete={() => setDeleteTarget({ kind, name, namespace })}
     />
@@ -375,7 +400,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
 
   const ingressCols: K8sColumn<IngressItem>[] = [
     {
-      header: t('k8sResources.ingressColumns.name'), headClassName: 'w-[17%]', sortKey: 'name',
+      header: t('k8sResources.ingressColumns.name'), headClassName: 'w-[16%]', sortKey: 'name',
       render: (ing) => (
         <div className="flex items-center gap-1.5">
           <TruncatedText text={ing.name} mono onClick={() => setInspectTarget({ kind: 'ingresses', name: ing.name, namespace: ing.namespace })} className="font-medium hover:text-primary hover:underline" />
@@ -383,10 +408,10 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         </div>
       ),
     },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', render: (ing) => nsCell(ing.namespace) },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (ing) => nsCell(ing.namespace) },
     { header: t('k8sResources.ingressColumns.class'), headClassName: 'w-[11%]', sortKey: 'ingress_class', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (ing) => ing.ingress_class || '—' },
     {
-      header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[19%]',
+      header: t('k8sResources.ingressColumns.hosts'), headClassName: 'w-[18%]',
       render: (ing) => (
         <div className="flex min-w-0 flex-wrap gap-1">
           {ing.hosts.length > 0 ? ing.hosts.slice(0, 2).map((h) => <TruncatedBadge key={h} text={h} className="font-mono text-[10px] font-normal" />) : <span className="text-xs text-muted-foreground">*</span>}
@@ -394,7 +419,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
       ),
     },
     {
-      header: t('k8sResources.ingressColumns.rules'), headClassName: 'w-[22%]',
+      header: t('k8sResources.ingressColumns.rules'), headClassName: 'w-[21%]',
       render: (ing) => (
         <OverflowPillList
           items={ing.rules} max={2} empty="" title={t('k8sResources.ingressColumns.rules')} popoverWidth="w-96" layout="col"
@@ -412,11 +437,11 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
       ),
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[13%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (ing) => formatDateTime(ing.created_at) },
-    { header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (ing) => actionsCell('ingresses', ing.name, ing.namespace) },
+    { header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right', render: (ing) => actionsCell('ingresses', ing.name, ing.namespace) },
   ];
 
   const pvcCols: K8sColumn<PVCItem>[] = [
-    { header: t('workloads.columns.name'), headClassName: 'w-[16%]', sortKey: 'name', render: (p) => <TruncatedText text={p.name} mono onClick={() => setInspectTarget({ kind: 'pvcs', name: p.name, namespace: p.namespace })} className="font-medium hover:text-primary hover:underline" /> },
+    { header: t('workloads.columns.name'), headClassName: 'w-[17%]', sortKey: 'name', render: (p) => <TruncatedText text={p.name} mono onClick={() => setInspectTarget({ kind: 'pvcs', name: p.name, namespace: p.namespace })} className="font-medium hover:text-primary hover:underline" /> },
     { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', render: (p) => nsCell(p.namespace) },
     { header: t('workloads.columns.status'), headClassName: 'w-[10%]', sortKey: 'status', render: (p) => <StatusBadge status={p.status === 'Bound' ? 'ready' : p.status === 'Lost' ? 'failed' : 'pending'} dot label={t(`k8sResources.pvcStatus.${p.status.toLowerCase()}`, { defaultValue: p.status })} /> },
     { header: t('k8sResources.pvcColumns.capacity'), headClassName: 'w-[8%]', sortKey: 'capacity', cellClassName: 'font-mono text-xs font-medium', render: (p) => p.capacity || '—' },
@@ -449,28 +474,25 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[11%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (p) => formatDateTime(p.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[9%] pr-4 text-right', cellClassName: 'pr-4 text-right',
-      render: (p) => (
-        <div className="inline-flex items-center justify-end gap-1">
-          {canWrite && (
-            <Button
-              type="button" variant="ghost" size="icon" className="h-8 w-8"
-              title={t('k8sResources.pvcDetail.resizeAction', { defaultValue: 'Resize PVC' })}
-              aria-label={t('k8sResources.pvcDetail.resizeAction', { defaultValue: 'Resize PVC' })}
-              onClick={() => { setResizeTarget({ namespace: p.namespace, name: p.name, current: p.capacity || '1Gi' }); setResizeValue(p.capacity || '1Gi'); }}
-            >
-              <Expand className="h-4 w-4" />
-            </Button>
-          )}
-          {actionsCell('pvcs', p.name, p.namespace)}
-        </div>
+      header: t('workloads.columns.actions'), headClassName: 'w-[8%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      render: (p) => actionsCell(
+        'pvcs',
+        p.name,
+        p.namespace,
+        true,
+        canWrite ? [{
+          key: 'resize',
+          label: t('k8sResources.pvcDetail.resizeAction', { defaultValue: 'Resize PVC' }),
+          icon: <Expand className="h-4 w-4" />,
+          onClick: () => { setResizeTarget({ namespace: p.namespace, name: p.name, current: p.capacity || '1Gi' }); setResizeValue(p.capacity || '1Gi'); },
+        }] : undefined,
       ),
     },
   ];
 
   const scCols: K8sColumn<StorageClassItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[21%]', sortKey: 'name',
+      header: t('workloads.columns.name'), headClassName: 'w-[22%]', sortKey: 'name',
       render: (sc) => (
         <div className="flex items-center gap-1.5">
           <TruncatedText text={sc.name} mono onClick={() => setInspectTarget({ kind: 'storageclasses', name: sc.name })} className="font-medium hover:text-primary hover:underline" />
@@ -478,28 +500,25 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         </div>
       ),
     },
-    { header: t('k8sResources.scColumns.provisioner'), headClassName: 'w-[24%]', sortKey: 'provisioner', cellClassName: 'text-xs text-muted-foreground', render: (sc) => <TruncatedText text={sc.provisioner} mono /> },
+    { header: t('k8sResources.scColumns.provisioner'), headClassName: 'w-[25%]', sortKey: 'provisioner', cellClassName: 'text-xs text-muted-foreground', render: (sc) => <TruncatedText text={sc.provisioner} mono /> },
     { header: t('k8sResources.scColumns.reclaimPolicy'), headClassName: 'w-[11%]', sortKey: 'reclaim_policy', cellClassName: 'font-mono text-xs', render: (sc) => sc.reclaim_policy },
     { header: t('k8sResources.scColumns.bindingMode'), headClassName: 'w-[15%]', sortKey: 'volume_binding_mode', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (sc) => sc.volume_binding_mode },
     { header: t('k8sResources.scColumns.expansion'), headClassName: 'w-[8%]', cellClassName: 'text-xs', render: (sc) => <Badge variant={sc.allow_volume_expansion ? 'secondary' : 'outline'} className="text-[10px]">{sc.allow_volume_expansion ? t('rbac.audit.yes') : t('rbac.audit.no')}</Badge> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', sortKey: 'created_at', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', render: (sc) => formatDateTime(sc.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[11%] pr-4 text-right', cellClassName: 'pr-4 text-right',
-      render: (sc) => (
-        <div className="inline-flex items-center justify-end gap-1">
-          {canWrite && !sc.is_default && (
-            <Button
-              type="button" variant="ghost" size="icon" className="h-8 w-8"
-              disabled={settingDefaultSc === sc.name}
-              title={t('k8sResources.scDetail.setDefault', { defaultValue: 'Set as Default' })}
-              aria-label={t('k8sResources.scDetail.setDefault', { defaultValue: 'Set as Default' })}
-              onClick={() => void handleSetDefaultSC(sc.name)}
-            >
-              <Star className="h-4 w-4" />
-            </Button>
-          )}
-          {actionsCell('storageclasses', sc.name)}
-        </div>
+      header: t('workloads.columns.actions'), headClassName: 'w-[9%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      render: (sc) => actionsCell(
+        'storageclasses',
+        sc.name,
+        undefined,
+        true,
+        canWrite && !sc.is_default ? [{
+          key: 'set-default',
+          label: t('k8sResources.scDetail.setDefault', { defaultValue: 'Set as Default' }),
+          icon: <Star className="h-4 w-4" />,
+          disabled: settingDefaultSc === sc.name,
+          onClick: () => void handleSetDefaultSC(sc.name),
+        }] : undefined,
       ),
     },
   ];
@@ -603,15 +622,6 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         <ResourceSummaryWithEvents clusterId={selectedClusterId} namespace={p.namespace} kind="PersistentVolumeClaim" name={p.name} yamlEditor={yamlEditor}>
           <div className="flex flex-wrap items-center justify-between gap-2">
             <StatusBadge status={p.status === 'Bound' ? 'ready' : p.status === 'Lost' ? 'failed' : 'pending'} dot label={p.status} />
-            {canWrite && (
-              <QuickActionButton
-                tone="sky"
-                onClick={() => { setResizeTarget({ namespace: p.namespace, name: p.name, current: p.capacity || p.requested_storage || '1Gi' }); setResizeValue(p.capacity || p.requested_storage || '1Gi'); }}
-              >
-                <Expand className="mr-1.5 h-3.5 w-3.5" />
-                {t('k8sResources.pvcDetail.resizeAction', { defaultValue: 'Resize PVC' })}
-              </QuickActionButton>
-            )}
           </div>
           <dl className="grid gap-3 rounded-lg border bg-muted/20 p-3.5 text-xs sm:grid-cols-2">
             <div><dt className="text-muted-foreground">{t('k8sResources.pvcDetail.requestedStorage', { defaultValue: 'Requested' })}</dt><dd className="mt-1 font-mono font-medium">{p.requested_storage || '—'}</dd></div>
@@ -677,12 +687,6 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
               {sc.is_default ? t('k8sResources.scDefault') : t('k8sResources.scDetail.nonDefault', { defaultValue: 'Non-default' })}
             </Badge>
           </div>
-          {canWrite && !sc.is_default && (
-            <QuickActionButton tone="amber" disabled={settingDefaultSc === sc.name} onClick={() => void handleSetDefaultSC(sc.name)}>
-              <Star className="mr-1.5 h-3.5 w-3.5" />
-              {t('k8sResources.scDetail.setDefault', { defaultValue: 'Set as Default' })}
-            </QuickActionButton>
-          )}
         </div>
         <dl className="grid gap-3 rounded-lg border bg-muted/20 p-3.5 text-xs sm:grid-cols-2">
           <div><dt className="text-muted-foreground">{t('k8sResources.scColumns.provisioner')}</dt><dd className="mt-1 font-mono font-medium">{sc.provisioner}</dd></div>
@@ -802,7 +806,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
           ) : resourceType === 'pvcs' ? (
             <K8sDataTable columns={pvcCols} items={items as PVCItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1160px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           ) : (
-            <K8sDataTable columns={scCols} items={items as StorageClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[840px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={scCols} items={items as StorageClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[940px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           )}
 
           {total > 0 && (
@@ -817,6 +821,33 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
         title={inspectTarget?.name ?? ''}
         resourceLabel={inspectTarget ? `${inspectTarget.kind}/${inspectTarget.name}` : undefined}
         canWrite={canWrite}
+        onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseResource(inspectTarget.kind, inspectTarget.name, inspectTarget.namespace) : undefined}
+        renderHeaderActions={canWrite && inspectTarget ? (detail) => {
+          if (!detail) return null;
+          if (inspectTarget.kind === 'pvcs') {
+            const p = detail as PVCDetail;
+            return (
+              <QuickActionButton
+                tone="sky"
+                onClick={() => { setResizeTarget({ namespace: p.namespace, name: p.name, current: p.capacity || p.requested_storage || '1Gi' }); setResizeValue(p.capacity || p.requested_storage || '1Gi'); }}
+              >
+                <Expand className="mr-1.5 h-3.5 w-3.5" />
+                {t('k8sResources.pvcDetail.resizeAction', { defaultValue: 'Resize PVC' })}
+              </QuickActionButton>
+            );
+          }
+          if (inspectTarget.kind === 'storageclasses') {
+            const sc = detail as StorageClassDetail;
+            if (sc.is_default) return null;
+            return (
+              <QuickActionButton tone="amber" disabled={settingDefaultSc === sc.name} onClick={() => void handleSetDefaultSC(sc.name)}>
+                <Star className="mr-1.5 h-3.5 w-3.5" />
+                {t('k8sResources.scDetail.setDefault', { defaultValue: 'Set as Default' })}
+              </QuickActionButton>
+            );
+          }
+          return null;
+        } : undefined}
         successMessage={inspectTarget ? t('workloads.detail.yamlApplied', { name: inspectTarget.name }) : undefined}
         load={() =>
           inspectTarget?.kind === 'ingresses'

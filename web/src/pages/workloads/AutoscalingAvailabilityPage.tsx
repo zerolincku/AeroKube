@@ -8,6 +8,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
@@ -67,9 +68,18 @@ const TARGET_WORKLOAD_KIND: Record<string, WorkloadKind> = {
   DaemonSet: 'daemonsets',
 };
 
+const AUTO_KIND_LABELS: Record<AutoKind, string> = {
+  hpas: 'HorizontalPodAutoscaler',
+  pdbs: 'PodDisruptionBudget',
+  replicasets: 'ReplicaSet',
+};
+
 function AutoscalingView({ kind }: { kind: AutoKind }) {
-  const { t } = useTranslation();
-  const canWrite = can(useStore((s) => s.identity), 'workloads.write');
+  const { t, i18n } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'workloads.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -135,15 +145,27 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
     }
   };
 
+  const diagnoseResource = (name: string, namespace: string) => {
+    if (!selectedClusterId) return;
+    launchAiPrompt(buildResourceDiagnoseLaunch({
+      clusterId: selectedClusterId,
+      namespace,
+      kind,
+      kindLabel: AUTO_KIND_LABELS[kind],
+      name,
+      lang: i18n.language,
+    }));
+  };
+
   const hpaColumns: K8sColumn<HPAItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[18%]',
+      header: t('workloads.columns.name'), headClassName: 'w-[17%]',
       sortKey: 'name', sortValue: (x) => x.name,
       render: (x) => <TruncatedText text={x.name} mono onClick={() => setInspectTarget({ name: x.name, namespace: x.namespace })} className="font-medium hover:text-primary hover:underline" />,
     },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', sortValue: (x) => x.namespace, render: (x) => <TruncatedBadge variant="secondary" text={x.namespace} className="font-mono text-[11px] font-normal" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', sortValue: (x) => x.namespace, render: (x) => <TruncatedBadge variant="secondary" text={x.namespace} className="font-mono text-[11px] font-normal" /> },
     {
-      header: t('autoscaling.columns.target', { defaultValue: 'Scale Target' }), headClassName: 'w-[18%]', cellClassName: 'overflow-hidden',
+      header: t('autoscaling.columns.target', { defaultValue: 'Scale Target' }), headClassName: 'w-[17%]', cellClassName: 'overflow-hidden',
       render: (x) => {
         const label = `${x.target_kind}/${x.target_name}`;
         const wk = TARGET_WORKLOAD_KIND[x.target_kind];
@@ -163,7 +185,7 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
       },
     },
     {
-      header: t('autoscaling.columns.replicas', { defaultValue: 'Current / Desired' }), headClassName: 'w-[12%]', cellClassName: 'font-mono text-xs',
+      header: t('autoscaling.columns.replicas', { defaultValue: 'Current / Desired' }), headClassName: 'w-[11%]', cellClassName: 'font-mono text-xs',
       sortKey: 'current_replicas', sortValue: (x) => x.current_replicas,
       render: (x) => `${x.current_replicas} / ${x.desired_replicas}`,
     },
@@ -177,12 +199,13 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', sortKey: 'created_at', sortValue: (x) => x.created_at, render: (x) => formatDateTime(x.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (x) => (
         <RowInspectDeleteActions
           inspectLabel={t('crds.actions.inspectYaml')}
           deleteLabel={t('k8sResources.actions.delete', { name: x.name })}
           canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId ? () => diagnoseResource(x.name, x.namespace) : undefined}
           onInspect={() => setInspectTarget({ name: x.name, namespace: x.namespace })}
           onDelete={() => setDeleteTarget({ name: x.name, namespace: x.namespace })}
         />
@@ -192,18 +215,18 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
 
   const pdbColumns: K8sColumn<PDBItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[18%]',
+      header: t('workloads.columns.name'), headClassName: 'w-[17%]',
       sortKey: 'name', sortValue: (x) => x.name,
       render: (x) => <TruncatedText text={x.name} mono onClick={() => setInspectTarget({ name: x.name, namespace: x.namespace })} className="font-medium hover:text-primary hover:underline" />,
     },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', sortValue: (x) => x.namespace, render: (x) => <TruncatedBadge variant="secondary" text={x.namespace} className="font-mono text-[11px] font-normal" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', sortValue: (x) => x.namespace, render: (x) => <TruncatedBadge variant="secondary" text={x.namespace} className="font-mono text-[11px] font-normal" /> },
     {
       header: t('autoscaling.columns.healthy', { defaultValue: 'Healthy / Desired' }), headClassName: 'w-[14%]', cellClassName: 'font-mono text-xs',
       sortKey: 'current_healthy', sortValue: (x) => x.current_healthy,
       render: (x) => `${x.current_healthy} / ${x.desired_healthy} (exp ${x.expected_pods})`,
     },
     {
-      header: t('autoscaling.columns.disruptionsAllowed', { defaultValue: 'Allowed Disruptions' }), headClassName: 'w-[14%]',
+      header: t('autoscaling.columns.disruptionsAllowed', { defaultValue: 'Allowed Disruptions' }), headClassName: 'w-[13%]',
       sortKey: 'disruptions_allowed', sortValue: (x) => x.disruptions_allowed,
       render: (x) => (
         <Badge variant={x.disruptions_allowed === 0 ? 'destructive' : 'secondary'} className="font-mono text-xs">
@@ -212,18 +235,19 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
       ),
     },
     {
-      header: t('autoscaling.columns.budget', { defaultValue: 'MinAvail / MaxUnavail' }), headClassName: 'w-[14%]', cellClassName: 'font-mono text-xs',
+      header: t('autoscaling.columns.budget', { defaultValue: 'MinAvail / MaxUnavail' }), headClassName: 'w-[13%]', cellClassName: 'font-mono text-xs',
       render: (x) => `${x.min_available || '—'} / ${x.max_unavailable || '—'}`,
     },
     { header: t('workloads.detail.selector'), headClassName: 'w-[12%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground', render: (x) => x.selector || '—' },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', sortKey: 'created_at', sortValue: (x) => x.created_at, render: (x) => formatDateTime(x.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (x) => (
         <RowInspectDeleteActions
           inspectLabel={t('crds.actions.inspectYaml')}
           deleteLabel={t('k8sResources.actions.delete', { name: x.name })}
           canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId ? () => diagnoseResource(x.name, x.namespace) : undefined}
           onInspect={() => setInspectTarget({ name: x.name, namespace: x.namespace })}
           onDelete={() => setDeleteTarget({ name: x.name, namespace: x.namespace })}
         />
@@ -233,18 +257,18 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
 
   const rsColumns: K8sColumn<ReplicaSetItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[18%]',
+      header: t('workloads.columns.name'), headClassName: 'w-[17%]',
       sortKey: 'name', sortValue: (x) => x.name,
       render: (x) => <TruncatedText text={x.name} mono onClick={() => setInspectTarget({ name: x.name, namespace: x.namespace })} className="font-medium hover:text-primary hover:underline" />,
     },
-    { header: t('workloads.columns.namespace'), headClassName: 'w-[12%]', sortKey: 'namespace', sortValue: (x) => x.namespace, render: (x) => <TruncatedBadge variant="secondary" text={x.namespace} className="font-mono text-[11px] font-normal" /> },
+    { header: t('workloads.columns.namespace'), headClassName: 'w-[11%]', sortKey: 'namespace', sortValue: (x) => x.namespace, render: (x) => <TruncatedBadge variant="secondary" text={x.namespace} className="font-mono text-[11px] font-normal" /> },
     {
       header: t('workloads.columns.replicas'), headClassName: 'w-[12%]', cellClassName: 'font-mono text-xs',
       sortKey: 'ready_replicas', sortValue: (x) => x.ready_replicas,
       render: (x) => `${x.ready_replicas} / ${x.desired_replicas} (avail ${x.available_replicas})`,
     },
     {
-      header: t('pods.detail.owner'), headClassName: 'w-[16%]', cellClassName: 'overflow-hidden',
+      header: t('pods.detail.owner'), headClassName: 'w-[15%]', cellClassName: 'overflow-hidden',
       render: (x) => {
         if (!x.owner_kind || !x.owner_name) return <span className="text-xs text-muted-foreground">—</span>;
         const label = `${x.owner_kind}/${x.owner_name}`;
@@ -266,17 +290,18 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
     },
     { header: t('autoscaling.columns.revision', { defaultValue: 'Revision' }), headClassName: 'w-[8%]', cellClassName: 'font-mono text-xs', render: (x) => x.revision ? `#${x.revision}` : '—' },
     {
-      header: t('workloads.columns.images'), headClassName: 'w-[18%]',
+      header: t('workloads.columns.images'), headClassName: 'w-[17%]',
       render: (x) => <OverflowPillList items={x.images} max={2} layout="col" renderItem={(img) => <TruncatedBadge key={img} text={img} className="font-mono text-[10px]" />} />,
     },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[10%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground', sortKey: 'created_at', sortValue: (x) => x.created_at, render: (x) => formatDateTime(x.created_at) },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('workloads.columns.actions'), headClassName: 'w-[10%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (x) => (
         <RowInspectDeleteActions
           inspectLabel={t('crds.actions.inspectYaml')}
           deleteLabel={t('k8sResources.actions.delete', { name: x.name })}
           canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId ? () => diagnoseResource(x.name, x.namespace) : undefined}
           onInspect={() => setInspectTarget({ name: x.name, namespace: x.namespace })}
           onDelete={() => setDeleteTarget({ name: x.name, namespace: x.namespace })}
         />
@@ -429,6 +454,7 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
           description={inspectTarget?.namespace}
           resourceLabel={inspectTarget ? `HorizontalPodAutoscaler/${inspectTarget.name}` : undefined}
           canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseResource(inspectTarget.name, inspectTarget.namespace) : undefined}
           load={() => k8sResourcesApi.getHPA(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name)}
           save={(yaml) => k8sResourcesApi.applyHPAYAML(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name, yaml)}
           onDryRun={async (yaml) => { await k8sResourcesApi.applyHPAYAML(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name, yaml, true); }}
@@ -459,6 +485,7 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
           description={inspectTarget?.namespace}
           resourceLabel={inspectTarget ? `PodDisruptionBudget/${inspectTarget.name}` : undefined}
           canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseResource(inspectTarget.name, inspectTarget.namespace) : undefined}
           load={() => k8sResourcesApi.getPDB(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name)}
           save={(yaml) => k8sResourcesApi.applyPDBYAML(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name, yaml)}
           onDryRun={async (yaml) => { await k8sResourcesApi.applyPDBYAML(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name, yaml, true); }}
@@ -490,6 +517,7 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
           description={inspectTarget?.namespace}
           resourceLabel={inspectTarget ? `ReplicaSet/${inspectTarget.name}` : undefined}
           canWrite={canWrite}
+          onDiagnose={canUseAI && selectedClusterId && inspectTarget ? () => diagnoseResource(inspectTarget.name, inspectTarget.namespace) : undefined}
           load={() => k8sResourcesApi.getReplicaSet(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name)}
           save={(yaml) => k8sResourcesApi.applyReplicaSetYAML(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name, yaml)}
           onDryRun={async (yaml) => { await k8sResourcesApi.applyReplicaSetYAML(selectedClusterId, inspectTarget!.namespace, inspectTarget!.name, yaml, true); }}

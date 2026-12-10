@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, ArrowUpDown, Clock, Eye, Network, RefreshCw, Search, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Clock, Eye, Network, RefreshCw, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Cluster } from '@/api/modules/clusters';
 import { YamlEditorWithDiff } from '@/components/resource-actions/YamlEditorWithDiff';
@@ -8,6 +8,7 @@ import { WorkloadTopologyGraph } from '@/components/resource-actions/WorkloadTop
 import type { K8sEventItem, WorkloadKind } from '@/api/modules/k8sResources';
 import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { CardContent } from '@/components/ui/card';
@@ -503,19 +504,97 @@ export function QuickActionButton({
   );
 }
 
+export interface RowExtraAction {
+  key: string;
+  label: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  onClick: () => void;
+}
+
 export function RowInspectDeleteActions({
-  inspectLabel, deleteLabel, canWrite, onInspect, onDelete, compact,
+  inspectLabel, deleteLabel, canWrite, onInspect, onDelete, onDiagnose,
+  extraActions, inspectMenuLabel, deleteMenuLabel, compact,
 }: {
   inspectLabel: string; deleteLabel: string; canWrite: boolean;
-  onInspect: () => void; onDelete: () => void; compact?: boolean;
+  onInspect: () => void; onDelete: () => void; onDiagnose?: () => void;
+  extraActions?: RowExtraAction[];
+  inspectMenuLabel?: string;
+  deleteMenuLabel?: string;
+  compact?: boolean;
 }) {
+  const { t } = useTranslation();
   const btnCls = compact ? 'h-7 w-7' : 'h-8 w-8';
   const iconCls = compact ? 'h-3.5 w-3.5' : 'h-4 w-4';
+  const diagnoseLabel = t('ai.aiDiagnose');
+  const extras = extraActions ?? [];
+  const totalActions = 1 + (onDiagnose ? 1 : 0) + extras.length + (canWrite ? 1 : 0);
+
+  if (totalActions > 2) {
+    return (
+      <ActionMenu ariaLabel={t('rbac.moreActions', { name: inspectLabel })} contentClassName="w-44">
+        <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={onInspect}>
+          {inspectMenuLabel ?? t('crds.actions.inspectYaml')}
+        </ActionMenuItem>
+        {onDiagnose && (
+          <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-500" />} onClick={onDiagnose}>
+            {diagnoseLabel}
+          </ActionMenuItem>
+        )}
+        {extras.length > 0 && (
+          <>
+            <ActionMenuSeparator />
+            {extras.map((action) => (
+              <ActionMenuItem key={action.key} icon={action.icon} disabled={action.disabled} onClick={action.onClick}>
+                {action.label}
+              </ActionMenuItem>
+            ))}
+          </>
+        )}
+        {canWrite && (
+          <>
+            <ActionMenuSeparator />
+            <ActionMenuItem variant="destructive" icon={<Trash2 className="h-4 w-4" />} onClick={onDelete}>
+              {deleteMenuLabel ?? t('k8sResources.deleteDialog.confirm')}
+            </ActionMenuItem>
+          </>
+        )}
+      </ActionMenu>
+    );
+  }
+
   return (
     <div className="inline-flex items-center justify-end gap-1">
       <Button variant="ghost" size="icon" className={btnCls} aria-label={inspectLabel} title={compact ? 'YAML' : undefined} onClick={onInspect}>
         <Eye className={iconCls} />
       </Button>
+      {onDiagnose && (
+        <Button
+          variant="ghost"
+          size="icon"
+          className={`${btnCls} text-indigo-600 hover:bg-indigo-500/10 hover:text-indigo-700 dark:text-indigo-400 dark:hover:text-indigo-300`}
+          aria-label={`${diagnoseLabel} ${inspectLabel}`}
+          title={diagnoseLabel}
+          onClick={onDiagnose}
+        >
+          <Sparkles className={iconCls} />
+        </Button>
+      )}
+      {extras.map((action) => (
+        <Button
+          key={action.key}
+          type="button"
+          variant="ghost"
+          size="icon"
+          className={btnCls}
+          disabled={action.disabled}
+          title={action.label}
+          aria-label={action.label}
+          onClick={action.onClick}
+        >
+          {action.icon}
+        </Button>
+      ))}
       {canWrite && (
         <Button
           variant="ghost" size="icon" className={`${btnCls} text-destructive hover:text-destructive`}
@@ -553,14 +632,16 @@ export function ConfirmDeleteDialog({
 
 export function YamlDetailSheet<D extends { yaml: string }>({
   open, loadKey, title, description, resourceLabel, canWrite, minHeight = 520,
-  load, save, onDryRun, renderSummary, renderBody, renderHeaderActions, successMessage, onOpenChange, onSaved,
+  load, save, onDryRun, onDiagnose, renderSummary, renderBody, renderInspectActions, renderHeaderActions, successMessage, onOpenChange, onSaved,
 }: {
   open: boolean; loadKey: string; title: ReactNode; description?: string; resourceLabel?: string;
   canWrite: boolean; minHeight?: number;
   load: () => Promise<D>; save: (yaml: string) => Promise<D>;
   onDryRun?: (yaml: string) => Promise<void | string>;
+  onDiagnose?: () => void;
   renderSummary?: (detail: D) => ReactNode;
   renderBody?: (detail: D, yamlEditor: ReactNode) => ReactNode;
+  renderInspectActions?: (detail: D | null, helpers: { loading: boolean; reload: () => void }) => ReactNode;
   renderHeaderActions?: (detail: D | null, helpers: { loading: boolean; reload: () => void }) => ReactNode;
   successMessage?: string;
   onOpenChange: (open: boolean) => void; onSaved?: () => void;
@@ -620,9 +701,16 @@ export function YamlDetailSheet<D extends { yaml: string }>({
           <SheetDescription className={description ? 'font-mono text-xs' : 'sr-only'}>
             {description || 'YAML'}
           </SheetDescription>
-          {renderHeaderActions && (
+          {(renderInspectActions || onDiagnose || renderHeaderActions) && (
             <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-              {renderHeaderActions(detail, { loading, reload })}
+              {renderInspectActions?.(detail, { loading, reload })}
+              {onDiagnose && (
+                <QuickActionButton tone="indigo" onClick={onDiagnose}>
+                  <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                  {t('ai.aiDiagnose')}
+                </QuickActionButton>
+              )}
+              {renderHeaderActions?.(detail, { loading, reload })}
             </div>
           )}
         </SheetHeader>

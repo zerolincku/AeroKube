@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { Box, Eye, FolderGit2, Layers, Network, Pencil, Plus, RefreshCw, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { Box, Eye, FolderGit2, Layers, Network, Pencil, Plus, RefreshCw, SlidersHorizontal, Sparkles, Trash2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { namespacesApi, type ClusterNamespace } from '@/api/modules/namespaces';
 import { can } from '@/api/modules/rbac';
@@ -10,6 +10,7 @@ import { invalidateClusterContextCache, useClusterNamespaceContext } from '@/hoo
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildNamespaceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
 import { PageHeader } from '@/components/rbac/shared';
 import { ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
@@ -74,12 +75,14 @@ function QuotaCell({
 }
 
 export default function NamespaceListPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'namespaces.write');
   const canReadWorkloads = can(identity, 'workloads.read');
   const canReadResources = can(identity, 'resources.read');
+  const canUseAI = can(identity, 'ai.use');
 
   const {
     clusters,
@@ -214,8 +217,14 @@ export default function NamespaceListPage() {
             </>
           )}
           {canReadResources && <ActionMenuItem icon={<Network className="h-4 w-4" />} onClick={() => goNs(ROUTE_PATHS.RESOURCES, ns.name)}>{t('namespaces.actions.viewResources')}</ActionMenuItem>}
+          {canUseAI && selectedClusterId && (
+            <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-500" />} onClick={() => launchAiPrompt(buildNamespaceDiagnoseLaunch({ clusterId: selectedClusterId, namespace: ns.name, lang: i18n.language }))}>
+              {t('ai.aiDiagnose')}
+            </ActionMenuItem>
+          )}
           {canWrite && (
             <>
+              <ActionMenuSeparator />
               <ActionMenuItem icon={<Pencil className="h-4 w-4" />} onClick={() => { setFormMode('edit'); setEditTarget(ns); setFormOpen(true); }}>{t('namespaces.actions.editMeta')}</ActionMenuItem>
               <ActionMenuItem icon={<SlidersHorizontal className="h-4 w-4" />} onClick={() => setQuotaTargetName(ns.name)}>{t('namespaces.actions.configureQuota')}</ActionMenuItem>
               <ActionMenuSeparator />

@@ -10,6 +10,7 @@ import { k8sResourcesApi, type WorkloadItem, type WorkloadKind } from '@/api/mod
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildWorkloadDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
@@ -43,9 +44,12 @@ const WORKLOAD_KIND_TO_WIZARD: Record<WorkloadKind, WizardResourceKind> = {
 const KIND_ICON = { deployments: Layers, statefulsets: Database, daemonsets: Cpu, jobs: CheckSquare, cronjobs: Clock } as const;
 
 function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
-  const canWrite = can(useStore((s) => s.identity), 'workloads.write');
+  const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const canWrite = can(identity, 'workloads.write');
+  const canUseAI = can(identity, 'ai.use');
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -286,10 +290,15 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       render: (item) => (
         <ActionMenu ariaLabel={t('rbac.moreActions', { name: item.name })} contentClassName="w-48">
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })}>{t('workloads.actions.viewDetail')}</ActionMenuItem>
-          <ActionMenuItem icon={<Network className="h-4 w-4" />} onClick={() => setTopologyTarget({ name: item.name, namespace: item.namespace })}>{t('workloads.detail.tabTopology')}</ActionMenuItem>
           {item.selector && (
             <ActionMenuItem icon={<Box className="h-4 w-4" />} onClick={() => navigate(`${ROUTE_PATHS.PODS}?cluster=${selectedClusterId}&namespace=${encodeURIComponent(item.namespace)}&label_selector=${encodeURIComponent(item.selector)}`)}>
               {t('workloads.actions.viewPods')}
+            </ActionMenuItem>
+          )}
+          <ActionMenuItem icon={<Network className="h-4 w-4" />} onClick={() => setTopologyTarget({ name: item.name, namespace: item.namespace })}>{t('workloads.detail.tabTopology')}</ActionMenuItem>
+          {canUseAI && selectedClusterId && (
+            <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-500" />} onClick={() => launchAiPrompt(buildWorkloadDiagnoseLaunch({ clusterId: selectedClusterId, namespace: item.namespace, kind, name: item.name, lang: i18n.language }))}>
+              {t('ai.aiDiagnose')}
             </ActionMenuItem>
           )}
           {canWrite && (
@@ -301,21 +310,8 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                 </ActionMenuItem>
               )}
               {supportsRestart && (
-                <ActionMenuItem disabled={item.paused} icon={<RotateCw className="h-4 w-4" />} onClick={() => setRestartTarget(item)}>
-                  {t('workloads.actions.restart')}
-                </ActionMenuItem>
-              )}
-              {isBatchJob && (
-                <ActionMenuItem
-                  icon={<RotateCw className="h-4 w-4" />}
-                  onClick={() => {
-                    if (!selectedClusterId) return;
-                    void k8sResourcesApi.rerunJob(selectedClusterId, item.namespace, item.name)
-                      .then((c) => { toast.success(t('workloads.toast.rerun', { defaultValue: 'Reran Job as "{{jobName}}"', jobName: c.name })); return loadWorkloads(); })
-                      .catch((e) => toast.error(e instanceof Error ? e.message : t('common.error')));
-                  }}
-                >
-                  {t('workloads.actions.rerun', { defaultValue: 'Rerun' })}
+                <ActionMenuItem icon={<Sliders className="h-4 w-4" />} onClick={() => setQuickUpdateTarget({ name: item.name, namespace: item.namespace })}>
+                  {t('workloads.actions.quickUpdate', { defaultValue: 'Quick Update' })}
                 </ActionMenuItem>
               )}
               {isCronJob && (
@@ -331,6 +327,24 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                   {t('workloads.actions.trigger')}
                 </ActionMenuItem>
               )}
+              {isBatchJob && (
+                <ActionMenuItem
+                  icon={<RotateCw className="h-4 w-4" />}
+                  onClick={() => {
+                    if (!selectedClusterId) return;
+                    void k8sResourcesApi.rerunJob(selectedClusterId, item.namespace, item.name)
+                      .then((c) => { toast.success(t('workloads.toast.rerun', { defaultValue: 'Reran Job as "{{jobName}}"', jobName: c.name })); return loadWorkloads(); })
+                      .catch((e) => toast.error(e instanceof Error ? e.message : t('common.error')));
+                  }}
+                >
+                  {t('workloads.actions.rerun', { defaultValue: 'Rerun' })}
+                </ActionMenuItem>
+              )}
+              {supportsRestart && (
+                <ActionMenuItem disabled={item.paused} icon={<RotateCw className="h-4 w-4" />} onClick={() => setRestartTarget(item)}>
+                  {t('workloads.actions.restart')}
+                </ActionMenuItem>
+              )}
               {supportsSuspend && (
                 <ActionMenuItem
                   icon={item.paused ? <Play className="h-4 w-4" /> : <Pause className="h-4 w-4" />}
@@ -340,11 +354,6 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
                   )}
                 >
                   {item.paused ? t('workloads.actions.resume') : t('workloads.actions.suspend')}
-                </ActionMenuItem>
-              )}
-              {supportsRestart && (
-                <ActionMenuItem icon={<Sliders className="h-4 w-4" />} onClick={() => setQuickUpdateTarget({ name: item.name, namespace: item.namespace })}>
-                  {t('workloads.actions.quickUpdate', { defaultValue: 'Quick Update' })}
                 </ActionMenuItem>
               )}
               <ActionMenuSeparator />

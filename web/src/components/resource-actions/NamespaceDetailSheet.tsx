@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Link, useInRouterContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
-  AlertTriangle, Box, ExternalLink, Layers, Network, RefreshCw, Shield, HardDriveDownload,
+  AlertTriangle, Box, ExternalLink, Layers, Network, RefreshCw, Shield, Sparkles, HardDriveDownload,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -13,6 +13,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildNamespaceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
 import { ErrorNotice } from '@/components/rbac/shared';
 import { EventsListPanel, QuickActionButton } from '@/components/k8s/K8sPrimitives';
@@ -63,13 +64,15 @@ function NamespaceDetailBody({
   onUpdated?: () => void;
   onNavigate?: (path: string) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const inRouter = useInRouterContext();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'namespaces.write');
   const canReadWorkloads = can(identity, 'workloads.read');
   const canReadResources = can(identity, 'resources.read');
   const canReadSecrets = can(identity, 'resources.secrets.read');
+  const canUseAI = can(identity, 'ai.use');
 
   const [activeTab, setActiveTab] = useState('info');
   const [fetchedSummary, setFetchedSummary] = useState<NamespaceResourceSummary | null>(null);
@@ -215,7 +218,7 @@ function NamespaceDetailBody({
           <div className="flex flex-wrap items-center gap-1.5 pt-1">
             {canReadWorkloads && (
               <>
-                <QuickActionButton tone="indigo" onClick={() => jumpTo(ROUTE_PATHS.DEPLOYMENTS)}>
+                <QuickActionButton tone="cyan" onClick={() => jumpTo(ROUTE_PATHS.DEPLOYMENTS)}>
                   <Layers className="mr-1 h-3.5 w-3.5" />{t('namespaces.actions.viewWorkloads')}
                 </QuickActionButton>
                 <QuickActionButton tone="sky" onClick={() => jumpTo(ROUTE_PATHS.PODS)}>
@@ -232,6 +235,11 @@ function NamespaceDetailBody({
                   <HardDriveDownload className="mr-1 h-3.5 w-3.5" />PVCs
                 </QuickActionButton>
               </>
+            )}
+            {canUseAI && (
+              <QuickActionButton tone="indigo" onClick={() => launchAiPrompt(buildNamespaceDiagnoseLaunch({ clusterId, namespace: namespaceName, lang: i18n.language }))}>
+                <Sparkles className="mr-1 h-3.5 w-3.5" />{t('ai.aiDiagnose')}
+              </QuickActionButton>
             )}
           </div>
         )}
