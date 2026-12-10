@@ -184,4 +184,72 @@ describe('AiAssistantRoot streaming scroll behavior', () => {
     });
     expect(scrollBox.scrollTop).toBe(1800);
   });
+
+  it('opens drawer in read_only mode and launches diagnosis run via launchAiPrompt', async () => {
+    useStore.setState({
+      aiViewMode: 'minimized',
+      aiActiveSessionId: null,
+      aiSelectedMode: 'approval',
+      aiPendingLaunch: null,
+    });
+
+    const createSessionSpy = vi.spyOn(aiApi, 'createSession').mockResolvedValue({
+      id: 'sess-diag',
+      user_id: '1',
+      username: 'admin',
+      title: 'AI Diagnose · prod',
+      execution_mode: 'read_only',
+      context_cluster_id: 'cluster-prod',
+      context_namespace: '',
+      last_run_status: '',
+      created_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    });
+    const startRunSpy = vi.spyOn(aiApi, 'startRun').mockResolvedValue({
+      id: 'run-diag',
+      session_id: 'sess-diag',
+      user_id: '1',
+      status: 'running',
+      execution_mode: 'read_only',
+      step_count: 0,
+      write_count: 0,
+      started_at: new Date().toISOString(),
+    });
+
+    render(
+      <MemoryRouter>
+        <AiAssistantRoot />
+      </MemoryRouter>,
+    );
+
+    act(() => {
+      useStore.getState().launchAiPrompt({
+        title: 'AI Diagnose · prod',
+        mode: 'read_only',
+        clusterId: 'cluster-prod',
+        namespace: '',
+        newSession: true,
+        prompt: 'Run read-only diagnosis on prod',
+      });
+    });
+
+    await waitFor(() => {
+      expect(createSessionSpy).toHaveBeenCalledWith(expect.objectContaining({
+        title: 'AI Diagnose · prod',
+        execution_mode: 'read_only',
+        context_cluster_id: 'cluster-prod',
+        context_namespace: '',
+      }));
+    });
+    await waitFor(() => {
+      expect(startRunSpy).toHaveBeenCalledWith('sess-diag', expect.objectContaining({
+        message: 'Run read-only diagnosis on prod',
+        execution_mode: 'read_only',
+        context_cluster_id: 'cluster-prod',
+        context_namespace: '',
+      }));
+    });
+    expect(useStore.getState().aiViewMode).toBe('drawer');
+    expect(useStore.getState().aiSelectedMode).toBe('read_only');
+  });
 });

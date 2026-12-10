@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity, AlertTriangle, ArrowLeft, Ban, Box, Boxes, CheckCircle2, Cpu, Eye, FileCode2,
-  FolderGit2, HardDrive, ListChecks, LogOut, RefreshCw, Server, ShieldAlert, SquareTerminal, Tags, XCircle,
+  FolderGit2, HardDrive, ListChecks, LogOut, RefreshCw, Server, ShieldAlert, Sparkles, SquareTerminal, Tags, XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -17,6 +17,7 @@ import { ALL_NAMESPACES, invalidateClusterContextCache } from '@/hooks/use-clust
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildClusterDiagnoseLaunch, buildNodeDiagnoseLaunch } from '@/lib/ai-diagnose';
 import {
   calcOversubscriptionPercent, calcUsagePercent, formatBytes, formatCPUMilli,
   formatDateTime, progressVariantForPercent,
@@ -50,14 +51,16 @@ function diagStatusVariant(status: string): string {
 
 export default function ClusterDetailPage() {
   const { clusterId = '' } = useParams<{ clusterId: string }>();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'clusters.write');
   const canSSH = can(identity, 'nodes.ssh');
   const canReadNamespaces = can(identity, 'namespaces.read');
   const canReadWorkloads = can(identity, 'workloads.read');
   const canApplyYaml = can(identity, 'workloads.write') || can(identity, 'resources.write') || can(identity, 'clusters.write') || can(identity, 'namespaces.write') || can(identity, 'resources.secrets.write');
+  const canUseAI = can(identity, 'ai.use');
 
   const [activeTab, setActiveTab] = useState('overview');
   const [syncing, setSyncing] = useState(false);
@@ -440,6 +443,11 @@ export default function ClusterDetailPage() {
               {t('nodes.actions.viewPods')}
             </ActionMenuItem>
           )}
+          {canUseAI && (
+            <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-500" />} onClick={() => launchAiPrompt(buildNodeDiagnoseLaunch({ clusterId: cluster.id, nodeName: n.name, lang: i18n.language }))}>
+              {t('ai.aiDiagnose')}
+            </ActionMenuItem>
+          )}
           {canSSH && <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setSshTarget(n)}>{t('nodes.actions.ssh')}</ActionMenuItem>}
           {canWrite && (
             <>
@@ -481,6 +489,17 @@ export default function ClusterDetailPage() {
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          {canUseAI && cluster.enabled && (
+            <Button
+              variant="outline"
+              size="sm"
+              title={t('ai.oneClickDiagnoseTooltip')}
+              className="border-indigo-500/40 bg-indigo-500/8 text-indigo-700 hover:bg-indigo-500/15 hover:text-indigo-800 dark:border-indigo-400/40 dark:bg-indigo-500/12 dark:text-indigo-300 dark:hover:bg-indigo-500/22"
+              onClick={() => launchAiPrompt(buildClusterDiagnoseLaunch({ clusterId: cluster.id, clusterName: cluster.name, lang: i18n.language }))}
+            >
+              <Sparkles className="mr-1.5 h-4 w-4" />{t('ai.oneClickDiagnose')}
+            </Button>
+          )}
           {canReadNamespaces && cluster.enabled && (
             <Button variant="outline" size="sm" onClick={() => navigate(`${ROUTE_PATHS.NAMESPACES}?cluster=${cluster.id}`)}>
               <FolderGit2 className="mr-1.5 h-4 w-4" />{t('clusters.manageNamespaces')}

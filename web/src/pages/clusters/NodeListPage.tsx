@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  Activity, Ban, Box, CheckCircle2, Cpu, Eye, HardDrive, LogOut, Server, SquareTerminal, Tags,
+  Activity, Ban, Box, CheckCircle2, Cpu, Eye, HardDrive, LogOut, Server, Sparkles, SquareTerminal, Tags,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { clustersApi, type ClusterNode } from '@/api/modules/clusters';
@@ -10,6 +10,7 @@ import { k8sResourcesApi, type NodeMetricsSnapshot } from '@/api/modules/k8sReso
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildNodeDiagnoseLaunch } from '@/lib/ai-diagnose';
 import {
   calcOversubscriptionPercent, calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime,
 } from '@/lib/format';
@@ -45,12 +46,14 @@ function getNodePressures(n: ClusterNode): string[] {
 }
 
 export default function NodeListPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'clusters.write');
   const canSSH = can(identity, 'nodes.ssh');
   const canReadWorkloads = can(identity, 'workloads.read');
+  const canUseAI = can(identity, 'ai.use');
   const { clusters, clustersLoaded, selectedClusterId, setClusterId } = useClusterNamespaceContext();
 
   const [search, setSearch] = useState('');
@@ -362,6 +365,11 @@ export default function NodeListPage() {
         <ActionMenu ariaLabel={t('rbac.moreActions', { name: n.name })} contentClassName="w-48">
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setDetailTargetName(n.name)}>{t('nodes.actions.viewDetail')}</ActionMenuItem>
           {canReadWorkloads && <ActionMenuItem icon={<Box className="h-4 w-4" />} onClick={() => goNodePods(n.name)}>{t('nodes.actions.viewPods')}</ActionMenuItem>}
+          {canUseAI && selectedClusterId && (
+            <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-500" />} onClick={() => launchAiPrompt(buildNodeDiagnoseLaunch({ clusterId: selectedClusterId, nodeName: n.name, lang: i18n.language }))}>
+              {t('ai.aiDiagnose')}
+            </ActionMenuItem>
+          )}
           {canSSH && <ActionMenuItem icon={<SquareTerminal className="h-4 w-4" />} onClick={() => setSshTarget(n)}>{t('nodes.actions.ssh')}</ActionMenuItem>}
           {canWrite && (
             <>

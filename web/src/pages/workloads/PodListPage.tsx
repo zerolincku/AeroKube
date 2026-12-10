@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { Activity, Box, Bug, Eye, FolderUp, Network, Plug, ShieldAlert, SquareTerminal, Terminal, Trash2, X, Zap } from 'lucide-react';
+import { Activity, Box, Bug, Eye, FolderUp, Network, Plug, ShieldAlert, Sparkles, SquareTerminal, Terminal, Trash2, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { k8sResourcesApi, type K8sEventItem, type PodItem, type PodMetricsSnapshot, type PodUsageMetric } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { buildPodDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatBytes, formatCPUMilli, formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
@@ -120,10 +121,12 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
 }
 
 export default function PodListPage() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'workloads.write');
   const canExec = can(identity, 'pods.exec');
+  const canUseAI = can(identity, 'ai.use');
   const [searchParams, setSearchParams] = useSearchParams();
   const urlLabelSelector = searchParams.get('label_selector') ?? '';
   const urlNodeFilter = searchParams.get('node') ?? '';
@@ -352,6 +355,11 @@ export default function PodListPage() {
           <ActionMenuItem icon={<Activity className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'events' })}>{t('pods.actions.events')}</ActionMenuItem>
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })}>{t('pods.actions.detail')}</ActionMenuItem>
           <ActionMenuItem icon={<Network className="h-4 w-4" />} onClick={() => setTopologyTarget({ name: pod.name, namespace: pod.namespace })}>{t('workloads.detail.tabTopology')}</ActionMenuItem>
+          {canUseAI && selectedClusterId && (
+            <ActionMenuItem icon={<Sparkles className="h-4 w-4 text-indigo-500" />} onClick={() => launchAiPrompt(buildPodDiagnoseLaunch({ clusterId: selectedClusterId, namespace: pod.namespace, podName: pod.name, lang: i18n.language }))}>
+              {t('ai.aiDiagnose')}
+            </ActionMenuItem>
+          )}
           {canWrite && (
             <>
               <ActionMenuSeparator />

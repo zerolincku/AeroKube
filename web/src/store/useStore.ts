@@ -10,9 +10,9 @@ import type { AuthSlice, User } from './slices/authSlice';
 import { createUiSlice } from './slices/uiSlice';
 import type { UiSlice, Toast, Theme } from './slices/uiSlice';
 import { createAISlice } from './slices/aiSlice';
-import type { AISlice, AIAssistantViewMode } from './slices/aiSlice';
+import type { AISlice, AIAssistantViewMode, AIQuickLaunchRequest } from './slices/aiSlice';
 
-export type { User, Toast, Theme, AIAssistantViewMode };
+export type { User, Toast, Theme, AIAssistantViewMode, AIQuickLaunchRequest };
 
 type AppState = AuthSlice & UiSlice & AISlice;
 

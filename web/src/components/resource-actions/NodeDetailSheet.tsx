@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle, Ban, Check, CheckCircle2, Copy, ExternalLink, Info, ListChecks,
-  Lock, LogOut, Pencil, Plus, RefreshCw, Search, ShieldAlert, SquareTerminal, Tags, Trash2,
+  Lock, LogOut, Pencil, Plus, RefreshCw, Search, ShieldAlert, Sparkles, SquareTerminal, Tags, Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -23,6 +23,7 @@ import {
 } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildNodeDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
 import { QuickActionButton } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
@@ -806,12 +807,14 @@ function NodeDetailBody({
   onDrain,
   onUpdated,
 }: Omit<NodeDetailSheetProps, 'open' | 'onOpenChange'> & { nodeName: string }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canReadClusters = can(identity, 'clusters.read');
   const canWrite = can(identity, 'clusters.write');
   const canSSH = can(identity, 'nodes.ssh');
   const canReadWorkloads = can(identity, 'workloads.read');
+  const canUseAI = can(identity, 'ai.use');
 
   const [togglingCordon, setTogglingCordon] = useState(false);
   const [inspectPod, setInspectPod] = useState<{ name: string; namespace: string } | null>(null);
@@ -900,7 +903,8 @@ function NodeDetailBody({
 
   const hasActions = Boolean(
     detail && (
-      (canSSH && onOpenSsh)
+      canUseAI
+      || (canSSH && onOpenSsh)
       || (canWrite && (onToggleCordon || true))
     ),
   );
@@ -1058,6 +1062,12 @@ function NodeDetailBody({
         <SheetDescription className="sr-only">{t('nodes.detail.title', { name: nodeName })}</SheetDescription>
         {hasActions && detail && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {canUseAI && (
+              <QuickActionButton tone="indigo" onClick={() => launchAiPrompt(buildNodeDiagnoseLaunch({ clusterId, nodeName: detail.name, lang: i18n.language }))}>
+                <Sparkles className="mr-1.5 h-3.5 w-3.5" />
+                {t('ai.aiDiagnose')}
+              </QuickActionButton>
+            )}
             {canWrite && (
               <QuickActionButton
                 tone={detail.unschedulable ? 'emerald' : 'amber'}

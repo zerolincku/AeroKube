@@ -3,7 +3,7 @@ import { Link, useInRouterContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   AlertTriangle, Bug, Check, Copy, FolderUp, Network, Plug, RefreshCw,
-  ShieldAlert, SquareTerminal, Terminal,
+  ShieldAlert, Sparkles, SquareTerminal, Terminal,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -12,6 +12,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { ROUTE_PATHS } from '@/config/paths';
+import { buildPodDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { useStore } from '@/store/useStore';
 import { formatBytes, formatCPUMilli, formatDateTime } from '@/lib/format';
 import { EventsListPanel, QuickActionButton, TopologyDialog } from '@/components/k8s/K8sPrimitives';
@@ -95,12 +96,14 @@ function PodDetailBody({
   clusterId: string; namespace: string; podName: string; initialTab: PodDetailTab;
   onUpdated?: () => void; onCloseSheet: () => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const inRouter = useInRouterContext();
   const identity = useStore((s) => s.identity);
+  const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canExec = can(identity, 'pods.exec');
   const canWrite = can(identity, 'workloads.write');
   const canReadClusters = can(identity, 'clusters.read');
+  const canUseAI = can(identity, 'ai.use');
 
   const [tab, setTab] = useState<PodDetailTab>(initialTab);
   const [detail, setDetail] = useState<PodDetail | null>(null);
@@ -210,7 +213,12 @@ function PodDetailBody({
 
         {detail && (
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            <QuickActionButton tone="indigo" onClick={() => setTopologyOpen(true)}>
+            {canUseAI && (
+              <QuickActionButton tone="indigo" onClick={() => launchAiPrompt(buildPodDiagnoseLaunch({ clusterId, namespace, podName, lang: i18n.language }))}>
+                <Sparkles className="mr-1.5 h-3.5 w-3.5" />{t('ai.aiDiagnose')}
+              </QuickActionButton>
+            )}
+            <QuickActionButton tone="cyan" onClick={() => setTopologyOpen(true)}>
               <Network className="mr-1.5 h-3.5 w-3.5" />{t('workloads.detail.tabTopology')}
             </QuickActionButton>
             {canExec && (

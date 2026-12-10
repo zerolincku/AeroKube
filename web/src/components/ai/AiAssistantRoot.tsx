@@ -148,6 +148,8 @@ export function AiAssistantRoot() {
   const setActiveSessionId = useStore((s) => s.setAiActiveSessionId);
   const selectedMode = useStore((s) => s.aiSelectedMode);
   const setSelectedMode = useStore((s) => s.setAiSelectedMode);
+  const pendingLaunch = useStore((s) => s.aiPendingLaunch);
+  const clearPendingLaunch = useStore((s) => s.clearAiPendingLaunch);
   const activeClusterId = useStore((s) => s.activeClusterId);
   const activeNamespace = useStore((s) => s.activeNamespace);
 
@@ -405,6 +407,65 @@ export function AiAssistantRoot() {
       .catch(() => { if (!cancelled) setNamespaces([]); });
     return () => { cancelled = true; };
   }, [canUseAI, selectedClusterId]);
+
+  useEffect(() => {
+    if (!canUseAI || !pendingLaunch) return;
+    const req = pendingLaunch;
+    clearPendingLaunch();
+    const targetMode: AIExecutionMode = req.mode ?? 'read_only';
+    const targetClusterId = req.clusterId ?? '';
+    const targetNamespace = targetClusterId ? (req.namespace ?? '') : '';
+
+    queueMicrotask(async () => {
+      if (sendingRef.current) return;
+      setSelectedMode(targetMode);
+      setSelectedClusterId(targetClusterId);
+      setSelectedNamespace(targetNamespace);
+      setViewMode('drawer');
+
+      let rt = runtime;
+      if (!rt) rt = await refreshRuntime();
+      if (rt && !rt.model_ready) {
+        toast.error(t('ai.modelNotConfigured'));
+        return;
+      }
+
+      sendingRef.current = true;
+      setSending(true);
+      const optimisticMsgId = nextOptimisticMsgSeq--;
+      try {
+        if (req.newSession !== false) {
+          stopStreamRefs();
+          resetStreamState();
+          setMessages([]);
+          setApprovals([]);
+        }
+        const ctx = {
+          execution_mode: targetMode,
+          context_cluster_id: targetClusterId,
+          context_namespace: targetNamespace,
+        };
+        const created = await aiApi.createSession({
+          title: (req.title || req.prompt).slice(0, 48),
+          ...ctx,
+        });
+        const sid = created.id;
+        skipNextFetchSessionRef.current = sid;
+        setActiveSessionId(sid);
+        setSessions((prev) => [created, ...prev]);
+        resetAutoScroll();
+        setMessages([{ id: optimisticMsgId, session_id: sid, role: 'user', content: req.prompt, created_at: new Date().toISOString() }]);
+        const run = await aiApi.startRun(sid, { message: req.prompt, ...ctx });
+        subscribeToRun(run.id, sid);
+      } catch (err) {
+        setMessages((prev) => prev.filter((m) => m.id !== optimisticMsgId));
+        toast.error(normalizeApiError(err).message);
+      } finally {
+        sendingRef.current = false;
+        setSending(false);
+      }
+    });
+  }, [canUseAI, pendingLaunch]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!canUseAI) return null;
 
