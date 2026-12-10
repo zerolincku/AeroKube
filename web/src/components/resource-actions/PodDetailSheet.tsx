@@ -15,7 +15,7 @@ import { ROUTE_PATHS } from '@/config/paths';
 import { buildPodDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { useStore } from '@/store/useStore';
 import { formatBytes, formatCPUMilli, formatDateTime } from '@/lib/format';
-import { EventsListPanel, QuickActionButton, TopologyDialog } from '@/components/k8s/K8sPrimitives';
+import { EventsListPanel, K8sAnnotationsSection, K8sLabelsSection, QuickActionButton, TopologyDialog } from '@/components/k8s/K8sPrimitives';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -43,26 +43,6 @@ const OWNER_ROUTE_PATHS: Record<string, string> = {
   CronJob: ROUTE_PATHS.CRONJOBS,
   ReplicaSet: ROUTE_PATHS.REPLICASETS,
 };
-
-function KVSection({ title, map }: { title: string; map?: Record<string, string> }) {
-  const entries = Object.entries(map ?? {}).sort(([a], [b]) => a.localeCompare(b));
-  return (
-    <div className="space-y-2">
-      <h3 className="text-xs font-semibold text-muted-foreground">{title}</h3>
-      {entries.length === 0 ? (
-        <span className="text-xs text-muted-foreground">—</span>
-      ) : (
-        <div className="flex flex-wrap gap-1.5">
-          {entries.map(([k, v]) => (
-            <Badge key={k} variant="secondary" className="h-auto max-w-full py-0.5 break-all font-mono text-[11px] font-normal whitespace-normal">
-              {k}={v}
-            </Badge>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 export function PodDetailSheet({
   open, clusterId, namespace, podName, initialTab = 'info', onOpenChange, onUpdated,
@@ -435,8 +415,8 @@ function PodDetailBody({
               />
             )}
 
-            <KVSection title={t('namespaces.columns.labels')} map={detail.labels} />
-            <KVSection title={t('namespaces.detail.annotations')} map={detail.annotations} />
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={detail.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={detail.annotations} />
           </TabsContent>
 
           <TabsContent value="logs">

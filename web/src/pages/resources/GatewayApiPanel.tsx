@@ -25,8 +25,8 @@ import { useFetchData } from '@/hooks/use-fetch-data';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { ErrorNotice } from '@/components/rbac/shared';
 import {
-  BatchActionBar, ConfirmDeleteDialog, EventsListPanel, K8sDataTable,
-  OverflowPillList, RowInspectDeleteActions, SearchInput, YamlDetailSheet,
+  BatchActionBar, ConfirmDeleteDialog, EventsListPanel, K8sAnnotationsSection, K8sDataTable,
+  K8sLabelsSection, OverflowPillList, RowInspectDeleteActions, SearchInput, YamlDetailSheet,
   type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
@@ -93,20 +93,6 @@ function getCapabilityVersion(capabilities: GatewayAPICapabilities | null, tab: 
     case 'referencegrants': return capabilities.reference_grant_version;
     case 'backendtlspolicies': return capabilities.backend_tls_policy_version;
   }
-}
-
-function KVBadgeBlock({ title, map }: { title: string; map?: Record<string, string> }) {
-  const entries = Object.entries(map ?? {});
-  return (
-    <div className="space-y-1.5">
-      <div className="text-xs font-semibold text-muted-foreground">{title}</div>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : entries.map(([k, v]) => (
-          <Badge key={k} variant="outline" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px] font-normal">{k}={v}</Badge>
-        ))}
-      </div>
-    </div>
-  );
 }
 
 function GatewaySummaryWithEvents({
@@ -588,8 +574,8 @@ export function GatewayApiPanel({
                   </div>
                 )}
               </dl>
-              <KVBadgeBlock title={t('namespaces.columns.labels')} map={d.labels} />
-              <KVBadgeBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
           );
         })()}
@@ -624,8 +610,8 @@ export function GatewayApiPanel({
                   ))}
                 </div>
               </div>
-              <KVBadgeBlock title={t('namespaces.columns.labels')} map={d.labels} />
-              <KVBadgeBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
           );
         })()}
@@ -654,8 +640,8 @@ export function GatewayApiPanel({
                   </div>
                 ))}
               </div>
-              <KVBadgeBlock title={t('namespaces.columns.labels')} map={d.labels} />
-              <KVBadgeBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
           );
         })()}
@@ -679,8 +665,8 @@ export function GatewayApiPanel({
                   </div>
                 ))}
               </div>
-              <KVBadgeBlock title={t('namespaces.columns.labels')} map={d.labels} />
-              <KVBadgeBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
           );
         })()}
@@ -698,8 +684,8 @@ export function GatewayApiPanel({
                 <div className="text-xs font-semibold text-muted-foreground">{t('k8sResources.gatewayApi.columns.backends', { defaultValue: 'Backends' })}</div>
                 <BackendsList backends={d.backends} routeNamespace={d.namespace} onJumpService={goService} />
               </div>
-              <KVBadgeBlock title={t('namespaces.columns.labels')} map={d.labels} />
-              <KVBadgeBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
           );
         })()}
@@ -718,8 +704,8 @@ export function GatewayApiPanel({
                   {d.to.map((x, i) => <div key={i} className="font-mono">{x.group}/{x.kind}{x.name ? `/${x.name}` : '/*'}</div>)}
                 </div>
               </div>
-              <KVBadgeBlock title={t('namespaces.columns.labels')} map={d.labels} />
-              <KVBadgeBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
           );
         })()}
@@ -740,8 +726,8 @@ export function GatewayApiPanel({
                   </div>
                 )}
               </dl>
-              <KVBadgeBlock title={t('namespaces.columns.labels')} map={d.labels} />
-              <KVBadgeBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
           );
         })()}

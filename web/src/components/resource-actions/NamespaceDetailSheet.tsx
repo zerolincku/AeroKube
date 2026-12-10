@@ -16,7 +16,7 @@ import { ROUTE_PATHS } from '@/config/paths';
 import { buildNamespaceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
 import { ErrorNotice } from '@/components/rbac/shared';
-import { EventsListPanel, QuickActionButton } from '@/components/k8s/K8sPrimitives';
+import { EventsListPanel, K8sAnnotationsSection, K8sLabelsSection, QuickActionButton } from '@/components/k8s/K8sPrimitives';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -31,20 +31,6 @@ import { YamlEditorWithDiff } from './YamlEditorWithDiff';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
 
 const PSA_LEVELS = ['', 'privileged', 'baseline', 'restricted'] as const;
-
-function KVBadgeSection({ title, map, variant }: { title: string; map: Record<string, string>; variant: 'secondary' | 'outline' }) {
-  const entries = Object.entries(map);
-  return (
-    <div className="space-y-2">
-      <h3 className="text-xs font-semibold text-muted-foreground">{title}</h3>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : entries.map(([k, v]) => (
-          <Badge key={k} variant={variant} className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px] font-normal">{k}={v}</Badge>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 function formatQuantityMap(m?: Record<string, string>): string {
   if (!m) return '—';
@@ -518,8 +504,8 @@ function NamespaceDetailBody({
               </div>
             )}
 
-            <KVBadgeSection title={t('namespaces.columns.labels')} map={detail.labels} variant="secondary" />
-            <KVBadgeSection title={t('namespaces.detail.annotations')} map={detail.annotations} variant="outline" />
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={detail.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={detail.annotations} />
           </TabsContent>
 
           {canReadWorkloads && (

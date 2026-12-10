@@ -133,7 +133,8 @@ describe('M1 R1 Bugfixes & Quick Wins', () => {
 
     expect(await screen.findByText('kubernetes.io/tls')).toBeInTheDocument();
     expect(screen.getByText('env=prod')).toBeInTheDocument();
-    expect(screen.getByText('cert-manager.io/issuer=letsencrypt')).toBeInTheDocument();
+    expect(screen.getByText('cert-manager.io/issuer')).toBeInTheDocument();
+    expect(screen.getByText('letsencrypt')).toBeInTheDocument();
 
     await user.click(screen.getByRole('button', { name: /Edit Data/i }));
 

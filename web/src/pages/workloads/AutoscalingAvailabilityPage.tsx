@@ -20,8 +20,9 @@ import { ResourceCreateWizardDialog } from '@/components/resource-actions/Resour
 import { WorkloadDetailSheet } from '@/components/resource-actions/WorkloadDetailSheet';
 import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
 import {
-  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, OverflowPillList,
-  RowInspectDeleteActions, SearchInput, YamlDetailSheet, type AutoRefreshInterval, type K8sColumn,
+  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sAnnotationsSection, K8sDataTable,
+  K8sLabelsSection, OverflowPillList, RowInspectDeleteActions, SearchInput, YamlDetailSheet,
+  type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -32,10 +33,9 @@ import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip
 type AutoKind = 'hpas' | 'pdbs' | 'replicasets';
 
 function SummaryFields({ items, labels, annotations }: { items: Array<[string, ReactNode]>; labels?: Record<string, string>; annotations?: Record<string, string> }) {
-  const labelEntries = Object.entries(labels ?? {});
-  const annEntries = Object.entries(annotations ?? {});
+  const { t } = useTranslation();
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       <dl className="grid gap-3 rounded-lg border p-3.5 text-xs sm:grid-cols-2">
         {items.map(([k, v]) => (
           <div key={k} className="min-w-0">
@@ -44,20 +44,8 @@ function SummaryFields({ items, labels, annotations }: { items: Array<[string, R
           </div>
         ))}
       </dl>
-      {labelEntries.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {labelEntries.map(([k, v]) => (
-            <Badge key={k} variant="secondary" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[10px] font-normal">{k}={v}</Badge>
-          ))}
-        </div>
-      )}
-      {annEntries.length > 0 && (
-        <div className="flex flex-wrap gap-1.5">
-          {annEntries.map(([k, v]) => (
-            <Badge key={k} variant="outline" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[10px] font-normal">{k}={v}</Badge>
-          ))}
-        </div>
-      )}
+      <K8sLabelsSection title={t('namespaces.columns.labels')} map={labels} />
+      <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={annotations} />
     </div>
   );
 }

@@ -22,7 +22,8 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
   AutoRefreshControl, ClusterOnlySelector, ConfirmDeleteDialog, EventsListPanel,
-  K8sDataTable, QuickActionButton, SearchInput, SelectFilter, TopologyDialog, YamlDetailSheet,
+  K8sAnnotationsSection, K8sDataTable, K8sLabelsSection, QuickActionButton, SearchInput,
+  SelectFilter, TopologyDialog, YamlDetailSheet,
   type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
@@ -621,23 +622,8 @@ export default function CRDListPage() {
               </div>
             )}
 
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-muted-foreground">{t('namespaces.columns.labels')}</div>
-              <div className="flex flex-wrap gap-1.5">
-                {Object.keys(d.labels ?? {}).length === 0 ? <span className="text-xs text-muted-foreground">—</span> : Object.entries(d.labels).map(([k, v]) => (
-                  <Badge key={k} variant="secondary" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px]">{k}={v}</Badge>
-                ))}
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="text-xs font-semibold text-muted-foreground">{t('namespaces.detail.annotations')}</div>
-              <div className="flex flex-wrap gap-1.5">
-                {Object.keys(d.annotations ?? {}).length === 0 ? <span className="text-xs text-muted-foreground">—</span> : Object.entries(d.annotations).map(([k, v]) => (
-                  <Badge key={k} variant="outline" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px]">{k}={v}</Badge>
-                ))}
-              </div>
-            </div>
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
           </CustomObjectSummaryWithEvents>
         )}
         onOpenChange={(o) => { if (!o) setInspectObj(null); }}

@@ -28,8 +28,8 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
   AutoRefreshControl, BatchActionBar, ClusterOnlySelector, ConfirmDeleteDialog,
-  EventsListPanel, K8sDataTable, OverflowPillList, QuickActionButton, RowInspectDeleteActions,
-  SearchInput, SelectFilter, YamlDetailSheet,
+  EventsListPanel, K8sAnnotationsSection, K8sDataTable, K8sLabelsSection, OverflowPillList,
+  QuickActionButton, RowInspectDeleteActions, SearchInput, SelectFilter, YamlDetailSheet,
   type AutoRefreshInterval, type K8sColumn, type RowExtraAction,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
@@ -57,20 +57,6 @@ const ROUTING_TABS = [
   { id: 'referencegrants', label: 'ReferenceGrant' },
   { id: 'backendtlspolicies', label: 'BackendTLSPolicy' },
 ] as const;
-
-function KVBadgeBlock({ title, map }: { title: string; map?: Record<string, string> }) {
-  const entries = Object.entries(map ?? {});
-  return (
-    <div className="space-y-1.5">
-      <div className="text-xs font-semibold text-muted-foreground">{title}</div>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : entries.map(([k, v]) => (
-          <Badge key={k} variant="outline" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px] font-normal">{k}={v}</Badge>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 function ResourceSummaryWithEvents({
   clusterId, namespace, kind, name, yamlEditor, children,
@@ -610,8 +596,8 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
             </div>
           )}
 
-          <KVBadgeBlock title={t('namespaces.columns.labels')} map={ing.labels} />
-          <KVBadgeBlock title={t('namespaces.detail.annotations')} map={ing.annotations} />
+          <K8sLabelsSection title={t('namespaces.columns.labels')} map={ing.labels} />
+          <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={ing.annotations} />
         </ResourceSummaryWithEvents>
       );
     }
@@ -672,8 +658,8 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
             </div>
           )}
 
-          <KVBadgeBlock title={t('namespaces.columns.labels')} map={p.labels} />
-          <KVBadgeBlock title={t('namespaces.detail.annotations')} map={p.annotations} />
+          <K8sLabelsSection title={t('namespaces.columns.labels')} map={p.labels} />
+          <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={p.annotations} />
         </ResourceSummaryWithEvents>
       );
     }
@@ -695,10 +681,10 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
           <div><dt className="text-muted-foreground">{t('k8sResources.scColumns.expansion')}</dt><dd className="mt-1 font-mono">{sc.allow_volume_expansion ? t('rbac.audit.yes') : t('rbac.audit.no')}</dd></div>
           <div className="sm:col-span-2"><dt className="text-muted-foreground">{t('k8sResources.scDetail.mountOptions', { defaultValue: 'Mount Options' })}</dt><dd className="mt-1 font-mono">{sc.mount_options.length ? sc.mount_options.join(', ') : '—'}</dd></div>
         </dl>
-        <KVBadgeBlock title={t('k8sResources.scDetail.parameters', { defaultValue: 'Parameters' })} map={sc.parameters} />
+        <K8sLabelsSection title={t('k8sResources.scDetail.parameters', { defaultValue: 'Parameters' })} map={sc.parameters} />
         <StorageClassBoundPvcs clusterId={selectedClusterId} scName={sc.name} />
-        <KVBadgeBlock title={t('namespaces.columns.labels')} map={sc.labels} />
-        <KVBadgeBlock title={t('namespaces.detail.annotations')} map={sc.annotations} />
+        <K8sLabelsSection title={t('namespaces.columns.labels')} map={sc.labels} />
+        <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={sc.annotations} />
       </ResourceSummaryWithEvents>
     );
   };

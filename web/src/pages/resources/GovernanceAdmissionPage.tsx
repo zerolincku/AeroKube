@@ -23,28 +23,14 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
   AutoRefreshControl, BatchActionBar, ClusterOnlySelector, ConfirmDeleteDialog,
-  K8sDataTable, OverflowPillList, RowInspectDeleteActions, SearchInput,
-  YamlDetailSheet, type AutoRefreshInterval, type K8sColumn,
+  K8sAnnotationsSection, K8sDataTable, K8sLabelsSection, OverflowPillList, RowInspectDeleteActions,
+  SearchInput, YamlDetailSheet, type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
-
-function KVBlock({ title, map }: { title: string; map?: Record<string, string> }) {
-  const entries = Object.entries(map ?? {});
-  return (
-    <div className="space-y-1.5">
-      <div className="text-xs font-semibold text-muted-foreground">{title}</div>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : entries.map(([k, v]) => (
-          <Badge key={k} variant="outline" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px] font-normal">{k}={v}</Badge>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 // ---- Quotas & LimitRanges Page ----
 
@@ -289,8 +275,8 @@ export function QuotasLimitsPage() {
                     </div>
                   ))}
                 </div>
-                <KVBlock title={t('namespaces.columns.labels')} map={rq.labels} />
-                <KVBlock title={t('namespaces.detail.annotations')} map={rq.annotations} />
+                <K8sLabelsSection title={t('namespaces.columns.labels')} map={rq.labels} />
+                <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={rq.annotations} />
               </div>
             );
           }
@@ -308,8 +294,8 @@ export function QuotasLimitsPage() {
                   </div>
                 </div>
               ))}
-              <KVBlock title={t('namespaces.columns.labels')} map={lr.labels} />
-              <KVBlock title={t('namespaces.detail.annotations')} map={lr.annotations} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={lr.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={lr.annotations} />
             </div>
           );
         }}
@@ -574,8 +560,8 @@ export function ClusterGovernancePage() {
             <div><dt className="text-muted-foreground">GlobalDefault</dt><dd className="mt-1">{pc.global_default ? t('rbac.audit.yes') : t('rbac.audit.no')}</dd></div>
             {pc.description && <div className="sm:col-span-3"><dt className="text-muted-foreground">{t('clusters.form.description')}</dt><dd className="mt-1">{pc.description}</dd></div>}
           </dl>
-          <KVBlock title={t('namespaces.columns.labels')} map={pc.labels} />
-          <KVBlock title={t('namespaces.detail.annotations')} map={pc.annotations} />
+          <K8sLabelsSection title={t('namespaces.columns.labels')} map={pc.labels} />
+          <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={pc.annotations} />
         </div>
       );
     }
@@ -588,9 +574,9 @@ export function ClusterGovernancePage() {
             <div><dt className="text-muted-foreground">Overhead CPU</dt><dd className="mt-1 font-mono">{rc.overhead_cpu || '—'}</dd></div>
             <div><dt className="text-muted-foreground">Overhead Memory</dt><dd className="mt-1 font-mono">{rc.overhead_memory || '—'}</dd></div>
           </dl>
-          <KVBlock title="NodeSelector" map={rc.node_selector} />
-          <KVBlock title={t('namespaces.columns.labels')} map={rc.labels} />
-          <KVBlock title={t('namespaces.detail.annotations')} map={rc.annotations} />
+          <K8sLabelsSection title="NodeSelector" map={rc.node_selector} />
+          <K8sLabelsSection title={t('namespaces.columns.labels')} map={rc.labels} />
+          <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={rc.annotations} />
         </div>
       );
     }
@@ -604,8 +590,8 @@ export function ClusterGovernancePage() {
             <div><dt className="text-muted-foreground">Acquire Time</dt><dd className="mt-1">{formatDateTime(l.acquire_time)}</dd></div>
             <div><dt className="text-muted-foreground">{t('governance.lease.renewTime', { defaultValue: 'Renew Time' })}</dt><dd className="mt-1">{formatDateTime(l.renew_time)}</dd></div>
           </dl>
-          <KVBlock title={t('namespaces.columns.labels')} map={l.labels} />
-          <KVBlock title={t('namespaces.detail.annotations')} map={l.annotations} />
+          <K8sLabelsSection title={t('namespaces.columns.labels')} map={l.labels} />
+          <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={l.annotations} />
         </div>
       );
     }
@@ -629,8 +615,8 @@ export function ClusterGovernancePage() {
             </div>
           ))}
         </div>
-        <KVBlock title={t('namespaces.columns.labels')} map={w.labels} />
-        <KVBlock title={t('namespaces.detail.annotations')} map={w.annotations} />
+        <K8sLabelsSection title={t('namespaces.columns.labels')} map={w.labels} />
+        <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={w.annotations} />
       </div>
     );
   };

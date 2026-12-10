@@ -23,8 +23,8 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
   AutoRefreshControl, BatchActionBar, ClusterOnlySelector, ConfirmDeleteDialog,
-  K8sDataTable, RowInspectDeleteActions, SearchInput, SelectFilter,
-  YamlDetailSheet, type AutoRefreshInterval, type K8sColumn,
+  K8sAnnotationsSection, K8sDataTable, K8sLabelsSection, RowInspectDeleteActions, SearchInput,
+  SelectFilter, YamlDetailSheet, type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -35,20 +35,6 @@ import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 
 type SnapshotTab = 'volumesnapshots' | 'volumesnapshotclasses';
-
-function KVBlock({ title, map }: { title: string; map?: Record<string, string> }) {
-  const entries = Object.entries(map ?? {});
-  return (
-    <div className="space-y-1.5">
-      <div className="text-xs font-semibold text-muted-foreground">{title}</div>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : entries.map(([k, v]) => (
-          <Badge key={k} variant="outline" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px] font-normal">{k}={v}</Badge>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 // ---- PV List Page ----
 
@@ -269,8 +255,8 @@ export function PVListPage() {
               <div><dt className="text-muted-foreground">{t('k8sResources.scDetail.mountOptions', { defaultValue: 'Mount Options' })}</dt><dd className="mt-1 font-mono">{pv.mount_options?.join(', ') || '—'}</dd></div>
               {pv.reason && <div><dt className="text-muted-foreground">Reason</dt><dd className="mt-1 font-mono">{pv.reason}</dd></div>}
             </dl>
-            <KVBlock title={t('namespaces.columns.labels')} map={pv.labels} />
-            <KVBlock title={t('namespaces.detail.annotations')} map={pv.annotations} />
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={pv.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={pv.annotations} />
           </div>
         )}
         onOpenChange={(o) => { if (!o) setInspectName(null); }}
@@ -597,8 +583,8 @@ export function VolumeSnapshotListPage() {
                   <div><dt className="text-muted-foreground">{t('workloads.columns.createdAt')}</dt><dd className="mt-1">{formatDateTime(v.creation_time || v.created_at)}</dd></div>
                   {v.error_message && <div className="sm:col-span-3 text-destructive">{v.error_message}</div>}
                 </dl>
-                <KVBlock title={t('namespaces.columns.labels')} map={v.labels} />
-                <KVBlock title={t('namespaces.detail.annotations')} map={v.annotations} />
+                <K8sLabelsSection title={t('namespaces.columns.labels')} map={v.labels} />
+                <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={v.annotations} />
               </div>
             );
           }
@@ -610,9 +596,9 @@ export function VolumeSnapshotListPage() {
                 <div><dt className="text-muted-foreground">{t('storageExt.snapshot.deletionPolicy', { defaultValue: 'Deletion Policy' })}</dt><dd className="mt-1 font-mono">{c.deletion_policy}</dd></div>
                 <div><dt className="text-muted-foreground">{t('k8sResources.scDefault')}</dt><dd className="mt-1">{c.is_default ? t('rbac.audit.yes') : t('rbac.audit.no')}</dd></div>
               </dl>
-              <KVBlock title={t('k8sResources.scDetail.parameters', { defaultValue: 'Parameters' })} map={c.parameters} />
-              <KVBlock title={t('namespaces.columns.labels')} map={c.labels} />
-              <KVBlock title={t('namespaces.detail.annotations')} map={c.annotations} />
+              <K8sLabelsSection title={t('k8sResources.scDetail.parameters', { defaultValue: 'Parameters' })} map={c.parameters} />
+              <K8sLabelsSection title={t('namespaces.columns.labels')} map={c.labels} />
+              <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={c.annotations} />
             </div>
           );
         }}
@@ -823,8 +809,8 @@ export function CSIDriverListPage() {
               <div><dt className="text-muted-foreground">RequiresRepublish</dt><dd className="mt-1">{d.requires_republish ? t('rbac.audit.yes') : t('rbac.audit.no')}</dd></div>
               <div><dt className="text-muted-foreground">SELinuxMount</dt><dd className="mt-1">{d.selinux_mount ? t('rbac.audit.yes') : t('rbac.audit.no')}</dd></div>
             </dl>
-            <KVBlock title={t('namespaces.columns.labels')} map={d.labels} />
-            <KVBlock title={t('namespaces.detail.annotations')} map={d.annotations} />
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
           </div>
         )}
         onOpenChange={(o) => { if (!o) setInspectName(null); }}

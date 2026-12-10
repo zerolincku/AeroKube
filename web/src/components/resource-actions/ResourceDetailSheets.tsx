@@ -20,7 +20,7 @@ import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatBytes, formatDateTime } from '@/lib/format';
-import { EventsListPanel, QuickActionButton } from '@/components/k8s/K8sPrimitives';
+import { EventsListPanel, K8sAnnotationsSection, K8sLabelsSection, QuickActionButton } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -352,20 +352,6 @@ function RouterJumpButton({
     <button type="button" title={title} onClick={() => navigate(to)} className={className}>
       {children}
     </button>
-  );
-}
-
-function KVBadgeSection({ title, map, variant }: { title: string; map: Record<string, string>; variant: 'secondary' | 'outline' }) {
-  const entries = Object.entries(map);
-  return (
-    <div className="space-y-2">
-      <h3 className="text-xs font-semibold text-muted-foreground">{title}</h3>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : entries.map(([k, v]) => (
-          <Badge key={k} variant={variant} className={`font-mono text-[11px] ${variant === 'outline' ? 'max-w-full truncate' : ''}`}>{k}={v}</Badge>
-        ))}
-      </div>
-    </div>
   );
 }
 
@@ -831,7 +817,7 @@ function ResourceDetailBody({
                   )}
                 </div>
 
-                <KVBadgeSection title={t('k8sResources.serviceColumns.selector')} map={service.selector ?? {}} variant="secondary" />
+                <K8sLabelsSection title={t('k8sResources.serviceColumns.selector')} map={service.selector} />
 
                 <div className="space-y-2.5">
                   <h3 className="text-sm font-semibold">{t('k8sResources.detail.endpoints', { count: service.endpoints.length })}</h3>
@@ -907,8 +893,8 @@ function ResourceDetailBody({
                   )}
                 </div>
 
-                <KVBadgeSection title={t('namespaces.columns.labels')} map={service.labels ?? {}} variant="secondary" />
-                <KVBadgeSection title={t('namespaces.detail.annotations')} map={service.annotations ?? {}} variant="outline" />
+                <K8sLabelsSection title={t('namespaces.columns.labels')} map={service.labels} />
+                <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={service.annotations} />
               </>
             )}
 
@@ -1015,8 +1001,8 @@ function ResourceDetailBody({
                   )}
                 </div>
 
-                <KVBadgeSection title={t('namespaces.columns.labels')} map={configMap.labels ?? {}} variant="secondary" />
-                <KVBadgeSection title={t('namespaces.detail.annotations')} map={configMap.annotations ?? {}} variant="outline" />
+                <K8sLabelsSection title={t('namespaces.columns.labels')} map={configMap.labels} />
+                <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={configMap.annotations} />
               </div>
             )}
 
@@ -1189,8 +1175,8 @@ function ResourceDetailBody({
                   </div>
                 )}
 
-                <KVBadgeSection title={t('namespaces.columns.labels')} map={secret.labels ?? {}} variant="secondary" />
-                <KVBadgeSection title={t('namespaces.detail.annotations')} map={secret.annotations ?? {}} variant="outline" />
+                <K8sLabelsSection title={t('namespaces.columns.labels')} map={secret.labels} />
+                <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={secret.annotations} />
               </div>
             )}
           </TabsContent>

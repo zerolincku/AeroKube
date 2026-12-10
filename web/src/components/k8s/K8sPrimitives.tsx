@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowDown, ArrowUp, ArrowUpDown, Clock, Eye, Network, RefreshCw, Search, Sparkles, Trash2, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, Clock, Copy, Eye, Lock, Network, Pencil, Plus, RefreshCw, Search, Sparkles, Trash2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { Cluster } from '@/api/modules/clusters';
 import { YamlEditorWithDiff } from '@/components/resource-actions/YamlEditorWithDiff';
@@ -800,5 +800,203 @@ export function TopologyDialog({
         )}
       </DialogContent>
     </Dialog>
+  );
+}
+
+function tryFormatAnnotationJson(raw: string): string {
+  const trimmed = raw.trim();
+  if ((!trimmed.startsWith('{') && !trimmed.startsWith('[')) || trimmed.length < 2) {
+    return raw;
+  }
+  try {
+    return JSON.stringify(JSON.parse(trimmed), null, 2);
+  } catch {
+    return raw;
+  }
+}
+
+export function K8sLabelsSection({
+  title,
+  map,
+  isProtectedKey,
+}: {
+  title: string;
+  map?: Record<string, string>;
+  isProtectedKey?: (key: string) => boolean;
+}) {
+  const entries = Object.entries(map ?? {}).sort(([a], [b]) => a.localeCompare(b));
+  return (
+    <div className="space-y-2">
+      <h3 className="text-xs font-semibold text-muted-foreground">{title}</h3>
+      <div className="flex flex-wrap gap-1.5">
+        {entries.length === 0 ? (
+          <span className="text-xs text-muted-foreground">—</span>
+        ) : (
+          entries.map(([k, v]) => (
+            <span
+              key={k}
+              className="inline-flex max-w-full items-center gap-1 break-all rounded-md bg-secondary px-2 py-0.5 font-mono text-[11px] leading-snug text-secondary-foreground"
+            >
+              {isProtectedKey?.(k) && <Lock className="h-2.5 w-2.5 shrink-0 text-amber-500" />}
+              <span>{k}={v}</span>
+            </span>
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+export function K8sAnnotationsSection({
+  title,
+  map,
+  canEdit,
+  onSaveAnnotations,
+}: {
+  title: string;
+  map?: Record<string, string>;
+  canEdit?: boolean;
+  onSaveAnnotations?: (next: Record<string, string>) => Promise<void>;
+}) {
+  const { t } = useTranslation();
+  const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [editing, setEditing] = useState(false);
+  const [rows, setRows] = useState<Array<{ key: string; value: string }>>([]);
+  const [saving, setSaving] = useState(false);
+  const entries = Object.entries(map ?? {}).sort(([a], [b]) => a.localeCompare(b));
+
+  const toggleExpand = (key: string) => {
+    setExpandedKeys((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const handleCopy = async (key: string, value: string) => {
+    await navigator.clipboard.writeText(value);
+    setCopiedKey(key);
+    toast.success(t('nodes.detail.valueCopied'));
+    window.setTimeout(() => setCopiedKey((cur) => (cur === key ? null : cur)), 1500);
+  };
+
+  const startEdit = () => {
+    setRows(entries.map(([key, value]) => ({ key, value })));
+    setEditing(true);
+  };
+
+  const handleSave = async () => {
+    if (!onSaveAnnotations) return;
+    setSaving(true);
+    try {
+      const next: Record<string, string> = {};
+      rows.forEach((r) => {
+        if (r.key.trim()) next[r.key.trim()] = r.value;
+      });
+      await onSaveAnnotations(next);
+      setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <h3 className="text-xs font-semibold text-muted-foreground">{title}</h3>
+        {canEdit && onSaveAnnotations && !editing && (
+          <Button type="button" variant="outline" size="sm" className="h-6 px-2 text-[11px]" onClick={startEdit}>
+            <Pencil className="mr-1 h-3 w-3" />
+            {t('nodes.detail.editAnnotations', { defaultValue: 'Edit Annotations' })}
+          </Button>
+        )}
+      </div>
+      {editing ? (
+        <div className="space-y-2 rounded-lg border p-3">
+          <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+            {rows.map((row, idx) => (
+              <div key={idx} className="grid grid-cols-12 items-center gap-2">
+                <Input
+                  value={row.key}
+                  onChange={(e) => setRows((p) => p.map((x, i) => (i === idx ? { ...x, key: e.target.value } : x)))}
+                  placeholder="Key"
+                  className="col-span-5 font-mono text-xs"
+                />
+                <Input
+                  value={row.value}
+                  onChange={(e) => setRows((p) => p.map((x, i) => (i === idx ? { ...x, value: e.target.value } : x)))}
+                  placeholder="Value"
+                  className="col-span-6 font-mono text-xs"
+                />
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon"
+                  className="col-span-1 h-8 w-8 text-destructive"
+                  onClick={() => setRows((p) => p.filter((_, i) => i !== idx))}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </Button>
+              </div>
+            ))}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <Button type="button" variant="outline" size="sm" className="h-7 text-xs" onClick={() => setRows((p) => [...p, { key: '', value: '' }])}>
+              <Plus className="mr-1 h-3.5 w-3.5" />{t('nodes.metaDialog.addAnnotation', { defaultValue: 'Add Annotation' })}
+            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="outline" size="sm" className="h-7 text-xs" disabled={saving} onClick={() => setEditing(false)}>
+                {t('common.actions.cancel')}
+              </Button>
+              <Button type="button" size="sm" className="h-7 text-xs" disabled={saving} onClick={() => void handleSave()}>
+                {t('common.actions.saveChanges')}
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : entries.length === 0 ? (
+        <span className="text-xs text-muted-foreground">—</span>
+      ) : (
+        <div className="divide-y rounded-lg border">
+          {entries.map(([k, v]) => {
+            const isLong = v.length > 140 || v.includes('\n');
+            const expanded = Boolean(expandedKeys[k]);
+            const displayValue = expanded ? tryFormatAnnotationJson(v) : v;
+            return (
+              <div key={k} className="space-y-1.5 px-3 py-2 text-xs">
+                <div className="flex items-start justify-between gap-2">
+                  <span className="break-all font-mono text-[11px] font-medium text-foreground">{k}</span>
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    {isLong && (
+                      <button
+                        type="button"
+                        className="text-[11px] font-medium text-primary hover:underline"
+                        onClick={() => toggleExpand(k)}
+                      >
+                        {expanded ? t('nodes.detail.collapse') : t('nodes.detail.expand')}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      title={t('nodes.detail.copyValue')}
+                      aria-label={t('nodes.detail.copyValue')}
+                      className="rounded p-0.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                      onClick={() => void handleCopy(k, v)}
+                    >
+                      {copiedKey === k ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                    </button>
+                  </div>
+                </div>
+                <div
+                  className={cn(
+                    'break-all whitespace-pre-wrap rounded bg-muted/40 px-2 py-1 font-mono text-[11px] leading-relaxed text-muted-foreground',
+                    isLong && !expanded && 'line-clamp-2',
+                  )}
+                >
+                  {displayValue || '—'}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
   );
 }

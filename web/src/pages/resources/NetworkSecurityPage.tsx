@@ -23,8 +23,8 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
   AutoRefreshControl, BatchActionBar, ClusterOnlySelector, ConfirmDeleteDialog,
-  K8sDataTable, RowInspectDeleteActions, SearchInput, YamlDetailSheet,
-  type AutoRefreshInterval, type K8sColumn,
+  K8sAnnotationsSection, K8sDataTable, K8sLabelsSection, RowInspectDeleteActions, SearchInput,
+  YamlDetailSheet, type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -32,20 +32,6 @@ import { Card } from '@/components/ui/card';
 import { StatusBadge } from '@/components/ui/status-badge';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
-
-function KVBlock({ title, map }: { title: string; map?: Record<string, string> }) {
-  const entries = Object.entries(map ?? {});
-  return (
-    <div className="space-y-1.5">
-      <div className="text-xs font-semibold text-muted-foreground">{title}</div>
-      <div className="flex flex-wrap gap-1.5">
-        {entries.length === 0 ? <span className="text-xs text-muted-foreground">—</span> : entries.map(([k, v]) => (
-          <Badge key={k} variant="outline" className="h-auto max-w-full py-0.5 break-all whitespace-normal font-mono text-[11px] font-normal">{k}={v}</Badge>
-        ))}
-      </div>
-    </div>
-  );
-}
 
 // ---- NetworkPolicy List Page ----
 
@@ -241,8 +227,8 @@ export function NetworkPolicyListPage() {
                 </div>
               );
             })}
-            <KVBlock title={t('namespaces.columns.labels')} map={np.labels} />
-            <KVBlock title={t('namespaces.detail.annotations')} map={np.annotations} />
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={np.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={np.annotations} />
           </div>
         )}
         onOpenChange={(o) => { if (!o) setInspectTarget(null); }}
@@ -455,8 +441,8 @@ export function IngressClassListPage() {
               <div><dt className="text-muted-foreground">{t('k8sResources.scDefault')}</dt><dd className="mt-1">{ic.is_default ? t('rbac.audit.yes') : t('rbac.audit.no')}</dd></div>
               <div className="sm:col-span-2"><dt className="text-muted-foreground">{t('netSec.ingressClass.parameters', { defaultValue: 'Parameters' })}</dt><dd className="mt-1 font-mono">{ic.parameters_name ? `${ic.parameters_kind || ''}/${ic.parameters_name}${ic.parameters_namespace ? ` (${ic.parameters_namespace})` : ''}` : '—'}</dd></div>
             </dl>
-            <KVBlock title={t('namespaces.columns.labels')} map={ic.labels} />
-            <KVBlock title={t('namespaces.detail.annotations')} map={ic.annotations} />
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={ic.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={ic.annotations} />
           </div>
         )}
         onOpenChange={(o) => { if (!o) setInspectName(null); }}
@@ -658,8 +644,8 @@ export function EndpointSliceListPage() {
                 ))}
               </div>
             </div>
-            <KVBlock title={t('namespaces.columns.labels')} map={es.labels} />
-            <KVBlock title={t('namespaces.detail.annotations')} map={es.annotations} />
+            <K8sLabelsSection title={t('namespaces.columns.labels')} map={es.labels} />
+            <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={es.annotations} />
           </div>
         )}
         onOpenChange={(o) => { if (!o) setInspectTarget(null); }}
