@@ -53,16 +53,17 @@ var (
 type (
 	// QuotaConfig 定义命名空间级资源配额与容器默认限制输入/输出参数。
 	QuotaConfig struct {
-		Enabled           bool   `json:"enabled"`
-		CPURequest        string `json:"cpu_request,omitempty"`
-		CPULimit          string `json:"cpu_limit,omitempty"`
-		MemoryRequest     string `json:"memory_request,omitempty"`
-		MemoryLimit       string `json:"memory_limit,omitempty"`
-		PodLimit          int64  `json:"pod_limit,omitempty"`
-		DefaultCPURequest string `json:"default_cpu_request,omitempty"`
-		DefaultCPULimit   string `json:"default_cpu_limit,omitempty"`
-		DefaultMemRequest string `json:"default_memory_request,omitempty"`
-		DefaultMemLimit   string `json:"default_memory_limit,omitempty"`
+		Enabled           bool              `json:"enabled"`
+		CPURequest        string            `json:"cpu_request,omitempty"`
+		CPULimit          string            `json:"cpu_limit,omitempty"`
+		MemoryRequest     string            `json:"memory_request,omitempty"`
+		MemoryLimit       string            `json:"memory_limit,omitempty"`
+		PodLimit          int64             `json:"pod_limit,omitempty"`
+		DefaultCPURequest string            `json:"default_cpu_request,omitempty"`
+		DefaultCPULimit   string            `json:"default_cpu_limit,omitempty"`
+		DefaultMemRequest string            `json:"default_memory_request,omitempty"`
+		DefaultMemLimit   string            `json:"default_memory_limit,omitempty"`
+		ExtendedHard      map[string]string `json:"extended_hard,omitempty"`
 	}
 	// QuotaUsageSummary 汇总命名空间下 ResourceQuota 的配额上限与实时已用量。
 	QuotaUsageSummary struct {
@@ -786,6 +787,22 @@ func buildManagedQuotaObjects(ns string, cfg QuotaConfig) (*corev1.ResourceQuota
 	}
 	if cfg.PodLimit > 0 {
 		hard[corev1.ResourcePods] = *resource.NewQuantity(cfg.PodLimit, resource.DecimalSI)
+	}
+	for rawKey, rawVal := range cfg.ExtendedHard {
+		k := strings.TrimSpace(rawKey)
+		v := strings.TrimSpace(rawVal)
+		if k == "" || v == "" {
+			continue
+		}
+		resName := corev1.ResourceName(k)
+		if isManagedCoreQuotaKey(resName) {
+			continue
+		}
+		q, err := resource.ParseQuantity(v)
+		if err != nil || q.Sign() <= 0 {
+			return nil, nil, fmt.Errorf("%w: %s=%q", ErrInvalidResourceQuantity, k, rawVal)
+		}
+		hard[resName] = q
 	}
 	for _, c := range []struct {
 		rl, ll     corev1.ResourceList

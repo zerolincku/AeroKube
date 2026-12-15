@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
@@ -60,10 +62,32 @@ type (
 		StartedAt            *time.Time                `json:"started_at,omitempty"`
 		ContainerID          string                    `json:"container_id,omitempty"`
 		LastTerminationState *ContainerTerminationInfo `json:"last_termination_state,omitempty"`
-		CPURequestMilli      int64                     `json:"cpu_request_milli,omitempty"`
-		CPULimitMilli        int64                     `json:"cpu_limit_milli,omitempty"`
-		MemoryRequestBytes   int64                     `json:"memory_request_bytes,omitempty"`
-		MemoryLimitBytes     int64                     `json:"memory_limit_bytes,omitempty"`
+		CPURequestMilli         int64                     `json:"cpu_request_milli,omitempty"`
+		CPULimitMilli           int64                     `json:"cpu_limit_milli,omitempty"`
+		MemoryRequestBytes      int64                     `json:"memory_request_bytes,omitempty"`
+		MemoryLimitBytes        int64                     `json:"memory_limit_bytes,omitempty"`
+		EphemeralStorageRequest string                    `json:"ephemeral_storage_request,omitempty"`
+		EphemeralStorageLimit   string                    `json:"ephemeral_storage_limit,omitempty"`
+		ExtendedRequests        map[string]string         `json:"extended_requests,omitempty"`
+		ExtendedLimits          map[string]string         `json:"extended_limits,omitempty"`
+	}
+	// PodNetworkInterface 描述 Multus / CNI 附加网络接口状态。
+	PodNetworkInterface struct {
+		Name      string   `json:"name"`
+		Interface string   `json:"interface,omitempty"`
+		IPs       []string `json:"ips,omitempty"`
+		MAC       string   `json:"mac,omitempty"`
+		Default   bool     `json:"default,omitempty"`
+		PCIAddr   string   `json:"pci_address,omitempty"`
+	}
+	// PodNetworkInfo 描述 Pod 级网络配置、带宽限速与多网卡信息。
+	PodNetworkInfo struct {
+		HostNetwork       bool                  `json:"host_network,omitempty"`
+		DNSPolicy         string                `json:"dns_policy,omitempty"`
+		IngressBandwidth  string                `json:"ingress_bandwidth,omitempty"`
+		EgressBandwidth   string                `json:"egress_bandwidth,omitempty"`
+		RequestedNetworks []string              `json:"requested_networks,omitempty"`
+		Interfaces        []PodNetworkInterface `json:"interfaces,omitempty"`
 	}
 	// PodSummary 表示 Pod 列表项。
 	PodSummary struct {
@@ -84,6 +108,8 @@ type (
 		CPULimitMilli      int64                `json:"cpu_limit_milli"`
 		MemoryRequestBytes int64                `json:"memory_request_bytes"`
 		MemoryLimitBytes   int64                `json:"memory_limit_bytes"`
+		ExtendedRequests   map[string]string    `json:"extended_requests,omitempty"`
+		ExtendedLimits     map[string]string    `json:"extended_limits,omitempty"`
 		Containers         []PodContainerStatus `json:"containers"`
 		Labels             map[string]string    `json:"labels"`
 		CreatedAt          time.Time            `json:"created_at"`
@@ -97,6 +123,7 @@ type (
 		Message             string               `json:"message,omitempty"`
 		PodIPs              []string             `json:"pod_ips,omitempty"`
 		HostIPs             []string             `json:"host_ips,omitempty"`
+		NetworkInfo         *PodNetworkInfo      `json:"network_info,omitempty"`
 		StartTime           *time.Time           `json:"start_time,omitempty"`
 		DeletionTimestamp   *time.Time           `json:"deletion_timestamp,omitempty"`
 		Finalizers          []string             `json:"finalizers,omitempty"`
@@ -244,6 +271,7 @@ func buildPodDetail(pod *corev1.Pod, y string) PodDetail {
 		Message:             pod.Status.Message,
 		PodIPs:              podIPs,
 		HostIPs:             hostIPs,
+		NetworkInfo:         extractPodNetworkInfo(pod),
 		StartTime:           metaTimePtr(pod.Status.StartTime),
 		DeletionTimestamp:   metaTimePtr(pod.DeletionTimestamp),
 		Finalizers:          slices.Clone(pod.Finalizers),
@@ -491,6 +519,10 @@ func toPodSummary(pod *corev1.Pod) PodSummary {
 			}
 			item.CPURequestMilli, item.CPULimitMilli = qtyLookup(c.Resources.Requests, true, corev1.ResourceCPU), qtyLookup(c.Resources.Limits, true, corev1.ResourceCPU)
 			item.MemoryRequestBytes, item.MemoryLimitBytes = qtyLookup(c.Resources.Requests, false, corev1.ResourceMemory), qtyLookup(c.Resources.Limits, false, corev1.ResourceMemory)
+			item.EphemeralStorageRequest = quantityString(c.Resources.Requests, corev1.ResourceEphemeralStorage)
+			item.EphemeralStorageLimit = quantityString(c.Resources.Limits, corev1.ResourceEphemeralStorage)
+			item.ExtendedRequests = extractExtendedResources(c.Resources.Requests)
+			item.ExtendedLimits = extractExtendedResources(c.Resources.Limits)
 			if !g.isInit {
 				totalCPUReq, totalCPULim, totalMemReq, totalMemLim = totalCPUReq+item.CPURequestMilli, totalCPULim+item.CPULimitMilli, totalMemReq+item.MemoryRequestBytes, totalMemLim+item.MemoryLimitBytes
 				readyCount += cond(item.Ready, 1, 0)
@@ -507,7 +539,147 @@ func toPodSummary(pod *corev1.Pod) PodSummary {
 			}
 		}
 	}
-	return PodSummary{pod.Name, pod.Namespace, computePodDisplayStatus(pod), string(pod.Status.Phase), readyCount, len(pod.Spec.Containers), restarts, pod.Status.PodIP, pod.Status.HostIP, pod.Spec.NodeName, string(pod.Status.QOSClass), ownerKind, ownerName, totalCPUReq, totalCPULim, totalMemReq, totalMemLim, containers, copyStringMap(pod.Labels), pod.CreationTimestamp.Time}
+	extReq := quantitiesToStringMap(podExtendedRequests(pod))
+	extLim := quantitiesToStringMap(podExtendedLimits(pod))
+	return PodSummary{
+		Name: pod.Name, Namespace: pod.Namespace, Status: computePodDisplayStatus(pod), Phase: string(pod.Status.Phase),
+		ReadyContainers: readyCount, TotalContainers: len(pod.Spec.Containers), Restarts: restarts,
+		PodIP: pod.Status.PodIP, HostIP: pod.Status.HostIP, NodeName: pod.Spec.NodeName, QoSClass: string(pod.Status.QOSClass),
+		OwnerKind: ownerKind, OwnerName: ownerName,
+		CPURequestMilli: totalCPUReq, CPULimitMilli: totalCPULim, MemoryRequestBytes: totalMemReq, MemoryLimitBytes: totalMemLim,
+		ExtendedRequests: extReq, ExtendedLimits: extLim,
+		Containers: containers, Labels: copyStringMap(pod.Labels), CreatedAt: pod.CreationTimestamp.Time,
+	}
+}
+
+func podExtendedLimits(pod *corev1.Pod) map[string]resource.Quantity {
+	if pod == nil {
+		return nil
+	}
+	reg, side, maxInit := make(map[string]resource.Quantity), make(map[string]resource.Quantity), make(map[string]resource.Quantity)
+	addList := func(dst map[string]resource.Quantity, list corev1.ResourceList) {
+		for k, q := range list {
+			if isStandardNodeResource(k) || q.Sign() <= 0 {
+				continue
+			}
+			cur := dst[string(k)]
+			cur.Add(q)
+			dst[string(k)] = cur
+		}
+	}
+	for i := range pod.Spec.Containers {
+		addList(reg, pod.Spec.Containers[i].Resources.Limits)
+	}
+	for i := range pod.Spec.InitContainers {
+		c := &pod.Spec.InitContainers[i]
+		if c.RestartPolicy != nil && *c.RestartPolicy == corev1.ContainerRestartPolicyAlways {
+			addList(side, c.Resources.Limits)
+		} else {
+			for k, q := range c.Resources.Limits {
+				if isStandardNodeResource(k) || q.Sign() <= 0 {
+					continue
+				}
+				cand := side[string(k)]
+				cand.Add(q)
+				if cur, ok := maxInit[string(k)]; !ok || cand.Cmp(cur) > 0 {
+					maxInit[string(k)] = cand
+				}
+			}
+		}
+	}
+	out := make(map[string]resource.Quantity)
+	for k, q := range reg {
+		out[k] = q
+	}
+	for k, q := range side {
+		cur := out[k]
+		cur.Add(q)
+		out[k] = cur
+	}
+	for k, q := range maxInit {
+		if cur, ok := out[k]; !ok || q.Cmp(cur) > 0 {
+			out[k] = q
+		}
+	}
+	return out
+}
+
+func extractPodNetworkInfo(pod *corev1.Pod) *PodNetworkInfo {
+	if pod == nil {
+		return nil
+	}
+	info := &PodNetworkInfo{
+		HostNetwork: pod.Spec.HostNetwork,
+		DNSPolicy:   string(pod.Spec.DNSPolicy),
+	}
+	if pod.Annotations != nil {
+		info.IngressBandwidth = strings.TrimSpace(pod.Annotations["kubernetes.io/ingress-bandwidth"])
+		info.EgressBandwidth = strings.TrimSpace(pod.Annotations["kubernetes.io/egress-bandwidth"])
+		if rawNets := strings.TrimSpace(pod.Annotations["k8s.v1.cni.cncf.io/networks"]); rawNets != "" {
+			if strings.HasPrefix(rawNets, "[") {
+				var parsed []struct {
+					Name      string `json:"name"`
+					Namespace string `json:"namespace"`
+					Interface string `json:"interface"`
+				}
+				if err := json.Unmarshal([]byte(rawNets), &parsed); err == nil {
+					for _, n := range parsed {
+						label := strings.TrimSpace(n.Name)
+						if label == "" {
+							continue
+						}
+						if n.Namespace != "" {
+							label = n.Namespace + "/" + label
+						}
+						if n.Interface != "" {
+							label += "@" + n.Interface
+						}
+						info.RequestedNetworks = append(info.RequestedNetworks, label)
+					}
+				}
+			}
+			if len(info.RequestedNetworks) == 0 {
+				for _, part := range strings.Split(rawNets, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						info.RequestedNetworks = append(info.RequestedNetworks, p)
+					}
+				}
+			}
+		}
+		if rawStatus := strings.TrimSpace(pod.Annotations["k8s.v1.cni.cncf.io/network-status"]); rawStatus != "" {
+			var parsed []struct {
+				Name       string   `json:"name"`
+				Interface  string   `json:"interface"`
+				IPs        []string `json:"ips"`
+				MAC        string   `json:"mac"`
+				Default    bool     `json:"default"`
+				DeviceInfo *struct {
+					PCI *struct {
+						PCIAddress string `json:"pci-address"`
+					} `json:"pci"`
+				} `json:"device-info"`
+			}
+			if err := json.Unmarshal([]byte(rawStatus), &parsed); err == nil {
+				for _, iface := range parsed {
+					item := PodNetworkInterface{
+						Name:      iface.Name,
+						Interface: iface.Interface,
+						IPs:       iface.IPs,
+						MAC:       iface.MAC,
+						Default:   iface.Default,
+					}
+					if iface.DeviceInfo != nil && iface.DeviceInfo.PCI != nil {
+						item.PCIAddr = iface.DeviceInfo.PCI.PCIAddress
+					}
+					info.Interfaces = append(info.Interfaces, item)
+				}
+			}
+		}
+	}
+	if !info.HostNetwork && info.IngressBandwidth == "" && info.EgressBandwidth == "" && len(info.RequestedNetworks) == 0 && len(info.Interfaces) == 0 {
+		return nil
+	}
+	return info
 }
 func computePodDisplayStatus(pod *corev1.Pod) string {
 	if pod.DeletionTimestamp != nil {

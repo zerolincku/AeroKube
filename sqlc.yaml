@@ -17,6 +17,7 @@ sql:
       - "db/migrations/000018_create_async_tasks.up.sql"
       - "db/migrations/000019_add_ai_audit_and_permissions.up.sql"
       - "db/migrations/000020_create_ai_tables.up.sql"
+      - "db/migrations/000021_create_extended_resource_definitions.up.sql"
     queries: "db/queries"
     gen:
       go:

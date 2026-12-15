@@ -172,6 +172,8 @@ type (
 		EphemeralStorageRequest string                    `json:"ephemeral_storage_request,omitempty"`
 		EphemeralStorageLimit   string                    `json:"ephemeral_storage_limit,omitempty"`
 		GPULimit                string                    `json:"gpu_limit,omitempty"`
+		ExtendedRequests        map[string]string         `json:"extended_requests,omitempty"`
+		ExtendedLimits          map[string]string         `json:"extended_limits,omitempty"`
 	}
 	// WorkloadCondition 描述控制器最新的状态条件。
 	WorkloadCondition struct {
@@ -1929,6 +1931,8 @@ func extractWorkloadContainers(podSpec corev1.PodSpec) []WorkloadContainerSpec {
 				EphemeralStorageRequest: quantityString(c.Resources.Requests, corev1.ResourceEphemeralStorage),
 				EphemeralStorageLimit:   quantityString(c.Resources.Limits, corev1.ResourceEphemeralStorage),
 				GPULimit:                extractGPULimit(c.Resources.Limits),
+				ExtendedRequests:        extractExtendedResources(c.Resources.Requests),
+				ExtendedLimits:          extractExtendedResources(c.Resources.Limits),
 			})
 		}
 	}

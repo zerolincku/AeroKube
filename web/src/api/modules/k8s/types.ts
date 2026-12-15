@@ -111,6 +111,8 @@ export interface WorkloadContainerSpec {
   ephemeral_storage_request?: string;
   ephemeral_storage_limit?: string;
   gpu_limit?: string;
+  extended_requests?: Record<string, string>;
+  extended_limits?: Record<string, string>;
 }
 
 export interface K8sCondition { type: string; status: string; reason?: string; message?: string; }
@@ -191,6 +193,28 @@ export interface PodContainerStatus {
   cpu_limit_milli?: number;
   memory_request_bytes?: number;
   memory_limit_bytes?: number;
+  ephemeral_storage_request?: string;
+  ephemeral_storage_limit?: string;
+  extended_requests?: Record<string, string>;
+  extended_limits?: Record<string, string>;
+}
+
+export interface PodNetworkInterface {
+  name: string;
+  interface?: string;
+  ips?: string[];
+  mac?: string;
+  default?: boolean;
+  pci_address?: string;
+}
+
+export interface PodNetworkInfo {
+  host_network?: boolean;
+  dns_policy?: string;
+  ingress_bandwidth?: string;
+  egress_bandwidth?: string;
+  requested_networks?: string[];
+  interfaces?: PodNetworkInterface[];
 }
 
 export interface PodItem extends K8sNamespacedMeta {
@@ -198,6 +222,8 @@ export interface PodItem extends K8sNamespacedMeta {
   pod_ip: string; host_ip: string; node_name: string; qos_class: string;
   owner_kind?: string; owner_name?: string;
   cpu_request_milli?: number; cpu_limit_milli?: number; memory_request_bytes?: number; memory_limit_bytes?: number;
+  extended_requests?: Record<string, string>;
+  extended_limits?: Record<string, string>;
   containers: PodContainerStatus[];
 }
 
@@ -207,6 +233,7 @@ export type PodDetail = K8sDetail<PodItem, {
   message?: string;
   pod_ips?: string[];
   host_ips?: string[];
+  network_info?: PodNetworkInfo;
   start_time?: string;
   deletion_timestamp?: string;
   finalizers?: string[];

@@ -253,6 +253,11 @@ func (a *App) registerRoutes(r *gin.Engine) {
 	if a.appCtx != nil && a.pool != nil {
 		aiService.RecoverOrphanedRuns(a.appCtx)
 	}
+	var resourceCatalogStore service.ResourceCatalogStore
+	if a.pool != nil {
+		resourceCatalogStore = repository.NewResourceCatalogRepository(a.pool)
+	}
+	resourceCatalogService := service.NewResourceCatalogService(resourceCatalogStore)
 
 	r.GET("/healthz", func(c *gin.Context) { response.Success(c, gin.H{"status": "ok"}) })
 	r.GET("/readyz", func(c *gin.Context) {
@@ -303,5 +308,6 @@ func (a *App) registerRoutes(r *gin.Engine) {
 	handler.NewClusterHandler(clusterService).Register(standardAPI, auth, perm)
 	handler.NewTaskHandler(taskService).Register(standardAPI, auth, perm)
 	handler.NewAIHandler(aiService).Register(standardAPI, auth, perm)
+	handler.NewResourceCatalogHandler(resourceCatalogService).Register(standardAPI, auth, perm)
 	mcpServer.Register(api, auth, middleware.AISignature(aiSecret, model.ExecutionSourceMCP))
 }

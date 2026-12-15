@@ -149,6 +149,7 @@ func ToModelNamespaceExtended(d kubeclient.NamespaceExtendedDetail) model.Cluste
 		StorageLimitBytes: d.StorageLimitBytes,
 		StorageUsedBytes:  d.StorageUsedBytes,
 		ObjectCounts:      objCounts,
+		ExtendedQuotas:    mapSlice(d.ExtendedQuotas, func(x kubeclient.NamespaceExtendedQuota) model.NamespaceExtendedQuota { return model.NamespaceExtendedQuota(x) }),
 		GPULimit:          d.GPULimit,
 		GPUUsed:           d.GPUUsed,
 		QuotaScopes:       d.QuotaScopes,

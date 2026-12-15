@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { toast } from 'sonner';
-import { Bot, CheckCircle2, Loader2, Pencil, PlugZap, Plus, RefreshCw, ShieldCheck, Star, Trash2 } from 'lucide-react';
+import { Bot, CheckCircle2, Layers, Loader2, Pencil, PlugZap, Plus, RefreshCw, ShieldCheck, Star, Trash2 } from 'lucide-react';
 import { aiApi, type AIExecutionMode, type AIModelConfig, type AIModelConfigInput, type AIPolicyConfig } from '@/api/modules/ai';
+import { can } from '@/api/modules/rbac';
+import { useStore } from '@/store/useStore';
+import { ResourceCatalogPanel } from './ResourceCatalogPanel';
 import { normalizeApiError } from '@/api/error';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { Badge } from '@/components/ui/badge';
@@ -33,8 +36,12 @@ const AI_MODES: AIExecutionMode[] = ['read_only', 'approval', 'full'];
 
 export default function SystemSettingsPage() {
   const { t } = useTranslation();
+  const identity = useStore((s) => s.identity);
+  const canConfigAI = can(identity, 'ai.config.write');
+  const canConfigResources = can(identity, 'settings.resources.write');
+  const defaultTab = canConfigAI ? 'models' : 'resources';
   const [models, setModels] = useState<AIModelConfig[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(true);
+  const [modelsLoading, setModelsLoading] = useState(canConfigAI);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [policy, setPolicy] = useState<AIPolicyConfig>(DEFAULT_POLICY);
   const [policySaving, setPolicySaving] = useState(false);
@@ -48,6 +55,7 @@ export default function SystemSettingsPage() {
   const [deleting, setDeleting] = useState(false);
 
   const loadAll = useCallback(async (showSpinner = true) => {
+    if (!canConfigAI) { setModelsLoading(false); return; }
     if (showSpinner) { setModelsLoading(true); setModelsError(null); }
     try {
       const [modelsRes, policyRes] = await Promise.all([aiApi.listModels(), aiApi.getPolicy()]);
@@ -58,16 +66,17 @@ export default function SystemSettingsPage() {
     } finally {
       setModelsLoading(false);
     }
-  }, []);
+  }, [canConfigAI]);
 
   useEffect(() => {
+    if (!canConfigAI) return;
     let cancelled = false;
     void Promise.all([aiApi.listModels(), aiApi.getPolicy()])
       .then(([m, p]) => { if (!cancelled) { setModels(m.items ?? []); setPolicy(p); } })
       .catch((err) => { if (!cancelled) setModelsError(normalizeApiError(err).message); })
       .finally(() => { if (!cancelled) setModelsLoading(false); });
     return () => { cancelled = true; };
-  }, []);
+  }, [canConfigAI]);
 
   const openCreate = () => {
     setEditingModel(null);
@@ -179,10 +188,11 @@ export default function SystemSettingsPage() {
         </Button>
       </PageHeader>
 
-      <Tabs defaultValue="models" className="space-y-4">
+      <Tabs defaultValue={defaultTab} className="space-y-4">
         <TabsList>
-          <TabsTrigger value="models" className="gap-1.5"><Bot className="h-4 w-4" />{t('systemSettings.tabs.models')}</TabsTrigger>
-          <TabsTrigger value="policy" className="gap-1.5"><ShieldCheck className="h-4 w-4" />{t('systemSettings.tabs.policy')}</TabsTrigger>
+          {canConfigAI && <TabsTrigger value="models" className="gap-1.5"><Bot className="h-4 w-4" />{t('systemSettings.tabs.models')}</TabsTrigger>}
+          {canConfigAI && <TabsTrigger value="policy" className="gap-1.5"><ShieldCheck className="h-4 w-4" />{t('systemSettings.tabs.policy')}</TabsTrigger>}
+          {canConfigResources && <TabsTrigger value="resources" className="gap-1.5"><Layers className="h-4 w-4" />{t('systemSettings.tabs.resources', { defaultValue: 'Extended Resources' })}</TabsTrigger>}
         </TabsList>
 
         <TabsContent value="models" className="space-y-4">
@@ -307,6 +317,12 @@ export default function SystemSettingsPage() {
             </CardContent>
           </Card>
         </TabsContent>
+
+        {canConfigResources && (
+          <TabsContent value="resources" className="space-y-4">
+            <ResourceCatalogPanel />
+          </TabsContent>
+        )}
       </Tabs>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>

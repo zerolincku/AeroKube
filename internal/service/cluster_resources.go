@@ -912,6 +912,7 @@ func toModelPodItem(p kubeclient.PodSummary) model.PodItem {
 		ReadyContainers: p.ReadyContainers, TotalContainers: p.TotalContainers, Restarts: p.Restarts,
 		PodIP: p.PodIP, HostIP: p.HostIP, NodeName: p.NodeName, QoSClass: p.QoSClass, OwnerKind: p.OwnerKind, OwnerName: p.OwnerName,
 		CPURequestMilli: p.CPURequestMilli, CPULimitMilli: p.CPULimitMilli, MemoryRequestBytes: p.MemoryRequestBytes, MemoryLimitBytes: p.MemoryLimitBytes,
+		ExtendedRequests:   p.ExtendedRequests, ExtendedLimits: p.ExtendedLimits,
 		Containers:         mapSlice(p.Containers, ToModelPodContainerStatus),
 		Labels:             nonNilMap(p.Labels), CreatedAt: p.CreatedAt,
 	}

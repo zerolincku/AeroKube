@@ -111,7 +111,7 @@ pkg/outbox/             事务性 Outbox 消息发布器
 pkg/queue/              PGMQ / RabbitMQ 消息队列与 Topic 广播抽象
 web/                    AeroKube React 云管前端控制台
 docs/ai/                前后端 AI 协作与工程开发规范手册
-http/                   HTTP 接口联调示例（rbac.http / clusters.http / workloads.http / resources.http / governance.http / tasks.http / ai.http / health.http）
+http/                   HTTP 接口联调示例（rbac.http / clusters.http / workloads.http / resources.http / governance.http / tasks.http / ai.http / resource-catalog.http / health.http）
 ```
 
 ## 开发规范文档
@@ -123,7 +123,7 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
 
 ## 核心 API 索引
 
-完整请求示例见 [http/rbac.http](./http/rbac.http)、[http/clusters.http](./http/clusters.http)、[http/workloads.http](./http/workloads.http)、[http/resources.http](./http/resources.http) 与 [http/governance.http](./http/governance.http)：
+完整请求示例见 [http/rbac.http](./http/rbac.http)、[http/clusters.http](./http/clusters.http)、[http/workloads.http](./http/workloads.http)、[http/resources.http](./http/resources.http)、[http/governance.http](./http/governance.http) 与 [http/resource-catalog.http](./http/resource-catalog.http)：
 
 - **角色集群与命名空间数据权限**（`rbac.roles.read` / `rbac.roles.write`）
   - `GET / PUT /api/v1/rbac/roles/:roleId/cluster-scopes`：配置角色可读写/只读的集群与 Namespace 白名单（空规则默认不限范围，`superadmin` 始终不受限）
@@ -168,3 +168,6 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
 - **平台统一 MCP 接口与内置一体化 AI 自主运维助手**（`ai.use` / `ai.config.write`，详见 [docs/ai-agent架构与接口设计.md](./docs/ai-agent架构与接口设计.md) 与 [http/ai.http](./http/ai.http)）
   - `POST /api/v1/mcp`：平台 Streamable HTTP MCP Server，按当前用户 RBAC 权限动态裁剪暴露 **78** 个运维工具（覆盖集群健康诊断、跨命名空间/节点事件、节点排空预检、全类型工作负载与回滚/Job 运维、存储与快照、HPA/PDB/网络/Gateway API/K8s RBAC/准入治理、CRD、Helm Releases、多文档 YAML 预检与应用、SSH/Pod 文件与命令排查等），附带 `ToolAnnotations` 风险分级与 AI 审计标记（`execution_source=ai`）
   - 一体化内置于 `cmd/server`（共享主库 `aero_kube` + 裁剪版 Google ADK-Go + OpenAI 兼容协议模型适配 + 进程内直调 MCP）：提供 `/api/v1/ai/runtime`、`/api/v1/ai/sessions`、后台异步 `/runs` & SSE `/events`、对话内联审批 `/approvals/:id/decision`、以及系统配置页 `/config/models` 与 `/config/policy`
+- **扩展资源配置目录与异构资源全链路可视化**（`settings.resources.write`，详见 [http/resource-catalog.http](./http/resource-catalog.http)）
+  - PostgreSQL 持久化扩展资源目录（`extended_resource_definitions`），内置 48+ 国内外主流资源定义（覆盖 NVIDIA/AMD/Intel/华为昇腾/寒武纪/燧原/天数/摩尔线程/海光/沐曦/HAMi vGPU/ACK 共享 GPU/TKE qGPU/TPU/Neuron/Gaudi/FPGA 异构算力、RDMA/Mellanox/RoCE/SR-IOV/ENI/EFA/Multus 网络设备、大页内存、临时/本地存储），支持在系统配置页增删改、启停与一键恢复内置默认（`/api/v1/resource-catalog`）
+  - 贯通集群详情、节点列表（按需浮现异构汇总条与一键筛选）、节点详情（按分类分组的槽位格/进度条矩阵、节点标签自动识别卡型号、节点内 Pod 扩展占用透出）、Pod/工作负载详情（容器级全部扩展资源 Req/Lim 与网络带宽/Multus 多网卡视图）及命名空间配额（支持从目录快选配置任意扩展资源配额 `extended_hard` 并展示全量 `extended_quotas`）

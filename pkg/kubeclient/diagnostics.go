@@ -184,6 +184,12 @@ type (
 		Hard     int64  `json:"hard"`
 		Used     int64  `json:"used"`
 	}
+	// NamespaceExtendedQuota 描述 ResourceQuota 中扩展资源（GPU/NPU/RDMA/大页/临时存储等）的配额上限与已用量。
+	NamespaceExtendedQuota struct {
+		Resource string `json:"resource"`
+		Hard     string `json:"hard"`
+		Used     string `json:"used"`
+	}
 	// LimitRangeItem 描述 LimitRange 中的单条资源上下限配置。
 	LimitRangeItem struct {
 		LimitRangeName       string            `json:"limit_range_name"`
@@ -220,6 +226,7 @@ type (
 		StorageLimitBytes int64
 		StorageUsedBytes  int64
 		ObjectCounts      []NamespaceObjectCountQuota
+		ExtendedQuotas    []NamespaceExtendedQuota
 		GPULimit          int64
 		GPUUsed           int64
 		QuotaScopes       []string
@@ -235,6 +242,7 @@ type (
 		StorageLimitBytes int64                       `json:"storage_limit_bytes,omitempty"`
 		StorageUsedBytes  int64                       `json:"storage_used_bytes,omitempty"`
 		ObjectCounts      []NamespaceObjectCountQuota `json:"object_counts,omitempty"`
+		ExtendedQuotas    []NamespaceExtendedQuota    `json:"extended_quotas,omitempty"`
 		GPULimit          int64                       `json:"gpu_limit,omitempty"`
 		GPUUsed           int64                       `json:"gpu_used,omitempty"`
 		QuotaScopes       []string                    `json:"quota_scopes,omitempty"`
@@ -1326,7 +1334,14 @@ func SummarizeAllResourceQuotas(quotas []corev1.ResourceQuota) ExtendedQuotaSumm
 		hard int64
 		used int64
 	}
+	type extQuotaAgg struct {
+		hard    resource.Quantity
+		hasHard bool
+		used    resource.Quantity
+		hasUsed bool
+	}
 	objCounts := make(map[string]*countAgg)
+	extQuotas := make(map[string]*extQuotaAgg)
 	scopeSet := make(map[string]bool)
 
 	for i := range quotas {
@@ -1357,30 +1372,54 @@ func SummarizeAllResourceQuotas(quotas []corev1.ResourceQuota) ExtendedQuotaSumm
 		}
 
 		for resName, qty := range hard {
-			if !isObjectCountQuotaResource(resName) {
+			if isObjectCountQuotaResource(resName) {
+				k := string(resName)
+				agg := objCounts[k]
+				if agg == nil {
+					agg = &countAgg{}
+					objCounts[k] = agg
+				}
+				if val := qty.Value(); val > 0 && (agg.hard <= 0 || val < agg.hard) {
+					agg.hard = val
+				}
 				continue
 			}
-			k := string(resName)
-			agg := objCounts[k]
-			if agg == nil {
-				agg = &countAgg{}
-				objCounts[k] = agg
-			}
-			if val := qty.Value(); val > 0 && (agg.hard <= 0 || val < agg.hard) {
-				agg.hard = val
+			if !isStandardQuotaResource(resName) && qty.Sign() > 0 {
+				k := string(resName)
+				agg := extQuotas[k]
+				if agg == nil {
+					agg = &extQuotaAgg{}
+					extQuotas[k] = agg
+				}
+				if !agg.hasHard || qty.Cmp(agg.hard) < 0 {
+					agg.hard = qty.DeepCopy()
+					agg.hasHard = true
+				}
 			}
 		}
 		for resName, qty := range used {
-			if !isObjectCountQuotaResource(resName) {
+			if isObjectCountQuotaResource(resName) {
+				k := string(resName)
+				agg := objCounts[k]
+				if agg == nil {
+					agg = &countAgg{}
+					objCounts[k] = agg
+				}
+				agg.used = max(agg.used, qty.Value())
 				continue
 			}
-			k := string(resName)
-			agg := objCounts[k]
-			if agg == nil {
-				agg = &countAgg{}
-				objCounts[k] = agg
+			if !isStandardQuotaResource(resName) {
+				k := string(resName)
+				agg := extQuotas[k]
+				if agg == nil {
+					agg = &extQuotaAgg{}
+					extQuotas[k] = agg
+				}
+				if !agg.hasUsed || qty.Cmp(agg.used) > 0 {
+					agg.used = qty.DeepCopy()
+					agg.hasUsed = true
+				}
 			}
-			agg.used = max(agg.used, qty.Value())
 		}
 	}
 
@@ -1398,10 +1437,52 @@ func SummarizeAllResourceQuotas(quotas []corev1.ResourceQuota) ExtendedQuotaSumm
 			})
 		}
 	}
+	if len(extQuotas) > 0 {
+		keys := sortedMapKeys(extQuotas)
+		ext.ExtendedQuotas = make([]NamespaceExtendedQuota, 0, len(keys))
+		for _, k := range keys {
+			agg := extQuotas[k]
+			if !agg.hasHard {
+				continue
+			}
+			usedStr := "0"
+			if agg.hasUsed {
+				usedStr = agg.used.String()
+			}
+			ext.ExtendedQuotas = append(ext.ExtendedQuotas, NamespaceExtendedQuota{
+				Resource: k,
+				Hard:     agg.hard.String(),
+				Used:     usedStr,
+			})
+		}
+	}
 	if len(scopeSet) > 0 {
 		ext.QuotaScopes = sortedMapKeys(scopeSet)
 	}
 	return ext
+}
+
+func isManagedCoreQuotaKey(name corev1.ResourceName) bool {
+	switch name {
+	case corev1.ResourceRequestsCPU, corev1.ResourceLimitsCPU,
+		corev1.ResourceRequestsMemory, corev1.ResourceLimitsMemory,
+		corev1.ResourcePods:
+		return true
+	default:
+		return false
+	}
+}
+
+func isStandardQuotaResource(name corev1.ResourceName) bool {
+	switch name {
+	case corev1.ResourceCPU, corev1.ResourceRequestsCPU, corev1.ResourceLimitsCPU,
+		corev1.ResourceMemory, corev1.ResourceRequestsMemory, corev1.ResourceLimitsMemory,
+		corev1.ResourcePods,
+		corev1.ResourceStorage, corev1.ResourceRequestsStorage:
+		return true
+	default:
+		return false
+	}
 }
 
 func isObjectCountQuotaResource(name corev1.ResourceName) bool {
@@ -1567,6 +1648,15 @@ func BuildNamespaceExtendedDetail(ns *corev1.Namespace, quotas []corev1.Resource
 		cfg.Enabled, cfg.PodLimit = true, qtyLookup(h, false, corev1.ResourcePods)
 		cfg.CPURequest, cfg.CPULimit = quantityString(h, corev1.ResourceRequestsCPU), quantityString(h, corev1.ResourceLimitsCPU)
 		cfg.MemoryRequest, cfg.MemoryLimit = quantityString(h, corev1.ResourceRequestsMemory), quantityString(h, corev1.ResourceLimitsMemory)
+		for resName, qty := range h {
+			if isManagedCoreQuotaKey(resName) || qty.Sign() <= 0 {
+				continue
+			}
+			if cfg.ExtendedHard == nil {
+				cfg.ExtendedHard = make(map[string]string)
+			}
+			cfg.ExtendedHard[string(resName)] = qty.String()
+		}
 	}
 	if i := slices.IndexFunc(limits, func(l corev1.LimitRange) bool { return l.Name == ManagedLimitRangeName }); i >= 0 {
 		for _, item := range limits[i].Spec.Limits {
@@ -1615,6 +1705,7 @@ func BuildNamespaceExtendedDetail(ns *corev1.Namespace, quotas []corev1.Resource
 		StorageLimitBytes: extQuota.StorageLimitBytes,
 		StorageUsedBytes:  extQuota.StorageUsedBytes,
 		ObjectCounts:      extQuota.ObjectCounts,
+		ExtendedQuotas:    extQuota.ExtendedQuotas,
 		GPULimit:          extQuota.GPULimit,
 		GPUUsed:           extQuota.GPUUsed,
 		QuotaScopes:       extQuota.QuotaScopes,

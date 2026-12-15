@@ -30,6 +30,7 @@ import { PodDebugContainerDialog, PodPortForwardDialog } from './PodActionDialog
 import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 import { NodeDetailSheet } from './NodeDetailSheet';
 import { PodVolumesList } from './VolumeDisplay';
+import { ContainerExtendedResourceChips, PodNetworkResourcePanel } from '@/components/clusters/ExtendedResourceWidgets';
 
 export { EventsListPanel };
 
@@ -349,6 +350,12 @@ function PodDetailBody({
                             </span>
                           </div>
                         )}
+                        <ContainerExtendedResourceChips
+                          extendedRequests={c.extended_requests}
+                          extendedLimits={c.extended_limits}
+                          ephemeralStorageRequest={c.ephemeral_storage_request}
+                          ephemeralStorageLimit={c.ephemeral_storage_limit}
+                        />
                         {(c.started_at || c.container_id) && (
                           <div className="flex flex-wrap gap-3 font-mono text-[10px] text-muted-foreground">
                             {c.started_at && <span>started: {formatDateTime(c.started_at)}</span>}
@@ -373,6 +380,8 @@ function PodDetailBody({
                 })}
               </div>
             </div>
+
+            <PodNetworkResourcePanel info={detail.network_info} />
 
             {detail.conditions.length > 0 && (
               <div className="space-y-2">

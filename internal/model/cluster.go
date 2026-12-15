@@ -250,10 +250,11 @@ type NamespaceQuotaConfig struct {
 	MemoryRequest     string `json:"memory_request,omitempty"`
 	MemoryLimit       string `json:"memory_limit,omitempty"`
 	PodLimit          int64  `json:"pod_limit,omitempty"`
-	DefaultCPURequest string `json:"default_cpu_request,omitempty"`
-	DefaultCPULimit   string `json:"default_cpu_limit,omitempty"`
-	DefaultMemRequest string `json:"default_memory_request,omitempty"`
-	DefaultMemLimit   string `json:"default_memory_limit,omitempty"`
+	DefaultCPURequest string            `json:"default_cpu_request,omitempty"`
+	DefaultCPULimit   string            `json:"default_cpu_limit,omitempty"`
+	DefaultMemRequest string            `json:"default_memory_request,omitempty"`
+	DefaultMemLimit   string            `json:"default_memory_limit,omitempty"`
+	ExtendedHard      map[string]string `json:"extended_hard,omitempty"`
 }
 
 // NamespaceQuotaUsage 汇总命名空间实时配额使用情况。
@@ -285,6 +286,13 @@ type NamespaceObjectCountQuota struct {
 	Resource string `json:"resource"`
 	Hard     int64  `json:"hard"`
 	Used     int64  `json:"used"`
+}
+
+// NamespaceExtendedQuota 描述 ResourceQuota 中扩展资源（GPU/NPU/RDMA/大页/临时存储等）的配额与已用量。
+type NamespaceExtendedQuota struct {
+	Resource string `json:"resource"`
+	Hard     string `json:"hard"`
+	Used     string `json:"used"`
 }
 
 // LimitRangeItem 描述 LimitRange 中的单条资源上下限与默认规则。
@@ -344,6 +352,7 @@ type ClusterNamespaceDetail struct {
 	StorageLimitBytes int64                       `json:"storage_limit_bytes,omitempty"`
 	StorageUsedBytes  int64                       `json:"storage_used_bytes,omitempty"`
 	ObjectCounts      []NamespaceObjectCountQuota `json:"object_counts,omitempty"`
+	ExtendedQuotas    []NamespaceExtendedQuota    `json:"extended_quotas,omitempty"`
 	GPULimit          int64                       `json:"gpu_limit,omitempty"`
 	GPUUsed           int64                       `json:"gpu_used,omitempty"`
 	QuotaScopes       []string                    `json:"quota_scopes,omitempty"`

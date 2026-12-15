@@ -5,6 +5,7 @@ export interface NamespaceQuotaConfig {
   enabled: boolean;
   cpu_request?: string; cpu_limit?: string; memory_request?: string; memory_limit?: string; pod_limit?: number;
   default_cpu_request?: string; default_cpu_limit?: string; default_memory_request?: string; default_memory_limit?: string;
+  extended_hard?: Record<string, string>;
 }
 export interface NamespaceQuotaUsage {
   configured: boolean;
@@ -17,6 +18,9 @@ export interface NamespaceCondition {
 }
 export interface NamespaceObjectCountQuota {
   resource: string; hard: number; used: number;
+}
+export interface NamespaceExtendedQuota {
+  resource: string; hard: string; used: string;
 }
 export interface LimitRangeItem {
   limit_range_name: string;
@@ -66,6 +70,7 @@ export interface ClusterNamespaceDetail extends ClusterNamespace {
   storage_limit_bytes?: number;
   storage_used_bytes?: number;
   object_counts?: NamespaceObjectCountQuota[];
+  extended_quotas?: NamespaceExtendedQuota[];
   gpu_limit?: number;
   gpu_used?: number;
   quota_scopes?: string[];

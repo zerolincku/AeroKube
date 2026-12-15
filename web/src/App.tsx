@@ -19,7 +19,7 @@ const Layout = lazy(() => import('@/components/Layout'));
 const Login = lazy(() => import('@/pages/Login'));
 const NotFound = lazy(() => import('@/pages/NotFound'));
 
-function Gate({ children, permission }: { children: ReactNode; permission?: string }) {
+function Gate({ children, permission, anyPermissions }: { children: ReactNode; permission?: string; anyPermissions?: string[] }) {
   const { t } = useTranslation();
   const location = useLocation();
   const ready = useStore((s) => s.authReady);
@@ -36,7 +36,10 @@ function Gate({ children, permission }: { children: ReactNode; permission?: stri
   }
   if (!identity) return <Navigate to="/login" replace />;
   if (identity.user.must_change_password && location.pathname !== '/account') return <Navigate to="/account" replace />;
-  if (permission && !can(identity, permission)) {
+  const denied = anyPermissions?.length
+    ? !anyPermissions.some((p) => can(identity, p))
+    : Boolean(permission && !can(identity, permission));
+  if (denied) {
     return (
       <div role="alert" className="rounded-xl border bg-card p-8">
         <h1 className="text-xl font-semibold">403 · {t('rbac.forbidden')}</h1>
@@ -68,9 +71,9 @@ export default function App() {
         path: '/',
         element: <Gate><Layout /></Gate>,
         children: [
-          ...navRoutes.map(({ path, permission, component: Component }) => ({
+          ...navRoutes.map(({ path, permission, anyPermissions, component: Component }) => ({
             path,
-            element: <Gate permission={permission}>{Component && <Component />}</Gate>,
+            element: <Gate permission={permission} anyPermissions={anyPermissions}>{Component && <Component />}</Gate>,
           })),
           { path: '/workloads', element: <LegacyRouteRedirect to="/deployments" /> },
           { path: '*', element: <NotFound /> },

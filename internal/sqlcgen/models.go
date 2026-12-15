@@ -197,6 +197,30 @@ type ClusterNodeSshProfile struct {
 	HostKeyFingerprint  string             `json:"host_key_fingerprint"`
 }
 
+type ExtendedResourceDefinition struct {
+	ID            string             `json:"id"`
+	ResourceKey   string             `json:"resource_key"`
+	MatchType     string             `json:"match_type"`
+	DisplayName   string             `json:"display_name"`
+	DisplayNameZh string             `json:"display_name_zh"`
+	ShortName     string             `json:"short_name"`
+	Category      string             `json:"category"`
+	Vendor        string             `json:"vendor"`
+	Unit          string             `json:"unit"`
+	ValueFormat   string             `json:"value_format"`
+	DisplayMode   string             `json:"display_mode"`
+	ColorTone     string             `json:"color_tone"`
+	QuotaKey      string             `json:"quota_key"`
+	NodeLabelKeys []string           `json:"node_label_keys"`
+	Description   string             `json:"description"`
+	SortOrder     int32              `json:"sort_order"`
+	Builtin       bool               `json:"builtin"`
+	Enabled       bool               `json:"enabled"`
+	Version       int32              `json:"version"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type OutboxEvent struct {
 	ID            pgtype.UUID        `json:"id"`
 	Topic         string             `json:"topic"`

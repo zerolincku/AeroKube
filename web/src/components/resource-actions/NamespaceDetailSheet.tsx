@@ -17,6 +17,9 @@ import { buildNamespaceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
 import { ErrorNotice } from '@/components/rbac/shared';
 import { EventsListPanel, K8sAnnotationsSection, K8sLabelsSection, QuickActionButton } from '@/components/k8s/K8sPrimitives';
+import { ExtendedResourceSlotBar } from '@/components/clusters/ExtendedResourceWidgets';
+import { buildExtendedAllocations } from '@/lib/extended-resources';
+import { useResourceCatalog } from '@/store/useResourceCatalogStore';
 import { Alert, AlertDescription } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -51,6 +54,7 @@ function NamespaceDetailBody({
   onNavigate?: (path: string) => void;
 }) {
   const { t, i18n } = useTranslation();
+  const resourceCatalog = useResourceCatalog();
   const inRouter = useInRouterContext();
   const identity = useStore((s) => s.identity);
   const launchAiPrompt = useStore((s) => s.launchAiPrompt);
@@ -124,6 +128,18 @@ function NamespaceDetailBody({
     ['namespaces.form.defaultMemLim', detail.managed_quota.default_memory_limit],
   ] as const).filter(([, v]) => Boolean(v)) : [];
 
+  const extendedQuotaItems = detail?.extended_quotas?.length
+    ? buildExtendedAllocations(
+        {
+          allocatable: Object.fromEntries(detail.extended_quotas.map((q) => [q.resource, q.hard])),
+          capacity: Object.fromEntries(detail.extended_quotas.map((q) => [q.resource, q.hard])),
+          requested: Object.fromEntries(detail.extended_quotas.map((q) => [q.resource, q.used])),
+        },
+        resourceCatalog,
+        i18n.language,
+      )
+    : [];
+
   const quotaBars = detail ? [
     detail.quota_usage.cpu_request_hard_milli > 0 && { label: 'CPU Request', text: `${formatCPUMilli(detail.quota_usage.cpu_request_used_milli)} / ${formatCPUMilli(detail.quota_usage.cpu_request_hard_milli)}`, pct: calcUsagePercent(detail.quota_usage.cpu_request_used_milli, detail.quota_usage.cpu_request_hard_milli) },
     detail.quota_usage.cpu_limit_hard_milli > 0 && { label: 'CPU Limit', text: `${formatCPUMilli(detail.quota_usage.cpu_limit_used_milli)} / ${formatCPUMilli(detail.quota_usage.cpu_limit_hard_milli)}`, pct: calcUsagePercent(detail.quota_usage.cpu_limit_used_milli, detail.quota_usage.cpu_limit_hard_milli) },
@@ -135,7 +151,7 @@ function NamespaceDetailBody({
       text: `${formatBytes(detail.storage_used_bytes ?? 0)} / ${formatBytes(detail.storage_limit_bytes ?? 0)}`,
       pct: calcUsagePercent(detail.storage_used_bytes ?? 0, detail.storage_limit_bytes ?? 0),
     },
-    (detail.gpu_limit ?? 0) > 0 && {
+    extendedQuotaItems.length === 0 && (detail.gpu_limit ?? 0) > 0 && {
       label: 'GPU',
       text: `${detail.gpu_used ?? 0} / ${detail.gpu_limit}`,
       pct: calcUsagePercent(detail.gpu_used ?? 0, detail.gpu_limit ?? 0),
@@ -146,6 +162,7 @@ function NamespaceDetailBody({
     detail && (
       detail.quota_usage.configured
       || quotaBars.length > 0
+      || extendedQuotaItems.length > 0
       || (detail.object_counts?.length ?? 0) > 0
     ),
   );
@@ -434,7 +451,7 @@ function NamespaceDetailBody({
                   </div>
                 )}
               </div>
-              {!hasQuotaConfigured || (quotaBars.length === 0 && (detail.object_counts?.length ?? 0) === 0) ? (
+              {!hasQuotaConfigured || (quotaBars.length === 0 && extendedQuotaItems.length === 0 && (detail.object_counts?.length ?? 0) === 0) ? (
                 <p className="text-xs text-muted-foreground">{t('namespaces.unlimited')}</p>
               ) : (
                 <div className="space-y-3">
@@ -446,6 +463,18 @@ function NamespaceDetailBody({
                           <Progress value={b.pct} variant={progressVariantForPercent(b.pct)} className="h-1.5" />
                         </div>
                       ))}
+                    </div>
+                  )}
+                  {extendedQuotaItems.length > 0 && (
+                    <div className="space-y-2 border-t pt-2.5">
+                      <div className="text-xs font-medium text-muted-foreground">
+                        {t('namespaces.detail.extendedQuotas', { defaultValue: 'Extended Resource Quotas (GPU / Network / Hugepages)' })}
+                      </div>
+                      <div className="grid gap-2 sm:grid-cols-2">
+                        {extendedQuotaItems.map((item) => (
+                          <ExtendedResourceSlotBar key={item.key} item={item} compact />
+                        ))}
+                      </div>
                     </div>
                   )}
                   {(detail.object_counts?.length ?? 0) > 0 && (

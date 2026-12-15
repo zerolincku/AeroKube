@@ -22,6 +22,7 @@ export type RouteConfig = {
   component?: React.ComponentType;
   children?: RouteConfig[];
   permission?: string;
+  anyPermissions?: string[];
   hidden?: boolean;
   hideInSidebar?: boolean;
   parentPath?: string;
@@ -90,12 +91,20 @@ export const navRoutes: RouteConfig[] = [
   { path: '/rbac/roles', label: 'Roles', labelKey: 'rbac.roles', group: 'governance', icon: ShieldCheck, permission: 'rbac.roles.read', component: lazyNamed(loadRbacRes, 'RolesPage') },
   { path: '/rbac/permissions', label: 'Permissions', labelKey: 'rbac.permissions', group: 'governance', icon: KeyRound, permission: 'rbac.permissions.read', component: lazyNamed(loadRbacRes, 'PermissionsPage') },
   { path: '/rbac/audit-logs', label: 'Audit logs', labelKey: 'rbac.audits', group: 'governance', icon: ScrollText, permission: 'rbac.audit.read', component: lazy(() => import('@/pages/rbac/Audits')) },
-  { path: '/settings', label: 'System settings', labelKey: 'systemSettings.nav', group: 'system', icon: Settings, permission: 'ai.config.write', component: lazy(() => import('@/pages/settings/SystemSettingsPage')) },
+  { path: '/settings', label: 'System settings', labelKey: 'systemSettings.nav', group: 'system', icon: Settings, anyPermissions: ['ai.config.write', 'settings.resources.write'], component: lazy(() => import('@/pages/settings/SystemSettingsPage')) },
   { path: '/account', label: 'Account security', labelKey: 'rbac.account', group: 'system', hideInSidebar: true, icon: UserRound, component: lazy(() => import('@/pages/rbac/Account')) },
 ];
 
+export function canAccessRoute(identity: Identity | null, route: Pick<RouteConfig, 'path' | 'permission' | 'anyPermissions'>): boolean {
+  if (route.path === '/account') return true;
+  if (route.anyPermissions?.length) {
+    return route.anyPermissions.some((p) => can(identity, p));
+  }
+  return can(identity, route.permission);
+}
+
 export function visibleRoutes(identity: Identity | null): RouteConfig[] {
-  return navRoutes.filter((r) => !r.hidden && (r.path === '/account' || can(identity, r.permission)));
+  return navRoutes.filter((r) => !r.hidden && canAccessRoute(identity, r));
 }
 
 export function findRouteWithParents(

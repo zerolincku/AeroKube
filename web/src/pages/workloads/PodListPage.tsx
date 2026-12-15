@@ -10,6 +10,7 @@ import { buildPodDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatBytes, formatCPUMilli, formatDateTime } from '@/lib/format';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
+import { ExtendedResourceCompactCell } from '@/components/clusters/ExtendedResourceWidgets';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
@@ -40,25 +41,31 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
     `${req ? fmt!(req) : t('metrics.tooltip.unset')} / ${lim ? fmt!(lim) : t('metrics.tooltip.unlimited')}`;
 
   const hasStatic = Boolean(pod.cpu_request_milli || pod.cpu_limit_milli || pod.memory_request_bytes || pod.memory_limit_bytes);
+  const extMap = (pod.extended_requests && Object.keys(pod.extended_requests).length > 0)
+    ? pod.extended_requests
+    : (pod.extended_limits && Object.keys(pod.extended_limits).length > 0 ? pod.extended_limits : undefined);
 
   return (
-    <TooltipProvider delayDuration={150}>
-      <Tooltip>
-        <TooltipTrigger asChild>
-          {liveMetric ? (
-            <div className="inline-block cursor-help space-y-0.5">
-              <div className="text-emerald-600 dark:text-emerald-400">{formatCPUMilli(liveMetric.cpu_milli)}</div>
-              <div className="text-muted-foreground">{formatBytes(liveMetric.memory_bytes)}</div>
-            </div>
-          ) : hasStatic ? (
-            <div className="inline-block cursor-help space-y-0.5 text-[10px] text-muted-foreground">
-              <div>CPU: {pod.cpu_request_milli ? formatCPUMilli(pod.cpu_request_milli) : '—'}/{pod.cpu_limit_milli ? formatCPUMilli(pod.cpu_limit_milli) : '∞'}</div>
-              <div>Mem: {pod.memory_request_bytes ? formatBytes(pod.memory_request_bytes) : '—'}/{pod.memory_limit_bytes ? formatBytes(pod.memory_limit_bytes) : '∞'}</div>
-            </div>
-          ) : (
-            <span className="cursor-help text-muted-foreground">—</span>
-          )}
-        </TooltipTrigger>
+    <div className="space-y-1">
+      <TooltipProvider delayDuration={150}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {liveMetric ? (
+              <div className="inline-block cursor-help space-y-0.5">
+                <div className="text-emerald-600 dark:text-emerald-400">{formatCPUMilli(liveMetric.cpu_milli)}</div>
+                <div className="text-muted-foreground">{formatBytes(liveMetric.memory_bytes)}</div>
+              </div>
+            ) : hasStatic ? (
+              <div className="inline-block cursor-help space-y-0.5 text-[10px] text-muted-foreground">
+                <div>CPU: {pod.cpu_request_milli ? formatCPUMilli(pod.cpu_request_milli) : '—'}/{pod.cpu_limit_milli ? formatCPUMilli(pod.cpu_limit_milli) : '∞'}</div>
+                <div>Mem: {pod.memory_request_bytes ? formatBytes(pod.memory_request_bytes) : '—'}/{pod.memory_limit_bytes ? formatBytes(pod.memory_limit_bytes) : '∞'}</div>
+              </div>
+            ) : !extMap ? (
+              <span className="cursor-help text-muted-foreground">—</span>
+            ) : (
+              <span className="sr-only">Extended resources</span>
+            )}
+          </TooltipTrigger>
         <TooltipContent side="top" align="start" className="w-72 space-y-2 p-3 text-xs">
           <div className="font-semibold">{t('metrics.tooltip.podTitle')}</div>
           <div className="space-y-1.5 font-mono text-[11px]">
@@ -117,6 +124,8 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
+    {extMap && <ExtendedResourceCompactCell requested={extMap} maxVisible={2} />}
+    </div>
   );
 }
 

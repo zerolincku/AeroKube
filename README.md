@@ -61,7 +61,7 @@ make sqlc                  # Regenerate sqlc code from db/queries/*.sql
 
 ## Core API Index
 
-See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.http), [http/workloads.http](./http/workloads.http), [http/resources.http](./http/resources.http), and [http/governance.http](./http/governance.http):
+See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.http), [http/workloads.http](./http/workloads.http), [http/resources.http](./http/resources.http), [http/governance.http](./http/governance.http), and [http/resource-catalog.http](./http/resource-catalog.http):
 
 - **Role Cluster & Namespace Data Scopes** (`rbac.roles.read` / `rbac.roles.write`)
   - `GET / PUT /api/v1/rbac/roles/:roleId/cluster-scopes` (configure per-cluster / per-namespace `read` or `write` whitelist rules; empty = unrestricted, `superadmin` always unrestricted)
@@ -105,3 +105,6 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
 - **Platform MCP & Built-in AI Autonomous Ops Agent** (`ai.use` / `ai.config.write`, see [http/ai.http](./http/ai.http))
   - `POST /api/v1/mcp`: Streamable HTTP MCP server exposing **78** RBAC-scoped tools (diagnostics, cluster/node events, drain preflight, workloads/rollbacks/jobs, storage/snapshots/HPA/PDB/Network/Gateway API/K8s RBAC/Governance, CRDs, Helm Releases, dry-run & multi-doc YAML apply, SSH/Pod file & command helpers) with MCP `ToolAnnotations` risk levels and AI audit tagging (`execution_source=ai` with AI badge in Audit Logs)
   - Integrated in-process AI agent inside `cmd/server` (unified PostgreSQL schema, trimmed Google ADK-Go runtime, OpenAI-compatible LLM adapter, direct in-process MCP execution): provides `/api/v1/ai/runtime`, `/api/v1/ai/sessions`, background async `/runs` & SSE `/events`, inline chat approval cards (`read_only` / `approval` / `full`), and System Settings model/policy management
+- **Extended Resource Catalog & Heterogeneous Allocation UI** (`settings.resources.write`, see [http/resource-catalog.http](./http/resource-catalog.http))
+  - Persisted PostgreSQL resource catalog (`extended_resource_definitions`) seeded with 48+ built-in definitions covering NVIDIA/AMD/Intel/Ascend/Cambricon/Enflame/Iluvatar/Moore Threads/Hygon/MetaX/HAMi vGPU/ACK/TKE/TPU/Neuron/Gaudi/FPGA accelerators, RDMA/Mellanox/RoCE/SR-IOV/ENI/EFA/Multus networking, Hugepages, and Ephemeral/Local Storage, manageable under System Settings (`/api/v1/resource-catalog`)
+  - End-to-end visualization & quota support across Cluster Diagnostics, Node List (adaptive summary strip + node filtering), Node Detail (grouped slot blocks / progress bars + hardware model detection from node labels + per-Pod extended badges), Pod/Workload Detail (container extended requests/limits + ingress/egress bandwidth & Multus interfaces), and Namespace ResourceQuota (`extended_hard` / `extended_quotas`)

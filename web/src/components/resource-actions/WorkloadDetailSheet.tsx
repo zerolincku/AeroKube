@@ -31,6 +31,7 @@ import { PodDetailSheet } from './PodDetailSheet';
 import { ContainerVolumeMountsList, PodVolumesList } from './VolumeDisplay';
 import { WorkloadQuickUpdateDialog } from './WorkloadQuickUpdateDialog';
 import { YamlEditorWithDiff } from './YamlEditorWithDiff';
+import { ContainerExtendedResourceChips } from '@/components/clusters/ExtendedResourceWidgets';
 
 export function formatDurationBetween(start?: string, end?: string): string {
   if (!start) return '—';
@@ -564,16 +565,19 @@ function WorkloadDetailBody({
                       </div>
                     )}
 
-                    {(c.cpu_request || c.cpu_limit || c.memory_request || c.memory_limit || c.gpu_limit || c.ephemeral_storage_limit) && (
+                    {(c.cpu_request || c.cpu_limit || c.memory_request || c.memory_limit) && (
                       <div className="flex flex-wrap gap-3 font-mono text-[11px] text-muted-foreground">
                         <span>CPU: {c.cpu_request || '—'} / {c.cpu_limit || '—'}</span>
                         <span>Memory: {c.memory_request || '—'} / {c.memory_limit || '—'}</span>
-                        {c.gpu_limit && <span>GPU: {c.gpu_limit}</span>}
-                        {(c.ephemeral_storage_request || c.ephemeral_storage_limit) && (
-                          <span>Ephemeral: {c.ephemeral_storage_request || '—'} / {c.ephemeral_storage_limit || '—'}</span>
-                        )}
                       </div>
                     )}
+                    <ContainerExtendedResourceChips
+                      extendedRequests={c.extended_requests}
+                      extendedLimits={c.extended_limits}
+                      ephemeralStorageRequest={c.ephemeral_storage_request}
+                      ephemeralStorageLimit={c.ephemeral_storage_limit}
+                      legacyGpuLimit={c.gpu_limit}
+                    />
 
                     {(c.liveness_probe || c.readiness_probe || c.startup_probe) && (
                       <div className="flex flex-wrap gap-1.5 font-mono text-[10px]">

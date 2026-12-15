@@ -105,6 +105,8 @@ func ToModelWorkloadDetail(d kubeclient.WorkloadDetail) model.WorkloadDetail {
 				EphemeralStorageRequest: c.EphemeralStorageRequest,
 				EphemeralStorageLimit:   c.EphemeralStorageLimit,
 				GPULimit:                c.GPULimit,
+				ExtendedRequests:        c.ExtendedRequests,
+				ExtendedLimits:          c.ExtendedLimits,
 			}
 		}),
 		Conditions: toModelConditions(d.Conditions),
@@ -164,10 +166,30 @@ func ToModelPodContainerStatus(c kubeclient.PodContainerStatus) model.PodContain
 		StartedAt:            c.StartedAt,
 		ContainerID:          c.ContainerID,
 		LastTerminationState: lastTerm,
-		CPURequestMilli:      c.CPURequestMilli,
-		CPULimitMilli:        c.CPULimitMilli,
-		MemoryRequestBytes:   c.MemoryRequestBytes,
-		MemoryLimitBytes:     c.MemoryLimitBytes,
+		CPURequestMilli:         c.CPURequestMilli,
+		CPULimitMilli:           c.CPULimitMilli,
+		MemoryRequestBytes:      c.MemoryRequestBytes,
+		MemoryLimitBytes:        c.MemoryLimitBytes,
+		EphemeralStorageRequest: c.EphemeralStorageRequest,
+		EphemeralStorageLimit:   c.EphemeralStorageLimit,
+		ExtendedRequests:        c.ExtendedRequests,
+		ExtendedLimits:          c.ExtendedLimits,
+	}
+}
+
+func toModelPodNetworkInfo(n *kubeclient.PodNetworkInfo) *model.PodNetworkInfo {
+	if n == nil {
+		return nil
+	}
+	return &model.PodNetworkInfo{
+		HostNetwork:       n.HostNetwork,
+		DNSPolicy:         n.DNSPolicy,
+		IngressBandwidth:  n.IngressBandwidth,
+		EgressBandwidth:   n.EgressBandwidth,
+		RequestedNetworks: n.RequestedNetworks,
+		Interfaces: mapSlice(n.Interfaces, func(i kubeclient.PodNetworkInterface) model.PodNetworkInterface {
+			return model.PodNetworkInterface(i)
+		}),
 	}
 }
 
@@ -183,6 +205,7 @@ func ToModelPodDetail(d kubeclient.PodDetail) model.PodDetail {
 		Message:             d.Message,
 		PodIPs:              d.PodIPs,
 		HostIPs:             d.HostIPs,
+		NetworkInfo:         toModelPodNetworkInfo(d.NetworkInfo),
 		StartTime:           d.StartTime,
 		DeletionTimestamp:   d.DeletionTimestamp,
 		Finalizers:          d.Finalizers,

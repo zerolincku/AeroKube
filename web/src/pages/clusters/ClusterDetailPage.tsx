@@ -25,6 +25,9 @@ import {
 import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
 import { ClusterEnvBadge, NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
+import { ExtendedResourceMatrix, ExtendedResourceSummaryStrip } from '@/components/clusters/ExtendedResourceWidgets';
+import { buildExtendedAllocations } from '@/lib/extended-resources';
+import { useResourceCatalog } from '@/store/useResourceCatalogStore';
 import { EventsListPanel, K8sDataTable, SearchInput, SelectFilter, type K8sColumn } from '@/components/k8s/K8sPrimitives';
 import { ErrorNotice } from '@/components/rbac/shared';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -208,20 +211,20 @@ export default function ClusterDetailPage() {
     }
   };
 
+  const resourceCatalog = useResourceCatalog();
+
   const extendedResources = useMemo(() => {
     if (!diagnostics) return [];
-    const keys = new Set([
-      ...Object.keys(diagnostics.extended_capacity ?? {}),
-      ...Object.keys(diagnostics.extended_allocatable ?? {}),
-      ...Object.keys(diagnostics.extended_requested ?? {}),
-    ]);
-    return Array.from(keys).sort().map((k) => ({
-      key: k,
-      capacity: diagnostics.extended_capacity?.[k] ?? '0',
-      allocatable: diagnostics.extended_allocatable?.[k] ?? '0',
-      requested: diagnostics.extended_requested?.[k] ?? '0',
-    }));
-  }, [diagnostics]);
+    return buildExtendedAllocations(
+      {
+        capacity: diagnostics.extended_capacity,
+        allocatable: diagnostics.extended_allocatable,
+        requested: diagnostics.extended_requested,
+      },
+      resourceCatalog,
+      i18n.language,
+    );
+  }, [diagnostics, resourceCatalog, i18n.language]);
 
   if (loading && !cluster) return <div className="py-16 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>;
   if (error || !cluster) {
@@ -599,6 +602,8 @@ export default function ClusterDetailPage() {
             ))}
           </div>
 
+          <ExtendedResourceSummaryStrip items={extendedResources} />
+
           {diagnostics && (
             <div className="grid gap-4 lg:grid-cols-2">
               <Card>
@@ -663,15 +668,14 @@ export default function ClusterDetailPage() {
                     ))}
                   </div>
                   {extendedResources.length > 0 && (
-                    <div className="space-y-1.5 border-t pt-3">
-                      <div className="text-xs font-medium text-muted-foreground">{t('nodes.detail.extendedResources', { defaultValue: 'Extended Resources (GPU / Hugepages)' })}</div>
-                      <div className="flex flex-wrap gap-2">
-                        {extendedResources.map((ext) => (
-                          <Badge key={ext.key} variant="outline" className="font-mono text-[11px]">
-                            {ext.key}: req {ext.requested} / alloc {ext.allocatable} (cap {ext.capacity})
-                          </Badge>
-                        ))}
-                      </div>
+                    <div className="border-t pt-3">
+                      <ExtendedResourceMatrix
+                        capacity={diagnostics.extended_capacity}
+                        allocatable={diagnostics.extended_allocatable}
+                        requested={diagnostics.extended_requested}
+                        title={t('nodes.detail.extendedResources', { defaultValue: 'Extended & Accelerator Resources' })}
+                        compact
+                      />
                     </div>
                   )}
                 </CardContent>

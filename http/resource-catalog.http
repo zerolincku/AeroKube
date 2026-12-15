@@ -1,0 +1,54 @@
+### 扩展资源配置目录（Extended Resource Catalog）API 联调示例
+### 需先在 rbac.http 中登录获取 @token
+
+### 1. 查询全部扩展资源配置记录（所有已登录用户可读）
+GET {{baseUrl}}/api/v1/resource-catalog
+Authorization: Bearer {{token}}
+
+### 2. 按分类与关键词筛选（accelerator | network | memory | storage | other）
+GET {{baseUrl}}/api/v1/resource-catalog?category=accelerator&enabled=true&search=nvidia
+Authorization: Bearer {{token}}
+
+### 3. 新增自定义扩展资源配置（需要 settings.resources.write 权限）
+POST {{baseUrl}}/api/v1/resource-catalog
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "resource_key": "example.com/npu",
+  "match_type": "exact",
+  "display_name": "Example AI NPU",
+  "display_name_zh": "自研 AI NPU",
+  "short_name": "Ex-NPU",
+  "category": "accelerator",
+  "vendor": "example",
+  "unit": "Card",
+  "value_format": "count",
+  "display_mode": "slot",
+  "color_tone": "indigo",
+  "quota_key": "requests.example.com/npu",
+  "node_label_keys": ["example.com/npu.product"],
+  "description": "Custom AI NPU exposed via device plugin",
+  "sort_order": 60,
+  "enabled": true
+}
+
+### 4. 更新指定扩展资源配置（携带乐观锁 version）
+PATCH {{baseUrl}}/api/v1/resource-catalog/{{resourceCatalogId}}
+Authorization: Bearer {{token}}
+Content-Type: application/json
+
+{
+  "display_name_zh": "自研 AI NPU 加速卡",
+  "display_mode": "slot",
+  "enabled": true,
+  "version": 1
+}
+
+### 5. 删除自定义扩展资源配置（内置记录不允许删除）
+DELETE {{baseUrl}}/api/v1/resource-catalog/{{resourceCatalogId}}
+Authorization: Bearer {{token}}
+
+### 6. 一键恢复/补齐全部内置扩展资源定义（保留自定义条目）
+POST {{baseUrl}}/api/v1/resource-catalog/reset-builtins
+Authorization: Bearer {{token}}

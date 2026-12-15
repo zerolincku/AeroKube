@@ -25,6 +25,7 @@ import { cn } from '@/lib/utils';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildNodeDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
+import { ExtendedResourceCompactCell, ExtendedResourceMatrix } from '@/components/clusters/ExtendedResourceWidgets';
 import { K8sAnnotationsSection, K8sLabelsSection, QuickActionButton } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -1058,28 +1059,24 @@ function NodeDetailBody({
                   <Progress value={podPct} variant={progressVariantForPercent(podPct)} className="h-1.5" />
                 </div>
 
-                {detail.ephemeral_storage_capacity_bytes > 0 && (
-                  <div className="space-y-1">
-                    <div className="text-xs font-medium text-muted-foreground">{t('nodes.detail.ephemeralStorage')}</div>
-                    <div className="font-mono text-xs">
-                      {formatBytes(detail.ephemeral_storage_allocatable_bytes)}
-                      <span className="text-muted-foreground"> / {formatBytes(detail.ephemeral_storage_capacity_bytes)}</span>
-                    </div>
-                  </div>
-                )}
-
-                {extendedResources.length > 0 && (
-                  <div className="space-y-1.5 sm:col-span-2">
-                    <div className="text-xs font-medium text-muted-foreground">
-                      {t('nodes.detail.extendedResources', { defaultValue: 'Extended Resources (GPU / Hugepages)' })}
-                    </div>
-                    <div className="flex flex-wrap gap-2">
-                      {extendedResources.map((ext) => (
-                        <Badge key={ext.key} variant="outline" className="font-mono text-[11px]">
-                          {ext.key}: req {ext.requested} / alloc {ext.allocatable} (cap {ext.capacity})
-                        </Badge>
-                      ))}
-                    </div>
+                {(detail.ephemeral_storage_capacity_bytes > 0 || extendedResources.length > 0) && (
+                  <div className="border-t pt-3 sm:col-span-2">
+                    <ExtendedResourceMatrix
+                      capacity={detail.extended_capacity}
+                      allocatable={detail.extended_allocatable}
+                      requested={detail.extended_requested}
+                      nodeLabels={detail.labels}
+                      includeEphemeralStorage={
+                        detail.ephemeral_storage_capacity_bytes > 0
+                          ? {
+                              allocatableBytes: detail.ephemeral_storage_allocatable_bytes,
+                              capacityBytes: detail.ephemeral_storage_capacity_bytes,
+                            }
+                          : undefined
+                      }
+                      title={t('nodes.detail.extendedResources', { defaultValue: 'Extended & Hardware Resources' })}
+                      compact
+                    />
                   </div>
                 )}
 
@@ -1234,6 +1231,13 @@ function NodeDetailBody({
                                 </span>
                               )}
                             </div>
+                            {((pod.extended_requests && Object.keys(pod.extended_requests).length > 0)
+                              || (pod.extended_limits && Object.keys(pod.extended_limits).length > 0)) && (
+                              <ExtendedResourceCompactCell
+                                requested={pod.extended_requests ?? pod.extended_limits}
+                                maxVisible={4}
+                              />
+                            )}
                           </div>
                           <span className="font-mono text-[11px] text-muted-foreground">{formatDateTime(pod.created_at)}</span>
                         </div>

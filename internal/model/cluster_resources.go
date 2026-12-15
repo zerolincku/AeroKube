@@ -114,6 +114,8 @@ type WorkloadContainerSpec struct {
 	EphemeralStorageRequest string                    `json:"ephemeral_storage_request,omitempty"`
 	EphemeralStorageLimit   string                    `json:"ephemeral_storage_limit,omitempty"`
 	GPULimit                string                    `json:"gpu_limit,omitempty"`
+	ExtendedRequests        map[string]string         `json:"extended_requests,omitempty"`
+	ExtendedLimits          map[string]string         `json:"extended_limits,omitempty"`
 }
 
 // K8sCondition 描述 Kubernetes 控制器或 Pod 的状态条件。
@@ -254,10 +256,34 @@ type PodContainerStatus struct {
 	StartedAt            *time.Time                `json:"started_at,omitempty"`
 	ContainerID          string                    `json:"container_id,omitempty"`
 	LastTerminationState *ContainerTerminationInfo `json:"last_termination_state,omitempty"`
-	CPURequestMilli      int64                     `json:"cpu_request_milli,omitempty"`
-	CPULimitMilli        int64                     `json:"cpu_limit_milli,omitempty"`
-	MemoryRequestBytes   int64                     `json:"memory_request_bytes,omitempty"`
-	MemoryLimitBytes     int64                     `json:"memory_limit_bytes,omitempty"`
+	CPURequestMilli         int64                     `json:"cpu_request_milli,omitempty"`
+	CPULimitMilli           int64                     `json:"cpu_limit_milli,omitempty"`
+	MemoryRequestBytes      int64                     `json:"memory_request_bytes,omitempty"`
+	MemoryLimitBytes        int64                     `json:"memory_limit_bytes,omitempty"`
+	EphemeralStorageRequest string                    `json:"ephemeral_storage_request,omitempty"`
+	EphemeralStorageLimit   string                    `json:"ephemeral_storage_limit,omitempty"`
+	ExtendedRequests        map[string]string         `json:"extended_requests,omitempty"`
+	ExtendedLimits          map[string]string         `json:"extended_limits,omitempty"`
+}
+
+// PodNetworkInterface 描述 Multus / CNI 附加网络接口状态。
+type PodNetworkInterface struct {
+	Name      string   `json:"name"`
+	Interface string   `json:"interface,omitempty"`
+	IPs       []string `json:"ips,omitempty"`
+	MAC       string   `json:"mac,omitempty"`
+	Default   bool     `json:"default,omitempty"`
+	PCIAddr   string   `json:"pci_address,omitempty"`
+}
+
+// PodNetworkInfo 描述 Pod 级网络配置、带宽限速与多网卡信息。
+type PodNetworkInfo struct {
+	HostNetwork       bool                  `json:"host_network,omitempty"`
+	DNSPolicy         string                `json:"dns_policy,omitempty"`
+	IngressBandwidth  string                `json:"ingress_bandwidth,omitempty"`
+	EgressBandwidth   string                `json:"egress_bandwidth,omitempty"`
+	RequestedNetworks []string              `json:"requested_networks,omitempty"`
+	Interfaces        []PodNetworkInterface `json:"interfaces,omitempty"`
 }
 
 // PodItem 表示 Pod 列表项。
@@ -279,6 +305,8 @@ type PodItem struct {
 	CPULimitMilli      int64                `json:"cpu_limit_milli"`
 	MemoryRequestBytes int64                `json:"memory_request_bytes"`
 	MemoryLimitBytes   int64                `json:"memory_limit_bytes"`
+	ExtendedRequests   map[string]string    `json:"extended_requests,omitempty"`
+	ExtendedLimits     map[string]string    `json:"extended_limits,omitempty"`
 	Containers         []PodContainerStatus `json:"containers"`
 	Labels             map[string]string    `json:"labels"`
 	CreatedAt          time.Time            `json:"created_at"`
@@ -293,6 +321,7 @@ type PodDetail struct {
 	Message             string               `json:"message,omitempty"`
 	PodIPs              []string             `json:"pod_ips,omitempty"`
 	HostIPs             []string             `json:"host_ips,omitempty"`
+	NetworkInfo         *PodNetworkInfo      `json:"network_info,omitempty"`
 	StartTime           *time.Time           `json:"start_time,omitempty"`
 	DeletionTimestamp   *time.Time           `json:"deletion_timestamp,omitempty"`
 	Finalizers          []string             `json:"finalizers,omitempty"`

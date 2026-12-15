@@ -18,6 +18,9 @@ import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
 import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
+import { ExtendedResourceCompactCell, ExtendedResourceSummaryStrip } from '@/components/clusters/ExtendedResourceWidgets';
+import { aggregateNodeExtendedResources } from '@/lib/extended-resources';
+import { useResourceCatalog } from '@/store/useResourceCatalogStore';
 import { NodeDetailSheet, NodeDrainDialog, NodeMetaDialog } from '@/components/resource-actions/NodeDetailSheet';
 import { NodeWebSshSheet } from '@/components/resource-actions/NodeWebSshSheet';
 import { ALL_NAMESPACES, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
@@ -61,6 +64,8 @@ export default function NodeListPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [roleFilter, setRoleFilter] = useState('all');
   const [pressureFilter, setPressureFilter] = useState('all');
+  const [resourceFilter, setResourceFilter] = useState('');
+  const resourceCatalog = useResourceCatalog();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
@@ -100,6 +105,11 @@ export default function NodeListPage() {
     return Array.from(set).sort();
   }, [allNodes]);
 
+  const extendedSummary = useMemo(
+    () => aggregateNodeExtendedResources(allNodes, resourceCatalog, i18n.language),
+    [allNodes, resourceCatalog, i18n.language],
+  );
+
   const filtered = useMemo(() => {
     const q = debouncedSearch.trim().toLowerCase();
     return allNodes.filter((n) => {
@@ -111,9 +121,14 @@ export default function NodeListPage() {
         const pressures = getNodePressures(n);
         if (!pressures.includes(pressureFilter)) return false;
       }
+      if (resourceFilter) {
+        const hasExt = Boolean(n.extended_allocatable?.[resourceFilter] || n.extended_capacity?.[resourceFilter]);
+        if (!hasExt) return false;
+      }
       if (!q) return true;
       const labelHit = Object.entries(n.labels ?? {}).some(([k, v]) => `${k}=${v}`.toLowerCase().includes(q));
       const taintHit = (n.taints ?? []).some((ta) => `${ta.key}=${ta.value ?? ''}:${ta.effect}`.toLowerCase().includes(q));
+      const extHit = Object.keys(n.extended_allocatable ?? {}).some((k) => k.toLowerCase().includes(q));
       return (
         n.name.toLowerCase().includes(q)
         || n.internal_ip.toLowerCase().includes(q)
@@ -123,9 +138,10 @@ export default function NodeListPage() {
         || (n.kubelet_version || '').toLowerCase().includes(q)
         || labelHit
         || taintHit
+        || extHit
       );
     });
-  }, [allNodes, debouncedSearch, statusFilter, roleFilter, pressureFilter]);
+  }, [allNodes, debouncedSearch, statusFilter, roleFilter, pressureFilter, resourceFilter]);
 
   const total = filtered.length;
   const effectivePage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
@@ -332,23 +348,18 @@ export default function NodeListPage() {
       },
     },
     {
-      header: t('nodes.columns.extendedAndVolumes', { defaultValue: 'GPU / Volumes' }), headClassName: 'w-[116px]', cellClassName: 'overflow-hidden text-[11px] font-mono',
-      render: (n) => {
-        const extEntries = Object.entries(n.extended_allocatable ?? {});
-        const attached = n.volumes_attached?.length ?? 0;
-        const inUse = n.volumes_in_use?.length ?? 0;
-        if (extEntries.length === 0 && attached === 0 && inUse === 0) return <span className="text-muted-foreground">—</span>;
-        return (
-          <div className="space-y-1">
-            {extEntries.map(([k, v]) => (
-              <Badge key={k} variant="outline" className="font-mono text-[10px]">{k.split('/').pop()}: {n.extended_requested?.[k] ?? '0'}/{v}</Badge>
-            ))}
-            {(attached > 0 || inUse > 0) && (
-              <div className="text-[10px] text-muted-foreground">Vol: {inUse}/{attached}</div>
-            )}
-          </div>
-        );
-      },
+      header: t('nodes.columns.extendedAndVolumes', { defaultValue: 'Extended Resources' }), headClassName: 'w-[184px]', cellClassName: 'overflow-hidden',
+      render: (n) => (
+        <ExtendedResourceCompactCell
+          allocatable={n.extended_allocatable}
+          requested={n.extended_requested}
+          capacity={n.extended_capacity}
+          nodeLabels={n.labels}
+          volumesAttached={n.volumes_attached?.length ?? 0}
+          volumesInUse={n.volumes_in_use?.length ?? 0}
+          maxVisible={3}
+        />
+      ),
     },
     {
       header: t('namespaces.columns.labels'), headClassName: 'w-[168px]', cellClassName: 'overflow-hidden',
@@ -456,6 +467,12 @@ export default function NodeListPage() {
               </CardContent>
             </Card>
           </div>
+
+          <ExtendedResourceSummaryStrip
+            items={extendedSummary}
+            activeKey={resourceFilter}
+            onSelectKey={(k) => { setResourceFilter(k); setPage(1); setSelectedKeys(new Set()); }}
+          />
 
           <Card className="overflow-hidden">
             <div className="flex flex-wrap items-center gap-2.5 border-b bg-muted/20 p-4">
