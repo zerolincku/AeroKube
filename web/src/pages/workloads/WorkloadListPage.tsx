@@ -12,6 +12,7 @@ import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildWorkloadDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
@@ -28,6 +29,7 @@ import {
   SearchInput, SelectFilter, TopologyDialog, type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -60,6 +62,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
@@ -89,11 +92,12 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     if (!selectedClusterId || !selectedNamespace) return { items: [] as WorkloadItem[], total: 0, page: 1, page_size: pageSize };
     return k8sResourcesApi.listWorkloads(selectedClusterId, selectedNamespace, kind, {
       page, page_size: pageSize, search: debouncedSearch.trim() || undefined, status: statusFilter === 'all' ? undefined : statusFilter,
+      ...toSortParams(sort),
     });
-  }, [selectedClusterId, selectedNamespace, kind, page, pageSize, debouncedSearch, statusFilter]);
+  }, [selectedClusterId, selectedNamespace, kind, page, pageSize, debouncedSearch, statusFilter, sort]);
 
   const { data: workloadPage, loading, error, refetch: loadWorkloads, mutate } = useFetchData(fetchWorkloads, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${sortRequestKey(sort)}`,
   });
 
   const items = workloadPage?.items ?? [];
@@ -190,7 +194,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
 
   const columns: K8sColumn<WorkloadItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: 'w-[17%]',
+      header: t('workloads.columns.name'), headClassName: isCronJob || isBatchJob ? 'w-[17%]' : 'w-[21%]',
       sortKey: 'name', sortValue: (i) => i.name,
       render: (item) => <TruncatedText text={item.name} mono onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })} className="font-medium hover:text-primary hover:underline" />,
     },
@@ -231,18 +235,48 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
           )}
         </div>
       ) : (
-        <div>
-          <span className="font-semibold text-foreground">{item.ready_replicas}</span>
-          <span className="text-muted-foreground"> / {item.desired_replicas}</span>
-        </div>
+        <TooltipProvider delayDuration={150}>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <div className="inline-flex cursor-help items-center gap-1.5 whitespace-nowrap">
+                <span>
+                  <span className="font-semibold text-foreground">{item.ready_replicas}</span>
+                  <span className="text-muted-foreground"> / {item.desired_replicas}</span>
+                </span>
+                {item.desired_replicas > 0 && item.updated_replicas !== item.desired_replicas && (
+                  <span
+                    className="size-1.5 shrink-0 rounded-full bg-amber-500"
+                    aria-label={t('workloads.replicaTooltip.rollingOut')}
+                  />
+                )}
+              </div>
+            </TooltipTrigger>
+            <TooltipContent side="top" align="start" className="w-56 space-y-1.5 p-3 text-xs">
+              <div className="font-semibold">{t('workloads.replicaTooltip.title')}</div>
+              <div className="space-y-1 font-mono text-[11px]">
+                <div className="flex justify-between gap-3">
+                  <span className="font-sans opacity-80">{t('workloads.replicaTooltip.ready')}</span>
+                  <span className="font-semibold">{item.ready_replicas} / {item.desired_replicas}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="font-sans opacity-80">{t('workloads.replicaTooltip.updated')}</span>
+                  <span>{item.updated_replicas ?? 0}</span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="font-sans opacity-80">{t('workloads.replicaTooltip.available')}</span>
+                  <span>{item.available_replicas ?? 0}</span>
+                </div>
+              </div>
+              {item.desired_replicas > 0 && item.updated_replicas !== item.desired_replicas && (
+                <div className="border-t border-background/20 pt-1.5 text-[11px] opacity-80">
+                  {t('workloads.replicaTooltip.rollingOut')}
+                </div>
+              )}
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
       ),
     },
-    ...(!isCronJob && !isBatchJob ? [{
-      header: t('workloads.columns.updatedAvailable', { defaultValue: 'Upd / Avail' }),
-      headClassName: 'w-[12%]',
-      cellClassName: 'font-mono text-xs text-muted-foreground',
-      render: (item: WorkloadItem) => `${item.updated_replicas ?? 0} upd · ${item.available_replicas ?? 0} avail`,
-    } satisfies K8sColumn<WorkloadItem>] : []),
     ...(isCronJob ? [{
       header: t('workloads.columns.activeAndLast'), headClassName: 'w-[16%]',
       render: (item: WorkloadItem) => (
@@ -258,13 +292,14 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       ),
     } satisfies K8sColumn<WorkloadItem>] : []),
     {
-      header: t('workloads.columns.images'), headClassName: isCronJob ? 'w-[14%]' : 'w-[18%]',
+      header: t('workloads.columns.images'), headClassName: isCronJob ? 'w-[14%]' : isBatchJob ? 'w-[18%]' : 'w-[26%]',
       render: (item) => (
         <OverflowPillList
           items={item.images}
-          max={2}
+          max={1}
           title={t('workloads.columns.images')}
           layout="col"
+          singleLine
           popoverWidth="w-96"
           renderItem={(img) => <TruncatedBadge key={img} text={img} className="font-mono text-[10px] font-normal" />}
         />
@@ -432,6 +467,8 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
             loading={loading}
             minWidth="min-w-[1160px] table-fixed"
             dimOnLoading
+            sort={sort}
+            onSortChange={(next) => { setSort(next); setPage(1); }}
             selectable={supportsBatch}
             selectedKeys={selectedKeys}
             onSelectionChange={setSelectedKeys}

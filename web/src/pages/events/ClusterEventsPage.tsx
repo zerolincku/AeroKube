@@ -8,6 +8,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { ALL_NAMESPACES, useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
@@ -72,6 +73,7 @@ export function ClusterEventsPage() {
   const [kindFilter, setKindFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(50);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
 
   const [inspectPod, setInspectPod] = useState<{ name: string; namespace: string } | null>(null);
@@ -88,11 +90,12 @@ export function ClusterEventsPage() {
       type: typeFilter === 'all' ? undefined : typeFilter,
       involved_kind: kindFilter === 'all' ? undefined : kindFilter,
       search: debouncedSearch.trim() || undefined,
+      ...toSortParams(sort),
     });
-  }, [selectedClusterId, selectedNamespace, page, pageSize, typeFilter, kindFilter, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, page, pageSize, typeFilter, kindFilter, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetchEvents, {
-    requestKey: `cluster-events:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${typeFilter}:${kindFilter}:${debouncedSearch}`,
+    requestKey: `cluster-events:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${typeFilter}:${kindFilter}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const items = data?.items ?? [];
@@ -282,6 +285,8 @@ export function ClusterEventsPage() {
             loading={loading}
             minWidth="min-w-[1286px] table-fixed"
             dimOnLoading
+            sort={sort}
+            onSortChange={(next) => { setSort(next); setPage(1); }}
             emptyIcon={<Activity className="h-6 w-6 text-muted-foreground" />}
             emptyTitle={t('pods.emptyEventsTitle')}
             emptyDescription={t('pods.emptyEventsDescription')}

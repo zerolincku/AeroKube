@@ -190,13 +190,13 @@ const crdObjUrl = (cid: string, crd: string, obj?: string) =>
   `/clusters/${cid}/crds/${enc(crd)}/objects${obj ? `/${enc(obj)}` : ''}`;
 
 export const crdsApi = {
-  listCRDs: (cid: string, params: { page?: number; page_size?: number; q?: string; group?: string; scope?: string } = {}) =>
+  listCRDs: (cid: string, params: { page?: number; page_size?: number; q?: string; group?: string; scope?: string; sort_by?: string; sort_order?: 'asc' | 'desc' } = {}) =>
     apiClient.get<Page<CRDItem>>(`/clusters/${cid}/crds`, { params }),
   getCRD: (cid: string, crdName: string) =>
     apiClient.get<CRDDetail>(`/clusters/${cid}/crds/${enc(crdName)}`, SKIP_ERR),
   deleteCRD: (cid: string, crdName: string) =>
     apiClient.delete<{ deleted: boolean }>(`/clusters/${cid}/crds/${enc(crdName)}`, SKIP_ERR),
-  listCustomObjects: (cid: string, crd: string, params: { page?: number; page_size?: number; namespace?: string; version?: string; q?: string } = {}) =>
+  listCustomObjects: (cid: string, crd: string, params: { page?: number; page_size?: number; namespace?: string; version?: string; q?: string; sort_by?: string; sort_order?: 'asc' | 'desc' } = {}) =>
     apiClient.get<Page<CustomObjectItem>>(crdObjUrl(cid, crd), { params }),
   getCustomObject: (cid: string, crd: string, obj: string, params: CRDObjectParams = {}) =>
     apiClient.get<CustomObjectDetail>(crdObjUrl(cid, crd, obj), { params }),

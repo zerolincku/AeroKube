@@ -4,10 +4,12 @@ import "time"
 
 // ResourceListQuery 定义命名空间内工作负载、服务与配置列表的通用查询参数。
 type ResourceListQuery struct {
-	Page     int    `form:"page"`
-	PageSize int    `form:"page_size"`
-	Search   string `form:"search"`
-	Status   string `form:"status"`
+	Page      int    `form:"page"`
+	PageSize  int    `form:"page_size"`
+	Search    string `form:"search"`
+	Status    string `form:"status"`
+	SortBy    string `form:"sort_by"`
+	SortOrder string `form:"sort_order"`
 }
 
 // ContainerEnvVar 描述容器环境变量（支持直填值或 ConfigMap/Secret/FieldRef 来源）。
@@ -229,6 +231,8 @@ type PodQuery struct {
 	Status        string `form:"status"`
 	NodeName      string `form:"node"`
 	LabelSelector string `form:"label_selector"`
+	SortBy        string `form:"sort_by"`
+	SortOrder     string `form:"sort_order"`
 }
 
 // ContainerTerminationInfo 描述容器最近一次终止原因与退出码。
@@ -360,6 +364,8 @@ type EventQuery struct {
 	InvolvedKind string `form:"involved_kind"`
 	InvolvedName string `form:"involved_name"`
 	Search       string `form:"search"`
+	SortBy       string `form:"sort_by"`
+	SortOrder    string `form:"sort_order"`
 }
 
 // K8sEventItem 表示 Kubernetes Event 诊断记录。
@@ -606,11 +612,13 @@ type ResourceDataInput struct {
 
 // CRDQuery 定义集群级 CRD 列表查询参数。
 type CRDQuery struct {
-	Q        string `form:"q"`
-	Group    string `form:"group"`
-	Scope    string `form:"scope"`
-	Page     int    `form:"page"`
-	PageSize int    `form:"page_size"`
+	Q         string `form:"q"`
+	Group     string `form:"group"`
+	Scope     string `form:"scope"`
+	Page      int    `form:"page"`
+	PageSize  int    `form:"page_size"`
+	SortBy    string `form:"sort_by"`
+	SortOrder string `form:"sort_order"`
 }
 
 // CRDPrinterColumn 描述 CRD 定义的 additionalPrinterColumns 列定义。
@@ -653,6 +661,8 @@ type CustomObjectQuery struct {
 	Q         string `form:"q"`
 	Page      int    `form:"page"`
 	PageSize  int    `form:"page_size"`
+	SortBy    string `form:"sort_by"`
+	SortOrder string `form:"sort_order"`
 }
 
 // CustomObjectItem 表示单个 CR 自定义资源实例列表项。

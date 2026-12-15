@@ -23,8 +23,8 @@ Content-Type: application/json
   "yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: demo-nginx\nspec:\n  replicas: 1\n  selector:\n    matchLabels:\n      app: demo-nginx\n  template:\n    metadata:\n      labels:\n        app: demo-nginx\n    spec:\n      containers:\n        - name: nginx\n          image: nginx:1.27-alpine\n          ports:\n            - containerPort: 80\n"
 }
 
-### 3. List workloads (kind: deployments | statefulsets | daemonsets | jobs | cronjobs; namespace: _all or concrete namespace)
-GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments?page=1&page_size=20
+### 3. List workloads (kind: deployments | statefulsets | daemonsets | jobs | cronjobs; namespace: _all or concrete namespace; supports sort_by & sort_order=asc|desc)
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/workloads/deployments?page=1&page_size=20&sort_by=created_at&sort_order=desc
 Authorization: Bearer {{token}}
 
 ### 4. Get workload detail & clean YAML

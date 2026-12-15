@@ -10,6 +10,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
@@ -77,6 +78,7 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
   const debouncedSearch = useDebouncedValue(search, 250);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
@@ -94,14 +96,14 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
     if (!selectedClusterId || !selectedNamespace) {
       return { items: [] as Array<HPAItem | PDBItem | ReplicaSetItem>, total: 0, page: 1, page_size: pageSize };
     }
-    const params = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined };
+    const params = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) };
     if (kind === 'hpas') return k8sResourcesApi.listHPAs(selectedClusterId, selectedNamespace, params);
     if (kind === 'pdbs') return k8sResourcesApi.listPDBs(selectedClusterId, selectedNamespace, params);
     return k8sResourcesApi.listReplicaSets(selectedClusterId, selectedNamespace, params);
-  }, [selectedClusterId, selectedNamespace, kind, page, pageSize, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, kind, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetchItems, {
-    requestKey: `${kind}:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `${kind}:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const items = data?.items ?? [];
@@ -380,6 +382,8 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
               loading={loading}
               minWidth="min-w-[1060px] table-fixed"
               dimOnLoading
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}
@@ -396,6 +400,8 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
               loading={loading}
               minWidth="min-w-[1060px] table-fixed"
               dimOnLoading
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}
@@ -412,6 +418,8 @@ function AutoscalingView({ kind }: { kind: AutoKind }) {
               loading={loading}
               minWidth="min-w-[1080px] table-fixed"
               dimOnLoading
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}

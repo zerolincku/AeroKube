@@ -65,6 +65,8 @@ type ClusterQuery struct {
 	Search      string `form:"search"`
 	Environment string `form:"environment"`
 	Status      string `form:"status"`
+	SortBy      string `form:"sort_by"`
+	SortOrder   string `form:"sort_order"`
 
 	// 以下内部字段由 Service 数据范围校验注入，禁止从外部请求参数绑定。
 	FilterAllowedIDs  bool     `form:"-" json:"-"`
@@ -368,6 +370,8 @@ type NamespaceQuery struct {
 	Search     string `form:"search"`
 	Status     string `form:"status"`
 	HideSystem bool   `form:"hide_system"`
+	SortBy     string `form:"sort_by"`
+	SortOrder  string `form:"sort_order"`
 }
 
 // NamespaceCreateInput 定义创建集群原生命名空间参数。

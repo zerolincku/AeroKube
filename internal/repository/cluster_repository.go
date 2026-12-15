@@ -155,9 +155,39 @@ func (r *ClusterRepository) List(ctx context.Context, q model.ClusterQuery) (mod
 		i := addArg("%" + search + "%")
 		conds = append(conds, fmt.Sprintf("(name ILIKE $%d OR code ILIKE $%d OR api_server_url ILIKE $%d OR region ILIKE $%d)", i, i, i, i))
 	}
-	p, err := queryPage(ctx, r.pool, clusterSelectColumns, " FROM clusters WHERE "+strings.Join(conds, " AND "), "created_at DESC, id DESC", page, pageSize, scanCluster, args...)
+	orderBy := clusterOrderBy(q.SortBy, q.SortOrder)
+	p, err := queryPage(ctx, r.pool, clusterSelectColumns, " FROM clusters WHERE "+strings.Join(conds, " AND "), orderBy, page, pageSize, scanCluster, args...)
 	result.Items, result.Total = p.Items, p.Total
 	return result, err
+}
+
+func clusterOrderBy(sortBy, sortOrder string) string {
+	dir := "ASC"
+	if strings.EqualFold(strings.TrimSpace(sortOrder), "desc") {
+		dir = "DESC"
+	}
+	switch strings.ToLower(strings.TrimSpace(sortBy)) {
+	case "name":
+		return "name " + dir + ", id DESC"
+	case "code":
+		return "code " + dir + ", id DESC"
+	case "environment":
+		return "environment " + dir + ", id DESC"
+	case "status":
+		return "(CASE WHEN NOT enabled THEN 'disabled' ELSE status END) " + dir + ", id DESC"
+	case "kubernetes_version":
+		return "kubernetes_version " + dir + ", id DESC"
+	case "node_count":
+		return "node_count " + dir + ", id DESC"
+	case "pod_count":
+		return "pod_count " + dir + ", id DESC"
+	case "last_synced_at":
+		return "last_synced_at " + dir + " NULLS LAST, id DESC"
+	case "created_at":
+		return "created_at " + dir + ", id DESC"
+	default:
+		return "created_at DESC, id DESC"
+	}
 }
 
 // ListEnabled 返回所有启用且未删除的集群（含加密凭证，供后台巡检协程使用）。

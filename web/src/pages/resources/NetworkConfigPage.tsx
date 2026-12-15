@@ -8,6 +8,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
@@ -63,6 +64,7 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
   const [typeFilter, setTypeFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${selectedNamespace}:${resourceType}:${debouncedSearch}:${typeFilter}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -100,14 +102,14 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
   const fetchResources = useCallback(async () => {
     if (!selectedClusterId || !selectedNamespace) return { items: [] as (ServiceItem | ConfigMapItem | SecretItem)[], total: 0 };
     const statusParam = resourceType !== 'configmaps' && typeFilter !== 'all' ? typeFilter : undefined;
-    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, status: statusParam };
+    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, status: statusParam, ...toSortParams(sort) };
     if (resourceType === 'services') return k8sResourcesApi.listServices(selectedClusterId, selectedNamespace, q);
     if (resourceType === 'configmaps') return k8sResourcesApi.listConfigMaps(selectedClusterId, selectedNamespace, q);
     return k8sResourcesApi.listSecrets(selectedClusterId, selectedNamespace, q);
-  }, [selectedClusterId, selectedNamespace, resourceType, page, pageSize, debouncedSearch, typeFilter]);
+  }, [selectedClusterId, selectedNamespace, resourceType, page, pageSize, debouncedSearch, typeFilter, sort]);
 
   const { data, loading, error, refetch: loadData, mutate } = useFetchData(fetchResources, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${resourceType}:${page}:${pageSize}:${debouncedSearch}:${typeFilter}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${resourceType}:${page}:${pageSize}:${debouncedSearch}:${typeFilter}:${sortRequestKey(sort)}`,
   });
 
   const items = data?.items ?? [];
@@ -308,6 +310,8 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               minWidth="min-w-[1160px] table-fixed"
               emptyIcon={emptyIcon}
               emptyTitle={t('k8sResources.emptyTitle')}
@@ -322,6 +326,8 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               minWidth="min-w-[1000px] table-fixed"
               emptyIcon={emptyIcon}
               emptyTitle={t('k8sResources.emptyTitle')}
@@ -336,6 +342,8 @@ function ResourcePageView({ resourceType }: { resourceType: ResourceKindTab }) {
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               minWidth="min-w-[1040px] table-fixed"
               emptyIcon={emptyIcon}
               emptyTitle={t('k8sResources.emptyTitle')}

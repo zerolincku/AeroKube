@@ -8,6 +8,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { buildPodDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatBytes, formatCPUMilli, formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { ExtendedResourceCompactCell } from '@/components/clusters/ExtendedResourceWidgets';
@@ -41,31 +42,30 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
     `${req ? fmt!(req) : t('metrics.tooltip.unset')} / ${lim ? fmt!(lim) : t('metrics.tooltip.unlimited')}`;
 
   const hasStatic = Boolean(pod.cpu_request_milli || pod.cpu_limit_milli || pod.memory_request_bytes || pod.memory_limit_bytes);
-  const extMap = (pod.extended_requests && Object.keys(pod.extended_requests).length > 0)
-    ? pod.extended_requests
-    : (pod.extended_limits && Object.keys(pod.extended_limits).length > 0 ? pod.extended_limits : undefined);
+  const extEntries = Object.entries(
+    (pod.extended_requests && Object.keys(pod.extended_requests).length > 0)
+      ? pod.extended_requests
+      : (pod.extended_limits ?? {}),
+  );
 
   return (
-    <div className="space-y-1">
-      <TooltipProvider delayDuration={150}>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            {liveMetric ? (
-              <div className="inline-block cursor-help space-y-0.5">
-                <div className="text-emerald-600 dark:text-emerald-400">{formatCPUMilli(liveMetric.cpu_milli)}</div>
-                <div className="text-muted-foreground">{formatBytes(liveMetric.memory_bytes)}</div>
-              </div>
-            ) : hasStatic ? (
-              <div className="inline-block cursor-help space-y-0.5 text-[10px] text-muted-foreground">
-                <div>CPU: {pod.cpu_request_milli ? formatCPUMilli(pod.cpu_request_milli) : '—'}/{pod.cpu_limit_milli ? formatCPUMilli(pod.cpu_limit_milli) : '∞'}</div>
-                <div>Mem: {pod.memory_request_bytes ? formatBytes(pod.memory_request_bytes) : '—'}/{pod.memory_limit_bytes ? formatBytes(pod.memory_limit_bytes) : '∞'}</div>
-              </div>
-            ) : !extMap ? (
-              <span className="cursor-help text-muted-foreground">—</span>
-            ) : (
-              <span className="sr-only">Extended resources</span>
-            )}
-          </TooltipTrigger>
+    <TooltipProvider delayDuration={150}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          {liveMetric ? (
+            <div className="inline-block cursor-help space-y-0.5">
+              <div className="text-emerald-600 dark:text-emerald-400">{formatCPUMilli(liveMetric.cpu_milli)}</div>
+              <div className="text-muted-foreground">{formatBytes(liveMetric.memory_bytes)}</div>
+            </div>
+          ) : hasStatic ? (
+            <div className="inline-block cursor-help space-y-0.5 text-[10px] text-muted-foreground">
+              <div>CPU: {pod.cpu_request_milli ? formatCPUMilli(pod.cpu_request_milli) : '—'}/{pod.cpu_limit_milli ? formatCPUMilli(pod.cpu_limit_milli) : '∞'}</div>
+              <div>Mem: {pod.memory_request_bytes ? formatBytes(pod.memory_request_bytes) : '—'}/{pod.memory_limit_bytes ? formatBytes(pod.memory_limit_bytes) : '∞'}</div>
+            </div>
+          ) : (
+            <span className="cursor-help text-muted-foreground">—</span>
+          )}
+        </TooltipTrigger>
         <TooltipContent side="top" align="start" className="w-72 space-y-2 p-3 text-xs">
           <div className="font-semibold">{t('metrics.tooltip.podTitle')}</div>
           <div className="space-y-1.5 font-mono text-[11px]">
@@ -116,6 +116,19 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
               </div>
             </div>
           )}
+          {extEntries.length > 0 && (
+            <div className="space-y-1 border-t border-background/20 pt-1.5 font-mono text-[11px]">
+              <div className="font-sans text-[11px] font-medium opacity-80">
+                {t('nodes.detail.extendedResources', { defaultValue: 'Extended Resources' })}
+              </div>
+              {extEntries.map(([k, v]) => (
+                <div key={k} className="flex items-center justify-between gap-3">
+                  <span className="truncate opacity-85">{k}</span>
+                  <span className="shrink-0 font-semibold">{v}</span>
+                </div>
+              ))}
+            </div>
+          )}
           {liveMetric?.timestamp && (
             <div className="border-t border-background/20 pt-1.5 text-[10px] opacity-75">
               {t('metrics.tooltip.sampledAt', { time: formatDateTime(liveMetric.timestamp) })}
@@ -124,8 +137,6 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>
-    {extMap && <ExtendedResourceCompactCell requested={extMap} maxVisible={2} />}
-    </div>
   );
 }
 
@@ -194,6 +205,7 @@ export default function PodListPage() {
   const [eventKindFilter, setEventKindFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(initialView === 'events' ? 50 : 20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
@@ -237,6 +249,7 @@ export default function PodListPage() {
           status: statusFilter === 'all' ? undefined : statusFilter,
           node: effectiveNodeFilter || undefined,
           label_selector: effectiveLabelSelector || undefined,
+          ...toSortParams(sort),
         }),
         k8sResourcesApi.getPodMetrics(selectedClusterId, selectedNamespace).catch(() => emptyMetrics),
       ]);
@@ -248,12 +261,13 @@ export default function PodListPage() {
       type: eventTypeFilter === 'all' ? undefined : eventTypeFilter,
       involved_kind: eventKindFilter === 'all' ? undefined : eventKindFilter,
       search: debouncedSearch.trim() || undefined,
+      ...toSortParams(sort),
     });
     return { pods: [] as PodItem[], events: res.items, total: res.total, podMetrics: emptyMetrics };
-  }, [selectedClusterId, selectedNamespace, view, page, pageSize, debouncedSearch, statusFilter, eventTypeFilter, eventKindFilter, effectiveNodeFilter, effectiveLabelSelector]);
+  }, [selectedClusterId, selectedNamespace, view, page, pageSize, debouncedSearch, statusFilter, eventTypeFilter, eventKindFilter, effectiveNodeFilter, effectiveLabelSelector, sort]);
 
   const { data: pageData, loading, error, refetch: loadData, mutate } = useFetchData(fetchPodOrEvents, {
-    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${eventTypeFilter}:${eventKindFilter}:${effectiveNodeFilter}:${effectiveLabelSelector}`,
+    requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${eventTypeFilter}:${eventKindFilter}:${effectiveNodeFilter}:${effectiveLabelSelector}:${sortRequestKey(sort)}`,
   });
 
   const pods = pageData?.pods ?? [];
@@ -261,6 +275,10 @@ export default function PodListPage() {
   const total = pageData?.total ?? 0;
   const podMetrics = pageData?.podMetrics;
   const showPodMetrics = Boolean(podMetrics?.available);
+  const hasExtendedPods = pods.some(
+    (p) => (p.extended_requests && Object.keys(p.extended_requests).length > 0)
+      || (p.extended_limits && Object.keys(p.extended_limits).length > 0),
+  );
 
   const handleBatchDeletePods = async () => {
     if (!selectedClusterId || selectedKeys.size === 0) return;
@@ -299,7 +317,7 @@ export default function PodListPage() {
 
   const podCols: K8sColumn<PodItem>[] = [
     {
-      header: t('pods.columns.name'), headClassName: 'w-[17%]',
+      header: t('pods.columns.name'), headClassName: hasExtendedPods ? 'w-[16%]' : 'w-[17%]',
       sortKey: 'name', sortValue: (p) => p.name,
       render: (pod) => (
         <>
@@ -309,17 +327,17 @@ export default function PodListPage() {
       ),
     },
     {
-      header: t('pods.columns.namespace'), headClassName: 'w-[10%]',
+      header: t('pods.columns.namespace'), headClassName: hasExtendedPods ? 'w-[9%]' : 'w-[10%]',
       sortKey: 'namespace', sortValue: (p) => p.namespace,
       render: (p) => <TruncatedBadge variant="secondary" text={p.namespace} className="font-mono text-[11px] font-normal" />,
     },
     {
-      header: t('pods.columns.status'), headClassName: 'w-[11%]',
+      header: t('pods.columns.status'), headClassName: hasExtendedPods ? 'w-[10%]' : 'w-[11%]',
       sortKey: 'status', sortValue: (p) => p.status,
       render: (p) => { const s = p.status.toLowerCase(); return <StatusBadge status={s} dot label={t(`pods.status.${s}`, { defaultValue: p.status })} />; },
     },
     {
-      header: t('pods.columns.ready'), headClassName: 'w-[7%]', cellClassName: 'font-mono text-xs',
+      header: t('pods.columns.ready'), headClassName: hasExtendedPods ? 'w-[6%]' : 'w-[7%]', cellClassName: 'font-mono text-xs',
       sortKey: 'ready_containers', sortValue: (p) => p.ready_containers,
       render: (p) => `${p.ready_containers} / ${p.total_containers}`,
     },
@@ -330,21 +348,31 @@ export default function PodListPage() {
     },
     {
       header: showPodMetrics ? t('metrics.cpuMemColumn') : t('nodes.detail.requestsLimits'),
-      headClassName: 'w-[13%]', cellClassName: 'font-mono text-[11px]',
+      headClassName: hasExtendedPods ? 'w-[12%]' : 'w-[13%]', cellClassName: 'font-mono text-[11px]',
       render: (p: PodItem) => <PodMetricCell pod={p} liveMetric={showPodMetrics ? podMetrics?.items[`${p.namespace}/${p.name}`] : undefined} />,
     },
+    ...(hasExtendedPods ? [{
+      header: t('pods.columns.extendedResources', { defaultValue: 'Extended' }),
+      headClassName: 'w-[9%]', cellClassName: 'overflow-hidden',
+      render: (p: PodItem) => {
+        const extMap = (p.extended_requests && Object.keys(p.extended_requests).length > 0)
+          ? p.extended_requests
+          : (p.extended_limits && Object.keys(p.extended_limits).length > 0 ? p.extended_limits : undefined);
+        return <ExtendedResourceCompactCell requested={extMap} maxVisible={1} singleLine />;
+      },
+    }] : []),
     {
-      header: t('pods.columns.podIP'), headClassName: 'w-[10%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
+      header: t('pods.columns.podIP'), headClassName: hasExtendedPods ? 'w-[9%]' : 'w-[10%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
       sortKey: 'pod_ip', sortValue: (p) => p.pod_ip || '',
       render: (p) => p.pod_ip || '—',
     },
     {
-      header: t('pods.columns.node'), headClassName: 'w-[10%]', cellClassName: 'text-xs text-muted-foreground',
+      header: t('pods.columns.node'), headClassName: hasExtendedPods ? 'w-[9%]' : 'w-[10%]', cellClassName: 'text-xs text-muted-foreground',
       sortKey: 'node_name', sortValue: (p) => p.node_name || '',
       render: (p) => <TruncatedText text={p.node_name || '—'} mono />,
     },
     {
-      header: t('pods.columns.createdAt'), headClassName: 'w-[11%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground',
+      header: t('pods.columns.createdAt'), headClassName: hasExtendedPods ? 'w-[9%]' : 'w-[11%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground',
       sortKey: 'created_at', sortValue: (p) => p.created_at || '',
       render: (p) => formatDateTime(p.created_at),
     },
@@ -529,6 +557,8 @@ export default function PodListPage() {
               loading={loading}
               minWidth="min-w-[1220px] table-fixed"
               dimOnLoading
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}
@@ -543,6 +573,8 @@ export default function PodListPage() {
               rowKey={(ev) => `${ev.namespace}/${ev.name}:${ev.last_seen}:${ev.reason}`}
               loading={loading}
               minWidth="min-w-[1140px] table-fixed"
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               emptyIcon={<Activity className="h-6 w-6 text-muted-foreground" />}
               emptyTitle={t('pods.emptyEventsTitle')}
               emptyDescription={t('pods.emptyEventsDescription')}

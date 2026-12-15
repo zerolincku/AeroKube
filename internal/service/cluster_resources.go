@@ -86,7 +86,7 @@ func (s *ClusterService) requireScopeWrite(ctx context.Context, clusterID, names
 }
 
 func listNSResource[Raw, Out any](
-	ctx context.Context, s *ClusterService, clusterID, namespace string, page, pageSize, defaultSize int,
+	ctx context.Context, s *ClusterService, clusterID, namespace string, page, pageSize, defaultSize int, sortBy, sortOrder string,
 	fetch func(*kubeclient.ClusterHandle) ([]Raw, error), conv func(Raw) Out, nsOf func(Out) string, keep func(Out) bool,
 ) (model.RBACPage[Out], error) {
 	scope, err := s.requireScopeRead(ctx, clusterID, namespace)
@@ -108,7 +108,7 @@ func listNSResource[Raw, Out any](
 			filtered = append(filtered, item)
 		}
 	}
-	return paginateItems(filtered, page, pageSize, defaultSize), nil
+	return paginateSortedItems(filtered, page, pageSize, defaultSize, sortBy, sortOrder), nil
 }
 
 func listCachedNS[Raw, Out any](
@@ -116,7 +116,7 @@ func listCachedNS[Raw, Out any](
 	cached func(*kubeclient.ClusterCache) ([]Raw, error), direct func(kubernetes.Interface) ([]Raw, error),
 	conv func(Raw) Out, nsOf func(Out) string, keep func(Out) bool,
 ) (model.RBACPage[Out], error) {
-	return listNSResource(ctx, s, clusterID, namespace, q.Page, q.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, q.Page, q.PageSize, 20, q.SortBy, q.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]Raw, error) {
 			return fetchWithCache(ctx, func() ([]Raw, error) { return cached(h.Cache()) }, func() ([]Raw, error) { return direct(h.Client()) })
 		}, conv, nsOf, keep)
@@ -356,7 +356,7 @@ func (s *ClusterService) DeleteWorkload(ctx context.Context, clusterID, namespac
 func (s *ClusterService) ListPods(ctx context.Context, clusterID, namespace string, query model.PodQuery) (model.RBACPage[model.PodItem], error) {
 	nodeFilter := strings.ToLower(strings.TrimSpace(query.NodeName))
 	search, statusFilter := strings.ToLower(strings.TrimSpace(query.Search)), strings.ToLower(strings.TrimSpace(query.Status))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.PodSummary, error) {
 			return fetchWithCache(ctx, func() ([]kubeclient.PodSummary, error) {
 				if nodeFilter != "" {
@@ -395,7 +395,7 @@ func (s *ClusterService) GetPodLogs(ctx context.Context, clusterID, namespace, p
 // ListEvents 查询命名空间或特定对象的 Kubernetes Events 流。
 func (s *ClusterService) ListEvents(ctx context.Context, clusterID, namespace string, query model.EventQuery) (model.RBACPage[model.K8sEventItem], error) {
 	typeFilter, search := strings.ToLower(strings.TrimSpace(query.Type)), strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 50,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 50, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.K8sEventItem, error) {
 			return kubeclient.ListEvents(ctx, h.Client(), namespace, query.InvolvedKind, query.InvolvedName)
 		},
@@ -457,7 +457,7 @@ func (s *ClusterService) GetConfigMap(ctx context.Context, clusterID, namespace,
 // ListSecrets 查询命名空间下的 Secret 脱敏列表。
 func (s *ClusterService) ListSecrets(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.SecretItem], error) {
 	search, typeFilter := strings.ToLower(strings.TrimSpace(query.Search)), strings.ToLower(strings.TrimSpace(query.Status))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.SecretSummary, error) {
 			return kubeclient.ListSecrets(ctx, h.Client(), namespace)
 		},
@@ -562,7 +562,7 @@ func (s *ClusterService) ListStorageClasses(ctx context.Context, clusterID strin
 			filtered = append(filtered, item)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder), nil
 }
 
 // GetStorageClass 获取单个 StorageClass 详情与 YAML。

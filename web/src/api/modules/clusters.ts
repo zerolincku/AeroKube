@@ -41,7 +41,7 @@ export interface ClusterOverviewSummary extends ResourceCapacity {
 export interface ClusterListResult {
   items: Cluster[]; total: number; page: number; page_size: number; summary: ClusterOverviewSummary;
 }
-export interface ClusterQuery { page?: number; page_size?: number; search?: string; environment?: string; status?: string; }
+export interface ClusterQuery { page?: number; page_size?: number; search?: string; environment?: string; status?: string; sort_by?: string; sort_order?: 'asc' | 'desc'; }
 export interface ClusterTestConnectionInput {
   kubeconfig: string; proxy_url?: string; insecure_skip_tls_verify?: boolean; exclude_cluster_id?: string;
 }
@@ -184,10 +184,12 @@ export interface ClusterDiagnostics {
 export interface ClusterEventQuery {
   page?: number; page_size?: number; namespace?: string; type?: string;
   involved_kind?: string; involved_name?: string; search?: string;
+  sort_by?: string; sort_order?: 'asc' | 'desc';
 }
 export interface NodeEventQuery {
   page?: number; page_size?: number; type?: string;
   involved_kind?: string; involved_name?: string; search?: string;
+  sort_by?: string; sort_order?: 'asc' | 'desc';
 }
 
 const enc = encodeURIComponent;

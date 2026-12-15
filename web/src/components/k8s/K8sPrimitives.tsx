@@ -8,6 +8,7 @@ import { WorkloadTopologyGraph } from '@/components/resource-actions/WorkloadTop
 import type { K8sEventItem, WorkloadKind } from '@/api/modules/k8sResources';
 import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
+import { compareTableSortValues, type TableSortState } from '@/lib/table-sort';
 import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -32,25 +33,13 @@ export interface K8sColumn<T> {
   sortValue?: (item: T) => string | number;
 }
 
-export interface K8sSortState {
-  key: string;
-  dir: 'asc' | 'desc';
-}
-
-function compareSortValues(a: string | number | undefined | null, b: string | number | undefined | null): number {
-  if (a === b) return 0;
-  if (a === undefined || a === null) return -1;
-  if (b === undefined || b === null) return 1;
-  if (typeof a === 'number' && typeof b === 'number') {
-    return a - b;
-  }
-  return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
-}
+export type K8sSortState = TableSortState;
 
 export function K8sDataTable<T>({
   columns, items, rowKey, loading, emptyIcon, emptyTitle, emptyDescription,
   minWidth = 'min-w-[1000px] table-fixed', dimOnLoading, roundedBorder,
   selectable, selectedKeys, onSelectionChange, defaultSort,
+  sort, onSortChange, manualSort,
 }: {
   columns: K8sColumn<T>[];
   items: T[];
@@ -66,31 +55,42 @@ export function K8sDataTable<T>({
   selectedKeys?: Set<string>;
   onSelectionChange?: (keys: Set<string>) => void;
   defaultSort?: K8sSortState;
+  sort?: K8sSortState | null;
+  onSortChange?: (next: K8sSortState | null) => void;
+  manualSort?: boolean;
 }) {
   const { t } = useTranslation();
-  const [sortState, setSortState] = useState<K8sSortState | null>(defaultSort ?? null);
+  const [internalSort, setInternalSort] = useState<K8sSortState | null>(defaultSort ?? null);
+  const isControlled = onSortChange !== undefined;
+  const sortState = isControlled ? (sort ?? null) : internalSort;
+  const isManual = manualSort ?? isControlled;
 
   const sortedItems = useMemo(() => {
-    if (!sortState) return items;
+    if (isManual || !sortState) return items;
     const col = columns.find((c) => c.sortKey === sortState.key);
     if (!col) return items;
     const dir = sortState.dir === 'asc' ? 1 : -1;
     return [...items].sort((a, b) => {
       const va = col.sortValue ? col.sortValue(a) : (a as Record<string, unknown>)[sortState.key];
       const vb = col.sortValue ? col.sortValue(b) : (b as Record<string, unknown>)[sortState.key];
-      return compareSortValues(
+      return compareTableSortValues(
         va as string | number | undefined | null,
         vb as string | number | undefined | null,
       ) * dir;
     });
-  }, [items, columns, sortState]);
+  }, [items, columns, sortState, isManual]);
 
   const toggleSort = (sortKey: string) => {
-    setSortState((prev) => {
+    const computeNext = (prev: K8sSortState | null): K8sSortState | null => {
       if (!prev || prev.key !== sortKey) return { key: sortKey, dir: 'asc' };
       if (prev.dir === 'asc') return { key: sortKey, dir: 'desc' };
       return null;
-    });
+    };
+    if (isControlled) {
+      onSortChange(computeNext(sortState));
+    } else {
+      setInternalSort(computeNext);
+    }
   };
 
   const visibleKeys = useMemo(() => sortedItems.map((it) => rowKey(it)), [sortedItems, rowKey]);
@@ -376,23 +376,23 @@ export function EventsListPanel({
 }
 
 export function OverflowPillList<T>({
-  items, max = 2, empty = '—', title, popoverWidth = 'w-80', layout = 'wrap',
+  items, max = 2, empty = '—', title, popoverWidth = 'w-80', layout = 'wrap', singleLine = false,
   renderItem, renderPopoverItem,
 }: {
-  items: T[]; max?: number; empty?: string; title?: string; popoverWidth?: string; layout?: 'wrap' | 'col';
+  items: T[]; max?: number; empty?: string; title?: string; popoverWidth?: string; layout?: 'wrap' | 'col'; singleLine?: boolean;
   renderItem: (item: T, idx: number) => ReactNode;
   renderPopoverItem?: (item: T, idx: number) => ReactNode;
 }) {
   if (items.length === 0) return <span className="text-xs text-muted-foreground">{empty}</span>;
   return (
-    <div className="flex min-w-0 flex-wrap gap-1">
+    <div className={singleLine ? 'flex min-w-0 flex-nowrap items-center gap-1' : 'flex min-w-0 flex-wrap gap-1'}>
       {items.slice(0, max).map(renderItem)}
       {items.length > max && (
         <HoverCard openDelay={80} closeDelay={120}>
           <HoverCardTrigger asChild>
             <button
               type="button"
-              className="inline-flex h-5 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex h-5 shrink-0 cursor-pointer items-center rounded-full border border-border/80 bg-secondary px-2 text-[10px] font-medium text-secondary-foreground transition-colors hover:border-primary/40 hover:bg-primary/10 hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               +{items.length - max}
             </button>

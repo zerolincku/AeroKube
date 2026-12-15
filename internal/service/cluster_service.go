@@ -300,7 +300,7 @@ func (s *ClusterService) List(ctx context.Context, query model.ClusterQuery) (mo
 			break
 		}
 	}
-	paged := paginateItems(allowed, query.Page, query.PageSize, 20)
+	paged := paginateSortedItems(allowed, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder)
 	return model.ClusterListResult{Items: paged.Items, Total: paged.Total, Page: paged.Page, PageSize: paged.PageSize, Summary: summary}, nil
 }
 
@@ -590,7 +590,7 @@ func (s *ClusterService) ListNamespaces(ctx context.Context, clusterID string, q
 			filtered = append(filtered, item)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 200), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 200, query.SortBy, query.SortOrder), nil
 }
 
 // GetNamespace 查询单个原生命名空间的完整详情（含 LimitRange、扩展配额、PSA 标签、Finalizers/Conditions 与资源统计）及 YAML。

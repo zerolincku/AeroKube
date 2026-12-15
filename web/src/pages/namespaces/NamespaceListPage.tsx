@@ -12,6 +12,7 @@ import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildNamespaceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader } from '@/components/rbac/shared';
 import { ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
@@ -94,6 +95,7 @@ export default function NamespaceListPage() {
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 250);
   const [statusFilter, setStatusFilter] = useState('all');
@@ -119,11 +121,12 @@ export default function NamespaceListPage() {
       search: debouncedSearch.trim() || undefined,
       status: statusFilter === 'all' ? undefined : statusFilter,
       hide_system: hideSystem || undefined,
+      ...toSortParams(sort),
     });
-  }, [selectedClusterId, page, pageSize, debouncedSearch, statusFilter, hideSystem]);
+  }, [selectedClusterId, page, pageSize, debouncedSearch, statusFilter, hideSystem, sort]);
 
   const { data: nsData, loading: nsLoading, error: nsError, refetch: refetchNamespaces } = useFetchData(nsFetcher, {
-    requestKey: `${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${hideSystem}`,
+    requestKey: `${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${hideSystem}:${sortRequestKey(sort)}`,
   });
 
   if (clustersLoaded && clusters.length === 0 && !clustersError) {
@@ -280,7 +283,7 @@ export default function NamespaceListPage() {
           </div>
         </div>
         <CardContent className="p-0">
-          <K8sDataTable columns={columns} items={items} rowKey={(ns) => ns.name} loading={loading} minWidth="min-w-[1060px]" dimOnLoading emptyIcon={<FolderGit2 className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('namespaces.emptyTitle')} emptyDescription={t('namespaces.emptyDescription')} />
+          <K8sDataTable columns={columns} items={items} rowKey={(ns) => ns.name} loading={loading} minWidth="min-w-[1060px]" dimOnLoading sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} emptyIcon={<FolderGit2 className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('namespaces.emptyTitle')} emptyDescription={t('namespaces.emptyDescription')} />
           {total > 0 && <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />}
         </CardContent>
       </Card>

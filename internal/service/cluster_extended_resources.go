@@ -98,7 +98,7 @@ func listClusterResource[Raw, Out any](
 			filtered = append(filtered, it)
 		}
 	}
-	return paginateItems(filtered, q.Page, q.PageSize, 20), nil
+	return paginateSortedItems(filtered, q.Page, q.PageSize, 20, q.SortBy, q.SortOrder), nil
 }
 
 func getClusterResource[Raw, Out any](
@@ -293,7 +293,7 @@ func (s *ClusterService) ListVolumeSnapshots(ctx context.Context, clusterID, nam
 			filtered = append(filtered, it)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder), nil
 }
 
 // GetVolumeSnapshot 获取单个 VolumeSnapshot 详情与 YAML。
@@ -367,7 +367,7 @@ func (s *ClusterService) ListVolumeSnapshotClasses(ctx context.Context, clusterI
 			filtered = append(filtered, it)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder), nil
 }
 
 // GetVolumeSnapshotClass 获取单个 VolumeSnapshotClass 详情与 YAML。
@@ -454,7 +454,7 @@ func (s *ClusterService) DeleteCSIDriver(ctx context.Context, clusterID, name st
 // ListHPAs 查询命名空间（或 _all）下的 HorizontalPodAutoscaler 分页列表。
 func (s *ClusterService) ListHPAs(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HPAItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.HPASummary, error) {
 			return kubeclient.ListHPAs(ctx, h.Client(), namespace)
 		},
@@ -489,7 +489,7 @@ func (s *ClusterService) DeleteHPA(ctx context.Context, clusterID, namespace, na
 // ListPDBs 查询命名空间（或 _all）下的 PodDisruptionBudget 分页列表。
 func (s *ClusterService) ListPDBs(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.PDBItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.PDBSummary, error) {
 			return kubeclient.ListPDBs(ctx, h.Client(), namespace)
 		},
@@ -526,7 +526,7 @@ func (s *ClusterService) DeletePDB(ctx context.Context, clusterID, namespace, na
 // ListNetworkPolicies 查询命名空间（或 _all）下的 NetworkPolicy 分页列表。
 func (s *ClusterService) ListNetworkPolicies(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.NetworkPolicyItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.NetworkPolicySummary, error) {
 			return kubeclient.ListNetworkPolicies(ctx, h.Client(), namespace)
 		},
@@ -589,7 +589,7 @@ func (s *ClusterService) DeleteIngressClass(ctx context.Context, clusterID, name
 // ListEndpointSlices 只读查询命名空间（或 _all）下的 EndpointSlice 分页列表。
 func (s *ClusterService) ListEndpointSlices(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.EndpointSliceItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.EndpointSliceSummary, error) {
 			return kubeclient.ListEndpointSlices(ctx, h.Client(), namespace)
 		},
@@ -612,7 +612,7 @@ func (s *ClusterService) GetEndpointSlice(ctx context.Context, clusterID, namesp
 // ListServiceAccounts 查询命名空间（或 _all）下的 ServiceAccount 分页列表。
 func (s *ClusterService) ListServiceAccounts(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ServiceAccountItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.ServiceAccountSummary, error) {
 			return kubeclient.ListServiceAccounts(ctx, h.Client(), namespace)
 		},
@@ -647,7 +647,7 @@ func (s *ClusterService) DeleteServiceAccount(ctx context.Context, clusterID, na
 // ListK8sRoles 查询命名空间（或 _all）下的 K8s Role 分页列表。
 func (s *ClusterService) ListK8sRoles(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.K8sRoleItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.K8sRoleSummary, error) {
 			return kubeclient.ListRoles(ctx, h.Client(), namespace)
 		},
@@ -710,7 +710,7 @@ func (s *ClusterService) DeleteK8sClusterRole(ctx context.Context, clusterID, na
 // ListK8sRoleBindings 查询命名空间（或 _all）下的 RoleBinding 分页列表。
 func (s *ClusterService) ListK8sRoleBindings(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.K8sRoleBindingItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.K8sRoleBindingSummary, error) {
 			return kubeclient.ListRoleBindings(ctx, h.Client(), namespace)
 		},
@@ -775,7 +775,7 @@ func (s *ClusterService) DeleteK8sClusterRoleBinding(ctx context.Context, cluste
 // ListReplicaSets 查询命名空间（或 _all）下的 ReplicaSet 分页列表。
 func (s *ClusterService) ListReplicaSets(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ReplicaSetItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.ReplicaSetSummary, error) {
 			return kubeclient.ListReplicaSets(ctx, h.Client(), namespace)
 		},
@@ -810,7 +810,7 @@ func (s *ClusterService) DeleteReplicaSet(ctx context.Context, clusterID, namesp
 // ListResourceQuotas 查询命名空间（或 _all）下的 ResourceQuota 分页列表。
 func (s *ClusterService) ListResourceQuotas(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.ResourceQuotaItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.ResourceQuotaSummary, error) {
 			return kubeclient.ListResourceQuotas(ctx, h.Client(), namespace)
 		},
@@ -845,7 +845,7 @@ func (s *ClusterService) DeleteResourceQuota(ctx context.Context, clusterID, nam
 // ListLimitRanges 查询命名空间（或 _all）下的 LimitRange 分页列表。
 func (s *ClusterService) ListLimitRanges(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.K8sLimitRangeItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.LimitRangeSummary, error) {
 			return kubeclient.ListLimitRanges(ctx, h.Client(), namespace)
 		},
@@ -936,7 +936,7 @@ func (s *ClusterService) DeleteRuntimeClass(ctx context.Context, clusterID, name
 // ListLeases 只读查询命名空间（或 _all）下的 Lease 分页列表。
 func (s *ClusterService) ListLeases(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.LeaseItem], error) {
 	search := strings.ToLower(strings.TrimSpace(query.Search))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.LeaseSummary, error) {
 			return kubeclient.ListLeases(ctx, h.Client(), namespace)
 		},

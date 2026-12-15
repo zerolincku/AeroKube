@@ -154,6 +154,8 @@ type ClusterEventQuery struct {
 	InvolvedKind string `form:"involved_kind"`
 	InvolvedName string `form:"involved_name"`
 	Search       string `form:"search"`
+	SortBy       string `form:"sort_by"`
+	SortOrder    string `form:"sort_order"`
 }
 
 // ClusterEventList 表示分页后的集群或节点 Kubernetes 事件列表。

@@ -112,7 +112,7 @@ func (s *ClusterService) ListCRDs(ctx context.Context, clusterID string, query m
 		}
 		filtered = append(filtered, ToModelCRDItem(c))
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder), nil
 }
 
 // GetCRD 获取指定 CRD 的完整详情（含 OpenAPIV3Schema、additionalPrinterColumns 与原生 YAML）。
@@ -173,7 +173,7 @@ func (s *ClusterService) ListCustomObjects(ctx context.Context, clusterID, crdNa
 			filtered = append(filtered, ToModelCustomObjectItem(o))
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder), nil
 }
 
 // GetCustomObject 获取指定 CRD 下的单个 CR 实例详情与原生 YAML。
@@ -345,7 +345,7 @@ func listGatewayResource[Raw, Out any](
 			filtered = append(filtered, it)
 		}
 	}
-	return paginateItems(filtered, q.Page, q.PageSize, 20), nil
+	return paginateSortedItems(filtered, q.Page, q.PageSize, 20, q.SortBy, q.SortOrder), nil
 }
 
 func getGatewayResource[Raw, Out any](

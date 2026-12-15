@@ -151,6 +151,7 @@ http/                   HTTP 接口联调示例（rbac.http / clusters.http / wo
   - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / GET .../topology / DELETE .../:podName`（支持 `?force=true`）· `POST .../evict` · `POST .../force-delete` · `GET .../metrics/pods`
   - `GET .../:podName/logs` · `GET .../logs/download` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `POST .../ephemeral-containers` · `WS GET .../port-forward` · `POST .../port-forward/http` · 容器文件操作（`files`、`read`、`upload`、`download`、`archive`、`mkdir`、`rename`、`write`、`DELETE`）· `GET .../events`
 - **扩缩容、可用性、网络、配置、存储、K8s RBAC、集群治理、Helm 与 CRD 扩展**
+  - **全量服务端跨页排序**：所有分页列表接口（集群、命名空间、工作负载、Pod、事件、网络/存储/配置/K8s RBAC/准入治理/Gateway API/CRD/Helm 等）统一支持 `sort_by` 与 `sort_order`（`asc` / `desc`）查询参数，在分页切片前完成全局排序
   - **全量 Dry-Run 支持**：所有 `PUT .../yaml` 端点均支持 `?dry_run=true` 查询参数或 JSON 请求体 `"dry_run": true`
   - `services` / `ingresses` / `networkpolicies` / `ingressclasses` / `endpointslices`（只读）：列表、详情、`PUT .../yaml` 与删除
   - **自动扩缩与可用性**：`hpas`、`pdbs`、`replicasets` CRUD 与 `PUT .../yaml`

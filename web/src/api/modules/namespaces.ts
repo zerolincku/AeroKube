@@ -79,7 +79,7 @@ export interface ClusterNamespaceDetail extends ClusterNamespace {
   yaml: string;
 }
 export interface NamespacePage { items: ClusterNamespace[]; total: number; page: number; page_size: number; }
-export interface NamespaceQuery { page?: number; page_size?: number; search?: string; status?: string; hide_system?: boolean; }
+export interface NamespaceQuery { page?: number; page_size?: number; search?: string; status?: string; hide_system?: boolean; sort_by?: string; sort_order?: 'asc' | 'desc'; }
 export interface NamespaceCreateInput {
   name: string; display_name?: string; description?: string; labels?: Record<string, string>; quota?: NamespaceQuotaConfig;
 }

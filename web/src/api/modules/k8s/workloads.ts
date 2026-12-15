@@ -35,6 +35,8 @@ export type EventListQueryParams = {
   involved_kind?: string;
   involved_name?: string;
   search?: string;
+  sort_by?: string;
+  sort_order?: 'asc' | 'desc';
 };
 
 const hpa = nsCrud<HPAItem, HPADetail>('hpas');

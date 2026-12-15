@@ -416,7 +416,14 @@ export const enc = encodeURIComponent;
 export const nsBase = (clusterId: string, namespace: string) =>
   `/clusters/${clusterId}/namespaces/${enc(namespace)}`;
 
-export type ListParams = { page?: number; page_size?: number; search?: string; status?: string };
+export type ListParams = {
+  page?: number;
+  page_size?: number;
+  search?: string;
+  status?: string;
+  sort_by?: string;
+  sort_order?: 'asc' | 'desc';
+};
 
 export const toYamlBody = (input: string | ResourceYAMLInput, dryRun?: boolean): ResourceYAMLInput => {
   if (typeof input === 'string') {

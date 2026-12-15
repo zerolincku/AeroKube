@@ -245,7 +245,7 @@ func (s *ClusterService) ListNodeEvents(ctx context.Context, clusterID, nodeName
 			filtered = append(filtered, item)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 50), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 50, query.SortBy, query.SortOrder), nil
 }
 
 // ListClusterEvents 查询跨命名空间集群事件中心列表（对命名空间受限用户自动过滤，保留授权命名空间事件及 Node/集群级事件）。
@@ -297,7 +297,7 @@ func (s *ClusterService) ListClusterEvents(ctx context.Context, clusterID string
 			filtered = append(filtered, item)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 50), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 50, query.SortBy, query.SortOrder), nil
 }
 
 // ApplyNodeYAML 在线编辑并更新 Node YAML（支持 dry_run 预检）。

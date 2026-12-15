@@ -332,6 +332,7 @@ export function ExtendedResourceCompactCell({
   volumesAttached,
   volumesInUse,
   maxVisible = 3,
+  singleLine = false,
 }: {
   allocatable?: Record<string, string>;
   requested?: Record<string, string>;
@@ -340,6 +341,7 @@ export function ExtendedResourceCompactCell({
   volumesAttached?: number;
   volumesInUse?: number;
   maxVisible?: number;
+  singleLine?: boolean;
 }) {
   const { i18n } = useTranslation();
   const catalog = useResourceCatalog();
@@ -354,13 +356,14 @@ export function ExtendedResourceCompactCell({
     return <span className="text-xs text-muted-foreground">—</span>;
   }
 
-  const visible = items.slice(0, maxVisible);
-  const hidden = items.slice(maxVisible);
+  const effectiveMax = singleLine ? Math.min(maxVisible, 1) : maxVisible;
+  const visible = items.slice(0, effectiveMax);
+  const hidden = items.slice(effectiveMax);
 
   return (
-    <div className="space-y-1">
+    <div className={cn(singleLine ? 'space-y-0.5' : 'space-y-1')}>
       {visible.length > 0 && (
-        <div className="flex flex-wrap gap-1">
+        <div className={cn('flex items-center gap-1', singleLine ? 'flex-nowrap overflow-hidden' : 'flex-wrap')}>
           {visible.map((item) => {
             const { definition, displayName, shortName, hardwareModel } = item.resolved;
             const tone = COLOR_TONE_STYLES[definition.color_tone] ?? COLOR_TONE_STYLES.slate;
@@ -405,16 +408,19 @@ export function ExtendedResourceCompactCell({
             <TooltipProvider delayDuration={150}>
               <Tooltip>
                 <TooltipTrigger asChild>
-                  <Badge variant="secondary" className="h-5 cursor-help px-1.5 font-mono text-[10px]">
+                  <Badge variant="secondary" className="h-5 shrink-0 cursor-help px-1.5 font-mono text-[10px]">
                     +{hidden.length}
                   </Badge>
                 </TooltipTrigger>
                 <TooltipContent side="top" className="space-y-1 font-mono text-[11px]">
-                  {hidden.map((h) => (
-                    <div key={h.key}>
-                      {h.resolved.displayName} ({h.key}): {h.requestedFormatted}/{h.allocatableFormatted}
-                    </div>
-                  ))}
+                  {hidden.map((h) => {
+                    const hasCap = Boolean(allocatable && Object.keys(allocatable).length > 0);
+                    return (
+                      <div key={h.key}>
+                        {h.resolved.displayName} ({h.key}): {hasCap ? `${h.requestedFormatted}/${h.allocatableFormatted}` : h.requestedFormatted}
+                      </div>
+                    );
+                  })}
                 </TooltipContent>
               </Tooltip>
             </TooltipProvider>

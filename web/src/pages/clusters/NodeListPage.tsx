@@ -14,6 +14,7 @@ import { buildNodeDiagnoseLaunch } from '@/lib/ai-diagnose';
 import {
   calcOversubscriptionPercent, calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime,
 } from '@/lib/format';
+import { compareTableSortValues, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
@@ -68,6 +69,7 @@ export default function NodeListPage() {
   const resourceCatalog = useResourceCatalog();
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
@@ -143,11 +145,30 @@ export default function NodeListPage() {
     });
   }, [allNodes, debouncedSearch, statusFilter, roleFilter, pressureFilter, resourceFilter]);
 
-  const total = filtered.length;
+  const sortedNodes = useMemo(() => {
+    if (!sort) return filtered;
+    const dir = sort.dir === 'asc' ? 1 : -1;
+    const getVal = (n: ClusterNode): string | number => {
+      switch (sort.key) {
+        case 'name': return n.name;
+        case 'roles': return n.roles.join(',');
+        case 'status': return `${n.status}:${n.unschedulable ? '1' : '0'}`;
+        case 'os_image': return n.os_image || '';
+        case 'pod_count': return n.pod_count;
+        case 'cpu_requested_milli': return calcUsagePercent(n.cpu_requested_milli, n.cpu_allocatable_milli);
+        case 'memory_requested_bytes': return calcUsagePercent(n.memory_requested_bytes, n.memory_allocatable_bytes);
+        case 'created_at': return n.created_at || '';
+        default: return '';
+      }
+    };
+    return [...filtered].sort((a, b) => compareTableSortValues(getVal(a), getVal(b)) * dir);
+  }, [filtered, sort]);
+
+  const total = sortedNodes.length;
   const effectivePage = Math.min(page, Math.max(1, Math.ceil(total / pageSize)));
   const pagedNodes = useMemo(
-    () => filtered.slice((effectivePage - 1) * pageSize, effectivePage * pageSize),
-    [filtered, effectivePage, pageSize],
+    () => sortedNodes.slice((effectivePage - 1) * pageSize, effectivePage * pageSize),
+    [sortedNodes, effectivePage, pageSize],
   );
 
   const kpi = useMemo(() => {
@@ -357,7 +378,8 @@ export default function NodeListPage() {
           nodeLabels={n.labels}
           volumesAttached={n.volumes_attached?.length ?? 0}
           volumesInUse={n.volumes_in_use?.length ?? 0}
-          maxVisible={3}
+          maxVisible={1}
+          singleLine
         />
       ),
     },
@@ -538,6 +560,8 @@ export default function NodeListPage() {
               rowKey={(n) => n.name}
               loading={loading}
               minWidth="min-w-[1656px] table-fixed"
+              sort={sort}
+              onSortChange={(next) => { setSort(next); setPage(1); }}
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}

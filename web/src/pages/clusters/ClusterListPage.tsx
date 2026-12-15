@@ -13,6 +13,7 @@ import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildClusterDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progressVariantForPercent } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader } from '@/components/rbac/shared';
 import { ClusterEnvBadge, ClusterKpiGrid, ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
 import { AutoRefreshControl, K8sDataTable, SearchInput, SelectFilter, type AutoRefreshInterval, type K8sColumn } from '@/components/k8s/K8sPrimitives';
@@ -54,6 +55,7 @@ export default function ClusterListPage() {
 
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebouncedValue(search, 250);
   const [envFilter, setEnvFilter] = useState('all');
@@ -70,10 +72,11 @@ export default function ClusterListPage() {
       page, page_size: pageSize, search: debouncedSearch.trim() || undefined,
       environment: envFilter === 'all' ? undefined : envFilter,
       status: statusFilter === 'all' ? undefined : statusFilter,
+      ...toSortParams(sort),
     }),
-    [page, pageSize, debouncedSearch, envFilter, statusFilter],
+    [page, pageSize, debouncedSearch, envFilter, statusFilter, sort],
   );
-  const { data, loading, error, refetch } = useFetchData(fetcher, { requestKey: `${page}:${pageSize}:${debouncedSearch}:${envFilter}:${statusFilter}` });
+  const { data, loading, error, refetch } = useFetchData(fetcher, { requestKey: `${page}:${pageSize}:${debouncedSearch}:${envFilter}:${statusFilter}:${sortRequestKey(sort)}` });
 
   const items = data?.items ?? [];
   const total = data?.total ?? 0;
@@ -231,7 +234,7 @@ export default function ClusterListPage() {
               ? <EmptyState icon={<Server className="h-6 w-6 text-muted-foreground" />} title={t('clusters.emptyTitle')} description={t('clusters.emptyDescription')} />
               : <ClusterOnboardingCard title={t('clusters.emptyTitle')} description={t('clusters.emptyDescription')} actionLabel={canWrite ? t('clusters.importBtn') : undefined} onAction={canWrite ? openCreate : undefined} />
           ) : (
-            <K8sDataTable columns={columns} items={items} rowKey={(c) => c.id} loading={loading} minWidth="min-w-[1100px] table-fixed" emptyIcon={<Server className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('clusters.emptyTitle')} emptyDescription={t('clusters.emptyDescription')} />
+            <K8sDataTable columns={columns} items={items} rowKey={(c) => c.id} loading={loading} minWidth="min-w-[1100px] table-fixed" sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} emptyIcon={<Server className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('clusters.emptyTitle')} emptyDescription={t('clusters.emptyDescription')} />
           )}
           {total > 0 && <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />}
         </CardContent>

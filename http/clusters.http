@@ -28,8 +28,8 @@ Content-Type: application/json
 
 > {% client.global.set("clusterId", response.body.id); client.global.set("clusterVersion", response.body.version); %}
 
-### 3. List clusters & summary metrics
-GET {{baseUrl}}/api/v1/clusters?page=1&page_size=20
+### 3. List clusters & summary metrics (supports sort_by & sort_order=asc|desc)
+GET {{baseUrl}}/api/v1/clusters?page=1&page_size=20&sort_by=created_at&sort_order=desc
 Authorization: Bearer {{token}}
 
 ### 4. Get cluster detail

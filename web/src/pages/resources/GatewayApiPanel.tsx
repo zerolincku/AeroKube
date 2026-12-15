@@ -21,6 +21,7 @@ import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { ErrorNotice } from '@/components/rbac/shared';
@@ -256,6 +257,7 @@ export function GatewayApiPanel({
     [pageScopeKey],
   );
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const selectionScopeKey = `${clusterId}:${namespace}:${tab}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
     scopeKey: selectionScopeKey,
@@ -279,7 +281,7 @@ export function GatewayApiPanel({
 
   const fetcher = useCallback(async () => {
     if (!clusterId || !versionAvailable) return { tab, items: [] as GatewayAnyItem[], total: 0 };
-    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined };
+    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) };
     if (tab === 'httproutes') return { tab, ...(await k8sResourcesApi.listHTTPRoutes(clusterId, namespace, q)) };
     if (tab === 'gateways') return { tab, ...(await k8sResourcesApi.listGateways(clusterId, namespace, q)) };
     if (tab === 'gatewayclasses') return { tab, ...(await k8sResourcesApi.listGatewayClasses(clusterId, q)) };
@@ -288,10 +290,10 @@ export function GatewayApiPanel({
     if (tab === 'tlsroutes') return { tab, ...(await k8sResourcesApi.listTLSRoutes(clusterId, namespace, q)) };
     if (tab === 'referencegrants') return { tab, ...(await k8sResourcesApi.listReferenceGrants(clusterId, namespace, q)) };
     return { tab, ...(await k8sResourcesApi.listBackendTLSPolicies(clusterId, namespace, q)) };
-  }, [clusterId, namespace, tab, versionAvailable, page, pageSize, debouncedSearch]);
+  }, [clusterId, namespace, tab, versionAvailable, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `${clusterId}:${isClusterScoped ? 'cluster' : namespace}:${tab}:${versionAvailable}:${page}:${pageSize}:${debouncedSearch}:${refreshNonce}`,
+    requestKey: `${clusterId}:${isClusterScoped ? 'cluster' : namespace}:${tab}:${versionAvailable}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}:${refreshNonce}`,
   });
 
   useEffect(() => { onLoadingChange?.(loading || capabilitiesLoading); }, [loading, capabilitiesLoading, onLoadingChange]);
@@ -787,14 +789,14 @@ export function GatewayApiPanel({
           </div>
         )}
 
-        {tab === 'httproutes' && <K8sDataTable columns={routeCols} items={items as HTTPRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1120px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-        {tab === 'gateways' && <K8sDataTable columns={gatewayCols} items={items as GatewayItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1120px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-        {tab === 'gatewayclasses' && <K8sDataTable columns={gcCols} items={items as GatewayClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-        {tab === 'grpcroutes' && <K8sDataTable columns={grpcCols} items={items as GRPCRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1060px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-        {tab === 'tcproutes' && <K8sDataTable columns={tcpCols} items={items as TCPRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-        {tab === 'tlsroutes' && <K8sDataTable columns={tlsCols} items={items as TLSRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1040px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-        {tab === 'referencegrants' && <K8sDataTable columns={rgCols} items={items as ReferenceGrantItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-        {tab === 'backendtlspolicies' && <K8sDataTable columns={btpCols} items={items as BackendTLSPolicyItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1000px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'httproutes' && <K8sDataTable columns={routeCols} items={items as HTTPRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1120px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'gateways' && <K8sDataTable columns={gatewayCols} items={items as GatewayItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1120px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'gatewayclasses' && <K8sDataTable columns={gcCols} items={items as GatewayClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'grpcroutes' && <K8sDataTable columns={grpcCols} items={items as GRPCRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1060px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'tcproutes' && <K8sDataTable columns={tcpCols} items={items as TCPRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'tlsroutes' && <K8sDataTable columns={tlsCols} items={items as TLSRouteItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1040px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'referencegrants' && <K8sDataTable columns={rgCols} items={items as ReferenceGrantItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+        {tab === 'backendtlspolicies' && <K8sDataTable columns={btpCols} items={items as BackendTLSPolicyItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1000px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
 
         <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} />
       </Card>

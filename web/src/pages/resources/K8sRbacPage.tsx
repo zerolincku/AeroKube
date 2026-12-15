@@ -12,6 +12,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
@@ -73,6 +74,7 @@ export function K8sRbacPage() {
     [pageScopeKey],
   );
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${selectedNamespace}:${tab}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -99,16 +101,16 @@ export function K8sRbacPage() {
     if (!selectedClusterId || (!isClusterScoped && !selectedNamespace)) {
       return { tab, items: [] as RbacAnyItem[], total: 0 };
     }
-    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined };
+    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) };
     if (tab === 'serviceaccounts') return { tab, ...(await k8sResourcesApi.listServiceAccounts(selectedClusterId, selectedNamespace, q)) };
     if (tab === 'roles') return { tab, ...(await k8sResourcesApi.listK8sRoles(selectedClusterId, selectedNamespace, q)) };
     if (tab === 'clusterroles') return { tab, ...(await k8sResourcesApi.listK8sClusterRoles(selectedClusterId, q)) };
     if (tab === 'rolebindings') return { tab, ...(await k8sResourcesApi.listK8sRoleBindings(selectedClusterId, selectedNamespace, q)) };
     return { tab, ...(await k8sResourcesApi.listK8sClusterRoleBindings(selectedClusterId, q)) };
-  }, [selectedClusterId, selectedNamespace, isClusterScoped, tab, page, pageSize, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, isClusterScoped, tab, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `k8s-rbac:${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${tab}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `k8s-rbac:${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${tab}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const items = data?.tab === tab ? data.items : [];
@@ -379,11 +381,11 @@ export function K8sRbacPage() {
             </div>
           )}
 
-          {tab === 'serviceaccounts' && <K8sDataTable columns={saCols} items={items as ServiceAccountItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'roles' && <K8sDataTable columns={roleCols(false)} items={items as K8sRoleItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[820px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'clusterroles' && <K8sDataTable columns={roleCols(true)} items={items as K8sRoleItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[800px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'rolebindings' && <K8sDataTable columns={bindingCols(false)} items={items as K8sRoleBindingItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'clusterrolebindings' && <K8sDataTable columns={bindingCols(true)} items={items as K8sRoleBindingItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'serviceaccounts' && <K8sDataTable columns={saCols} items={items as ServiceAccountItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'roles' && <K8sDataTable columns={roleCols(false)} items={items as K8sRoleItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[820px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'clusterroles' && <K8sDataTable columns={roleCols(true)} items={items as K8sRoleItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[800px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'rolebindings' && <K8sDataTable columns={bindingCols(false)} items={items as K8sRoleBindingItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'clusterrolebindings' && <K8sDataTable columns={bindingCols(true)} items={items as K8sRoleBindingItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />

@@ -273,7 +273,7 @@ func (s *ClusterService) ListWorkloadPods(ctx context.Context, clusterID, namesp
 			filtered = append(filtered, it)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 50), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 50, query.SortBy, query.SortOrder), nil
 }
 
 // ListWorkloadEvents 聚合查询工作负载及其关联子资源（ReplicaSet/Job/Pod）的事件流。
@@ -307,7 +307,7 @@ func (s *ClusterService) ListWorkloadEvents(ctx context.Context, clusterID, name
 			filtered = append(filtered, ev)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 50), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 50, query.SortBy, query.SortOrder), nil
 }
 
 // ListCronJobJobs 查询指定 CronJob 执行过的历史 Job 分页列表。
@@ -331,7 +331,7 @@ func (s *ClusterService) ListCronJobJobs(ctx context.Context, clusterID, namespa
 			filtered = append(filtered, it)
 		}
 	}
-	return paginateItems(filtered, query.Page, query.PageSize, 20), nil
+	return paginateSortedItems(filtered, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder), nil
 }
 
 // ListWorkloadRevisions 查询 Deployment / StatefulSet / DaemonSet 的历史版本列表。

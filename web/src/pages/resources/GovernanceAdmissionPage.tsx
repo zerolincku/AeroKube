@@ -15,6 +15,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
@@ -58,6 +59,7 @@ export function QuotasLimitsPage() {
     [pageScopeKey],
   );
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${selectedNamespace}:${tab}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -79,13 +81,13 @@ export function QuotasLimitsPage() {
 
   const fetcher = useCallback(async () => {
     if (!selectedClusterId || !selectedNamespace) return { tab, items: [] as (ResourceQuotaItem | K8sLimitRangeItem)[], total: 0 };
-    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined };
+    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) };
     if (tab === 'resourcequotas') return { tab, ...(await k8sResourcesApi.listResourceQuotas(selectedClusterId, selectedNamespace, q)) };
     return { tab, ...(await k8sResourcesApi.listLimitRanges(selectedClusterId, selectedNamespace, q)) };
-  }, [selectedClusterId, selectedNamespace, tab, page, pageSize, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, tab, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `quotas:${selectedClusterId}:${selectedNamespace}:${tab}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `quotas:${selectedClusterId}:${selectedNamespace}:${tab}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const items = data?.tab === tab ? data.items : [];
@@ -224,9 +226,9 @@ export function QuotasLimitsPage() {
           )}
 
           {tab === 'resourcequotas' ? (
-            <K8sDataTable columns={rqCols} items={items as ResourceQuotaItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={<Gauge className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={rqCols} items={items as ResourceQuotaItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={<Gauge className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           ) : (
-            <K8sDataTable columns={lrCols} items={items as K8sLimitRangeItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[820px] table-fixed" emptyIcon={<Gauge className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={lrCols} items={items as K8sLimitRangeItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[820px] table-fixed" emptyIcon={<Gauge className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           )}
 
           {total > 0 && (
@@ -387,6 +389,7 @@ export function ClusterGovernancePage() {
     [pageScopeKey],
   );
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${selectedNamespace}:${tab}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -412,16 +415,16 @@ export function ClusterGovernancePage() {
     if (!selectedClusterId || (isNamespaced && !selectedNamespace)) {
       return { tab, items: [] as GovernanceAnyItem[], total: 0 };
     }
-    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined };
+    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) };
     if (tab === 'priorityclasses') return { tab, ...(await k8sResourcesApi.listPriorityClasses(selectedClusterId, q)) };
     if (tab === 'runtimeclasses') return { tab, ...(await k8sResourcesApi.listRuntimeClasses(selectedClusterId, q)) };
     if (tab === 'leases') return { tab, ...(await k8sResourcesApi.listLeases(selectedClusterId, selectedNamespace, q)) };
     if (tab === 'mutatingwebhooks') return { tab, ...(await k8sResourcesApi.listMutatingWebhooks(selectedClusterId, q)) };
     return { tab, ...(await k8sResourcesApi.listValidatingWebhooks(selectedClusterId, q)) };
-  }, [selectedClusterId, selectedNamespace, isNamespaced, tab, page, pageSize, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, isNamespaced, tab, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `gov:${selectedClusterId}:${isNamespaced ? selectedNamespace : 'cluster'}:${tab}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `gov:${selectedClusterId}:${isNamespaced ? selectedNamespace : 'cluster'}:${tab}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const items = data?.tab === tab ? data.items : [];
@@ -699,11 +702,11 @@ export function ClusterGovernancePage() {
             </div>
           )}
 
-          {tab === 'priorityclasses' && <K8sDataTable columns={pcCols} items={items as PriorityClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'runtimeclasses' && <K8sDataTable columns={rcCols} items={items as RuntimeClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[820px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'leases' && <K8sDataTable columns={leaseCols} items={items as LeaseItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'mutatingwebhooks' && <K8sDataTable columns={webhookCols('mutatingwebhooks')} items={items as WebhookConfigurationItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
-          {tab === 'validatingwebhooks' && <K8sDataTable columns={webhookCols('validatingwebhooks')} items={items as WebhookConfigurationItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'priorityclasses' && <K8sDataTable columns={pcCols} items={items as PriorityClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'runtimeclasses' && <K8sDataTable columns={rcCols} items={items as RuntimeClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[820px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'leases' && <K8sDataTable columns={leaseCols} items={items as LeaseItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'mutatingwebhooks' && <K8sDataTable columns={webhookCols('mutatingwebhooks')} items={items as WebhookConfigurationItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
+          {tab === 'validatingwebhooks' && <K8sDataTable columns={webhookCols('validatingwebhooks')} items={items as WebhookConfigurationItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[900px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />

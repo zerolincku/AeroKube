@@ -914,6 +914,13 @@ export const zhCN = {
                 actions: '操作',
                 updatedAvailable: "已更新 / 可用",
             },
+            replicaTooltip: {
+                title: '副本发布明细',
+                ready: '就绪 / 期望',
+                updated: '已更新（最新模板）',
+                available: '可用（可承接流量）',
+                rollingOut: '正在滚动更新中，部分副本尚未切换到最新模板。',
+            },
             cronActive: '活跃 {{count}}',
             actions: {
                 viewDetail: '详情与关联资源',
@@ -1071,6 +1078,7 @@ export const zhCN = {
                 ready: '就绪容器',
                 restarts: '重启次数',
                 podIP: 'Pod IP',
+                extendedResources: '扩展资源',
                 node: '所在节点',
                 createdAt: '创建时间',
                 actions: '操作',

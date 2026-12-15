@@ -16,7 +16,7 @@ import (
 // ListHelmReleases 查询命名空间（或 _all）下的 Helm Releases 分页列表（支持状态与名称检索）。
 func (s *ClusterService) ListHelmReleases(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HelmReleaseItem], error) {
 	search, statusFilter := strings.ToLower(strings.TrimSpace(query.Search)), strings.ToLower(strings.TrimSpace(query.Status))
-	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20,
+	return listNSResource(ctx, s, clusterID, namespace, query.Page, query.PageSize, 20, query.SortBy, query.SortOrder,
 		func(h *kubeclient.ClusterHandle) ([]kubeclient.HelmReleaseSummary, error) {
 			return kubeclient.ListHelmReleases(ctx, h.Client(), namespace)
 		},

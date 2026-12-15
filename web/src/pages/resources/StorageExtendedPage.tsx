@@ -15,6 +15,7 @@ import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
@@ -57,6 +58,7 @@ export function PVListPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${debouncedSearch}:${statusFilter}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -89,11 +91,12 @@ export function PVListPage() {
       page_size: pageSize,
       search: debouncedSearch.trim() || undefined,
       status: statusFilter === 'all' ? undefined : statusFilter,
+      ...toSortParams(sort),
     });
-  }, [selectedClusterId, page, pageSize, debouncedSearch, statusFilter]);
+  }, [selectedClusterId, page, pageSize, debouncedSearch, statusFilter, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `pvs:${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}`,
+    requestKey: `pvs:${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${sortRequestKey(sort)}`,
   });
 
   const handleBatchDelete = async () => {
@@ -219,7 +222,7 @@ export function PVListPage() {
             </div>
           )}
 
-          <K8sDataTable columns={cols} items={items} rowKey={(pv) => pv.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1060px] table-fixed" emptyIcon={<HardDrive className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+          <K8sDataTable columns={cols} items={items} rowKey={(pv) => pv.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1060px] table-fixed" emptyIcon={<HardDrive className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />
@@ -327,6 +330,7 @@ export function VolumeSnapshotListPage() {
     [pageScopeKey],
   );
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${selectedNamespace}:${tab}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -372,13 +376,13 @@ export function VolumeSnapshotListPage() {
     if (!selectedClusterId || !tabInstalled || (!isClusterScoped && !selectedNamespace)) {
       return { tab, items: [] as (VolumeSnapshotItem | VolumeSnapshotClassItem)[], total: 0 };
     }
-    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined };
+    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) };
     if (tab === 'volumesnapshots') return { tab, ...(await k8sResourcesApi.listVolumeSnapshots(selectedClusterId, selectedNamespace, q)) };
     return { tab, ...(await k8sResourcesApi.listVolumeSnapshotClasses(selectedClusterId, q)) };
-  }, [selectedClusterId, selectedNamespace, isClusterScoped, tabInstalled, tab, page, pageSize, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, isClusterScoped, tabInstalled, tab, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `vs:${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${tab}:${tabInstalled}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `vs:${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${tab}:${tabInstalled}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const items = data?.tab === tab ? data.items : [];
@@ -537,9 +541,9 @@ export function VolumeSnapshotListPage() {
           )}
 
           {tab === 'volumesnapshots' ? (
-            <K8sDataTable columns={vsCols} items={items as VolumeSnapshotItem[]} rowKey={rowKeyFn} loading={loading || snapStatusLoading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1040px] table-fixed" emptyIcon={<Camera className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={vsCols} items={items as VolumeSnapshotItem[]} rowKey={rowKeyFn} loading={loading || snapStatusLoading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1040px] table-fixed" emptyIcon={<Camera className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           ) : (
-            <K8sDataTable columns={vscCols} items={items as VolumeSnapshotClassItem[]} rowKey={rowKeyFn} loading={loading || snapStatusLoading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[820px] table-fixed" emptyIcon={<Camera className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={vscCols} items={items as VolumeSnapshotClassItem[]} rowKey={rowKeyFn} loading={loading || snapStatusLoading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[820px] table-fixed" emptyIcon={<Camera className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           )}
 
           {total > 0 && (
@@ -659,6 +663,7 @@ export function CSIDriverListPage() {
   const debouncedSearch = useDebouncedValue(search, 250);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -680,11 +685,11 @@ export function CSIDriverListPage() {
 
   const fetcher = useCallback(async () => {
     if (!selectedClusterId) return { items: [] as CSIDriverItem[], total: 0 };
-    return k8sResourcesApi.listCSIDrivers(selectedClusterId, { page, page_size: pageSize, search: debouncedSearch.trim() || undefined });
-  }, [selectedClusterId, page, pageSize, debouncedSearch]);
+    return k8sResourcesApi.listCSIDrivers(selectedClusterId, { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) });
+  }, [selectedClusterId, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `csidrivers:${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `csidrivers:${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const handleBatchDelete = async () => {
@@ -776,7 +781,7 @@ export function CSIDriverListPage() {
             </div>
           )}
 
-          <K8sDataTable columns={cols} items={items} rowKey={(d) => d.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[960px] table-fixed" emptyIcon={<Cpu className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+          <K8sDataTable columns={cols} items={items} rowKey={(d) => d.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[960px] table-fixed" emptyIcon={<Cpu className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />

@@ -1,5 +1,8 @@
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { K8sDataTable } from '@/components/k8s/K8sPrimitives';
+import { toSortParams, type TableSortState } from '@/lib/table-sort';
 import {
   BUILTIN_EXTENDED_RESOURCES,
   aggregateNodeExtendedResources,
@@ -116,5 +119,59 @@ describe('Extended Resource Quantity & Catalog Resolution', () => {
       'en',
     );
     expect(allocs.map((a) => a.key)).toEqual(['nvidia.com/gpu', 'ephemeral-storage']);
+  });
+
+  it('supports controlled server-side sort cycling in K8sDataTable without client re-sorting', async () => {
+    const user = userEvent.setup();
+    const changes: Array<TableSortState | null> = [];
+    const rows = [
+      { id: '2', name: 'beta', restarts: 10 },
+      { id: '1', name: 'alpha', restarts: 1 },
+    ];
+    let currentSort: TableSortState | null = null;
+    const { rerender } = render(
+      <K8sDataTable
+        columns={[
+          { header: 'Name', sortKey: 'name', render: (r) => r.name },
+          { header: 'Restarts', sortKey: 'restarts', render: (r) => r.restarts },
+        ]}
+        items={rows}
+        rowKey={(r) => r.id}
+        loading={false}
+        sort={currentSort}
+        onSortChange={(next) => { changes.push(next); currentSort = next; }}
+        emptyIcon={<span />}
+        emptyTitle="Empty"
+        emptyDescription="None"
+      />,
+    );
+
+    const btn = screen.getByRole('button', { name: 'Restarts' });
+    await user.click(btn);
+    expect(changes.at(-1)).toEqual({ key: 'restarts', dir: 'asc' });
+    expect(toSortParams(changes.at(-1)!)).toEqual({ sort_by: 'restarts', sort_order: 'asc' });
+
+    rerender(
+      <K8sDataTable
+        columns={[
+          { header: 'Name', sortKey: 'name', render: (r) => r.name },
+          { header: 'Restarts', sortKey: 'restarts', render: (r) => r.restarts },
+        ]}
+        items={rows}
+        rowKey={(r) => r.id}
+        loading={false}
+        sort={currentSort}
+        onSortChange={(next) => { changes.push(next); currentSort = next; }}
+        emptyIcon={<span />}
+        emptyTitle="Empty"
+        emptyDescription="None"
+      />,
+    );
+    await user.click(btn);
+    expect(changes.at(-1)).toEqual({ key: 'restarts', dir: 'desc' });
+
+    // Because manualSort defaults to true for controlled tables, row order remains exactly as provided by server
+    const cells = screen.getAllByRole('cell');
+    expect(cells[0]).toHaveTextContent('beta');
   });
 });

@@ -12,6 +12,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { buildCustomObjectDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
@@ -171,11 +172,13 @@ export default function CRDListPage() {
   const [scopeFilter, setScopeFilter] = useState('all');
   const [crdPage, setCrdPage] = useState(1);
   const [crdPageSize, setCrdPageSize] = useState(20);
+  const [crdSort, setCrdSort] = useState<TableSortState | null>(null);
 
   const [objSearch, setObjSearch] = useState('');
   const debouncedObjSearch = useDebouncedValue(objSearch, 250);
   const [objPage, setObjPage] = useState(1);
   const [objPageSize, setObjPageSize] = useState(20);
+  const [objSort, setObjSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
 
   const [inspectCRDTarget, setInspectCRDTarget] = useState<CRDItem | null>(null);
@@ -211,6 +214,7 @@ export default function CRDListPage() {
         q: debouncedCrdSearch.trim() || undefined,
         group: groupFilter === 'all' ? undefined : groupFilter,
         scope: scopeFilter === 'all' ? undefined : scopeFilter,
+        ...toSortParams(crdSort),
       });
       const items = res.items ?? [];
       if (items.length > 0) {
@@ -223,10 +227,10 @@ export default function CRDListPage() {
       }
       return res;
     },
-    [selectedClusterId, selectedCRD, crdPage, crdPageSize, debouncedCrdSearch, groupFilter, scopeFilter],
+    [selectedClusterId, selectedCRD, crdPage, crdPageSize, debouncedCrdSearch, groupFilter, scopeFilter, crdSort],
   );
   const { data: crdData, loading: crdLoading, error: crdError, refetch: refreshCRDs } = useFetchData(crdFetcher, {
-    requestKey: `crds:${selectedClusterId}:${selectedCRD ? '1' : '0'}:${crdPage}:${crdPageSize}:${debouncedCrdSearch}:${groupFilter}:${scopeFilter}`,
+    requestKey: `crds:${selectedClusterId}:${selectedCRD ? '1' : '0'}:${crdPage}:${crdPageSize}:${debouncedCrdSearch}:${groupFilter}:${scopeFilter}:${sortRequestKey(crdSort)}`,
   });
 
   // Load full CRD detail when inspecting a CRD definition
@@ -265,12 +269,13 @@ export default function CRDListPage() {
           namespace: isNamespacedCRD ? selectedNamespace : undefined,
           version: effectiveVersion,
           q: debouncedObjSearch.trim() || undefined,
+          ...toSortParams(objSort),
         })
       : Promise.resolve(null),
-    [selectedClusterId, selectedCRD, objPage, objPageSize, isNamespacedCRD, selectedNamespace, effectiveVersion, debouncedObjSearch],
+    [selectedClusterId, selectedCRD, objPage, objPageSize, isNamespacedCRD, selectedNamespace, effectiveVersion, debouncedObjSearch, objSort],
   );
   const { data: objData, loading: objLoading, error: objError, refetch: refreshObjects } = useFetchData(objFetcher, {
-    requestKey: `crd-objs:${selectedClusterId}:${selectedCRD?.name ?? ''}:${objPage}:${objPageSize}:${isNamespacedCRD ? selectedNamespace : ''}:${selectedVersion}:${debouncedObjSearch}`,
+    requestKey: `crd-objs:${selectedClusterId}:${selectedCRD?.name ?? ''}:${objPage}:${objPageSize}:${isNamespacedCRD ? selectedNamespace : ''}:${selectedVersion}:${debouncedObjSearch}:${sortRequestKey(objSort)}`,
   });
 
   const handleOpenCRD = (crd: CRDItem) => {
@@ -459,7 +464,7 @@ export default function CRDListPage() {
                   options={[{ value: 'all', label: t('crds.scopeAll') }, { value: 'Namespaced', label: 'Namespaced' }, { value: 'Cluster', label: 'Cluster' }]}
                 />
               </div>
-              <K8sDataTable columns={crdCols} items={crdItems} rowKey={(c) => c.name} loading={crdLoading} minWidth="min-w-[880px] table-fixed" dimOnLoading roundedBorder emptyIcon={<Puzzle className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('crds.emptyTitle')} emptyDescription={t('crds.emptyDescription')} />
+              <K8sDataTable columns={crdCols} items={crdItems} rowKey={(c) => c.name} loading={crdLoading} minWidth="min-w-[880px] table-fixed" dimOnLoading roundedBorder sort={crdSort} onSortChange={(next) => { setCrdSort(next); setCrdPage(1); }} emptyIcon={<Puzzle className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('crds.emptyTitle')} emptyDescription={t('crds.emptyDescription')} />
               {crdItems.length > 0 && (
                 <ServerPaginationBar page={crdPage} pageSize={crdPageSize} total={crdData?.total ?? 0} onPageChange={setCrdPage} onPageSizeChange={(n) => { setCrdPageSize(n); setCrdPage(1); }} className="border-t-0 px-0 pb-0" />
               )}
@@ -480,7 +485,7 @@ export default function CRDListPage() {
                   <SelectFilter value={selectedVersion} onChange={(v) => { setSelectedVersion(v); setObjPage(1); }} ariaLabel={t('crds.columns.versions')} width="w-36" options={selectedCRD.versions.map((v) => ({ value: v, label: v }))} />
                 )}
               </div>
-              <K8sDataTable columns={objCols} items={objItems} rowKey={(o) => `${o.namespace ?? ''}:${o.name}`} loading={objLoading} minWidth="" dimOnLoading roundedBorder emptyIcon={<Puzzle className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('crds.emptyObjectsTitle')} emptyDescription={t('crds.emptyObjectsDescription')} />
+              <K8sDataTable columns={objCols} items={objItems} rowKey={(o) => `${o.namespace ?? ''}:${o.name}`} loading={objLoading} minWidth="" dimOnLoading roundedBorder sort={objSort} onSortChange={(next) => { setObjSort(next); setObjPage(1); }} emptyIcon={<Puzzle className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('crds.emptyObjectsTitle')} emptyDescription={t('crds.emptyObjectsDescription')} />
               {objItems.length > 0 && (
                 <ServerPaginationBar page={objPage} pageSize={objPageSize} total={objData?.total ?? 0} onPageChange={setObjPage} onPageSizeChange={(n) => { setObjPageSize(n); setObjPage(1); }} className="border-t-0 px-0 pb-0" />
               )}

@@ -88,6 +88,7 @@ See [http/rbac.http](./http/rbac.http), [http/clusters.http](./http/clusters.htt
   - `GET /api/v1/clusters/:clusterId/namespaces/:name/pods` · `GET / GET .../topology / DELETE .../:podName` (`?force=true`) · `POST .../evict` · `POST .../force-delete` · `GET .../metrics/pods`
   - `GET .../:podName/logs` · `GET .../logs/download` · `WS GET .../:podName/logs/stream` · `WS GET .../:podName/exec` · `POST .../ephemeral-containers` · `WS GET .../port-forward` · `POST .../port-forward/http` · Container file ops (`files`, `read`, `upload`, `download`, `archive`, `mkdir`, `rename`, `write`, `DELETE`) · `GET .../events`
 - **Autoscaling, Availability, Network, Config, Storage, K8s RBAC, Governance, Helm & CRDs** (`resources.read/write`, `workloads.read/write`, `clusters.read/write`, `resources.secrets.read/write`)
+  - **Global Server-Side Sorting**: All paginated cluster/namespace/workload/pod/event/resource/CRD/Helm list APIs support `sort_by` and `sort_order` (`asc` / `desc`) query parameters sorted globally before pagination
   - **Dry-Run Support**: All `PUT .../yaml` endpoints support both `?dry_run=true` query parameter and `{ "dry_run": true }` body field
   - `services` / `ingresses` / `networkpolicies` / `ingressclasses` / `endpointslices` (read-only): list, detail, `PUT .../yaml`, delete
   - **Autoscaling & Availability**: `hpas`, `pdbs`, `replicasets` CRUD + `PUT .../yaml`

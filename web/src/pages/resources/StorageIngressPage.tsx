@@ -19,6 +19,7 @@ import { useStore } from '@/store/useStore';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
@@ -208,6 +209,7 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
@@ -266,16 +268,16 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
     if (isGatewayTab || !selectedClusterId || (!isClusterScoped && !selectedNamespace)) {
       return { items: [] as (IngressItem | PVCItem | StorageClassItem)[], total: 0 };
     }
-    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined };
+    const q = { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) };
     if (resourceType === 'ingresses') return k8sResourcesApi.listIngresses(selectedClusterId, selectedNamespace, q);
     if (resourceType === 'pvcs') {
       return k8sResourcesApi.listPVCs(selectedClusterId, selectedNamespace, { ...q, status: statusFilter === 'all' ? undefined : statusFilter });
     }
     return k8sResourcesApi.listStorageClasses(selectedClusterId, q);
-  }, [isGatewayTab, selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, pageSize, debouncedSearch, statusFilter]);
+  }, [isGatewayTab, selectedClusterId, selectedNamespace, isClusterScoped, resourceType, page, pageSize, debouncedSearch, statusFilter, sort]);
 
   const { data, loading, error, refetch, mutate } = useFetchData(fetcher, {
-    requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${isGatewayTab ? 'gw' : 'std'}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}`,
+    requestKey: `${selectedClusterId}:${isClusterScoped ? 'cluster' : selectedNamespace}:${resourceType}:${isGatewayTab ? 'gw' : 'std'}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${sortRequestKey(sort)}`,
   });
 
   const handleRefresh = useCallback(() => {
@@ -788,11 +790,11 @@ function StorageIngressView({ resourceType }: { resourceType: ExtendedKind }) {
           )}
 
           {resourceType === 'ingresses' ? (
-            <K8sDataTable columns={ingressCols} items={items as IngressItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1120px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={ingressCols} items={items as IngressItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1120px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           ) : resourceType === 'pvcs' ? (
-            <K8sDataTable columns={pvcCols} items={items as PVCItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[1160px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={pvcCols} items={items as PVCItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1160px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           ) : (
-            <K8sDataTable columns={scCols} items={items as StorageClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[940px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+            <K8sDataTable columns={scCols} items={items as StorageClassItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[940px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
           )}
 
           {total > 0 && (

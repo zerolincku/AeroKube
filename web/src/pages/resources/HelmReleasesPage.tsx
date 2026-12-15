@@ -10,6 +10,7 @@ import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { buildHelmReleaseDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { LineNumberedYamlEditor } from '@/components/resource-actions/YamlEditorWithDiff';
@@ -56,6 +57,7 @@ export function HelmReleasesPage() {
   const [statusFilter, setStatusFilter] = useState('all');
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
 
   const [inspectTarget, setInspectTarget] = useState<{ namespace: string; name: string } | null>(null);
@@ -77,11 +79,12 @@ export function HelmReleasesPage() {
       page_size: pageSize,
       search: debouncedSearch.trim() || undefined,
       status: statusFilter === 'all' ? undefined : statusFilter,
+      ...toSortParams(sort),
     });
-  }, [selectedClusterId, selectedNamespace, page, pageSize, debouncedSearch, statusFilter]);
+  }, [selectedClusterId, selectedNamespace, page, pageSize, debouncedSearch, statusFilter, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `helm:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}`,
+    requestKey: `helm:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${sortRequestKey(sort)}`,
   });
 
   const loadDetail = useCallback(async (ns: string, name: string) => {
@@ -270,6 +273,8 @@ export function HelmReleasesPage() {
             rowKey={(r) => `${r.namespace}/${r.name}`}
             loading={loading}
             minWidth="min-w-[1060px] table-fixed"
+            sort={sort}
+            onSortChange={(next) => { setSort(next); setPage(1); }}
             emptyIcon={<Package className="h-6 w-6 text-muted-foreground" />}
             emptyTitle={t('helm.emptyTitle', { defaultValue: 'No Helm releases found' })}
             emptyDescription={t('helm.emptyDescription', { defaultValue: 'No Helm release secrets or configmaps were found in this namespace.' })}

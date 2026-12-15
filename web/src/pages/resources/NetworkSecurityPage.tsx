@@ -14,6 +14,7 @@ import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
+import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
@@ -50,6 +51,7 @@ export function NetworkPolicyListPage() {
   const debouncedSearch = useDebouncedValue(search, 250);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${selectedNamespace}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -73,12 +75,12 @@ export function NetworkPolicyListPage() {
   const fetcher = useCallback(async () => {
     if (!selectedClusterId || !selectedNamespace) return { items: [] as NetworkPolicyItem[], total: 0 };
     return k8sResourcesApi.listNetworkPolicies(selectedClusterId, selectedNamespace, {
-      page, page_size: pageSize, search: debouncedSearch.trim() || undefined,
+      page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort),
     });
-  }, [selectedClusterId, selectedNamespace, page, pageSize, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `netpol:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `netpol:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const handleBatchDelete = async () => {
@@ -180,7 +182,7 @@ export function NetworkPolicyListPage() {
             </div>
           )}
 
-          <K8sDataTable columns={cols} items={items} rowKey={(np) => `${np.namespace}/${np.name}`} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[980px] table-fixed" emptyIcon={<Shield className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+          <K8sDataTable columns={cols} items={items} rowKey={(np) => `${np.namespace}/${np.name}`} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[980px] table-fixed" emptyIcon={<Shield className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />
@@ -288,6 +290,7 @@ export function IngressClassListPage() {
   const debouncedSearch = useDebouncedValue(search, 250);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const selectionScopeKey = `${selectedClusterId}:${debouncedSearch}:${page}`;
   const [selectionState, setSelectionState] = useState<{ scopeKey: string; keys: Set<string> }>({
@@ -309,11 +312,11 @@ export function IngressClassListPage() {
 
   const fetcher = useCallback(async () => {
     if (!selectedClusterId) return { items: [] as IngressClassItem[], total: 0 };
-    return k8sResourcesApi.listIngressClasses(selectedClusterId, { page, page_size: pageSize, search: debouncedSearch.trim() || undefined });
-  }, [selectedClusterId, page, pageSize, debouncedSearch]);
+    return k8sResourcesApi.listIngressClasses(selectedClusterId, { page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort) });
+  }, [selectedClusterId, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `ingressclasses:${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `ingressclasses:${selectedClusterId}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const handleBatchDelete = async () => {
@@ -411,7 +414,7 @@ export function IngressClassListPage() {
             </div>
           )}
 
-          <K8sDataTable columns={cols} items={items} rowKey={(ic) => ic.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} minWidth="min-w-[900px] table-fixed" emptyIcon={<Globe className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+          <K8sDataTable columns={cols} items={items} rowKey={(ic) => ic.name} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[900px] table-fixed" emptyIcon={<Globe className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />
@@ -504,18 +507,19 @@ export function EndpointSliceListPage() {
   const debouncedSearch = useDebouncedValue(search, 250);
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(20);
+  const [sort, setSort] = useState<TableSortState | null>(null);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [inspectTarget, setInspectTarget] = useState<{ namespace: string; name: string } | null>(null);
 
   const fetcher = useCallback(async () => {
     if (!selectedClusterId || !selectedNamespace) return { items: [] as EndpointSliceItem[], total: 0 };
     return k8sResourcesApi.listEndpointSlices(selectedClusterId, selectedNamespace, {
-      page, page_size: pageSize, search: debouncedSearch.trim() || undefined,
+      page, page_size: pageSize, search: debouncedSearch.trim() || undefined, ...toSortParams(sort),
     });
-  }, [selectedClusterId, selectedNamespace, page, pageSize, debouncedSearch]);
+  }, [selectedClusterId, selectedNamespace, page, pageSize, debouncedSearch, sort]);
 
   const { data, loading, error, refetch } = useFetchData(fetcher, {
-    requestKey: `endpointslices:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}`,
+    requestKey: `endpointslices:${selectedClusterId}:${selectedNamespace}:${page}:${pageSize}:${debouncedSearch}:${sortRequestKey(sort)}`,
   });
 
   const diagnoseEndpointSlice = (namespace: string, name: string) => {
@@ -597,7 +601,7 @@ export function EndpointSliceListPage() {
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('netSec.endpointSlice.searchPlaceholder', { defaultValue: 'Search EndpointSlice, Service, or address type...' })} />
           </div>
 
-          <K8sDataTable columns={cols} items={items} rowKey={(es) => `${es.namespace}/${es.name}`} loading={loading} minWidth="min-w-[1040px] table-fixed" emptyIcon={<Network className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
+          <K8sDataTable columns={cols} items={items} rowKey={(es) => `${es.namespace}/${es.name}`} loading={loading} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1040px] table-fixed" emptyIcon={<Network className="h-6 w-6 text-muted-foreground" />} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />
 
           {total > 0 && (
             <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} className="bg-background px-5" />

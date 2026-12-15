@@ -914,6 +914,13 @@ export const en = {
                 actions: 'Actions',
                 updatedAvailable: "Upd / Avail",
             },
+            replicaTooltip: {
+                title: 'Replica Rollout Breakdown',
+                ready: 'Ready / Desired',
+                updated: 'Updated (Latest Spec)',
+                available: 'Available (Serving)',
+                rollingOut: 'Rolling update in progress; some replicas have not yet switched to the latest revision.',
+            },
             cronActive: 'Active {{count}}',
             actions: {
                 viewDetail: 'Details & Pods',
@@ -1071,6 +1078,7 @@ export const en = {
                 ready: 'Ready Containers',
                 restarts: 'Restarts',
                 podIP: 'Pod IP',
+                extendedResources: 'Extended',
                 node: 'Node',
                 createdAt: 'Created At',
                 actions: 'Actions',
