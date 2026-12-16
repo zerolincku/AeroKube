@@ -15,7 +15,7 @@ import { CommandPalette } from './CommandPalette';
 import { useKeyboardShortcut } from '../hooks/use-keyboard-shortcut';
 
 const SIDEBAR_GROUPS = ['workspace', 'infra', 'workloads', 'network', 'config', 'storage', 'extensions', 'clusterGovernance', 'governance', 'system'] as const;
-const ACTIVE_BTN_CLS = 'relative h-9 rounded-lg px-2.5 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:px-0 data-[active=true]:bg-primary/10 data-[active=true]:text-primary data-[active=true]:font-medium data-[active=true]:before:absolute data-[active=true]:before:left-0 data-[active=true]:before:top-2 data-[active=true]:before:bottom-2 data-[active=true]:before:w-[3px] data-[active=true]:before:rounded-full data-[active=true]:before:bg-primary';
+const ACTIVE_BTN_CLS = 'relative h-9 rounded-lg px-2.5 text-sidebar-foreground/85 hover:bg-sidebar-accent/70 hover:text-sidebar-accent-foreground group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:px-0 data-[active=true]:bg-card data-[active=true]:text-primary data-[active=true]:font-semibold data-[active=true]:shadow-[var(--ui-shadow-nav-active)] data-[active=true]:ring-1 data-[active=true]:ring-border/80 dark:data-[active=true]:bg-primary/15 dark:data-[active=true]:ring-primary/25 data-[active=true]:before:absolute data-[active=true]:before:left-0 data-[active=true]:before:top-2 data-[active=true]:before:bottom-2 data-[active=true]:before:w-[3px] data-[active=true]:before:rounded-full data-[active=true]:before:bg-primary';
 
 export default function Sidebar() {
   const { t } = useTranslation();
@@ -80,23 +80,23 @@ export default function Sidebar() {
               <SidebarMenuButton
                 onClick={() => setIsSearchOpen(true)}
                 tooltip={t('sidebar.quickSearch')}
-                className="h-9 gap-2 rounded-lg border border-sidebar-border/80 bg-background/80 px-2.5 text-xs text-sidebar-foreground/75 shadow-none hover:bg-background hover:text-sidebar-foreground dark:bg-sidebar-accent/35 dark:hover:bg-sidebar-accent/60 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:border-transparent group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:px-0"
+                className="h-9 gap-2 rounded-lg border border-sidebar-border/90 bg-card px-2.5 text-xs text-sidebar-foreground/75 shadow-[0_1px_2px_rgb(15_23_42/0.04)] hover:border-border hover:bg-card hover:text-sidebar-foreground dark:bg-sidebar-accent/40 dark:shadow-none dark:hover:bg-sidebar-accent/70 group-data-[collapsible=icon]:h-10 group-data-[collapsible=icon]:w-10 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:border-transparent group-data-[collapsible=icon]:bg-transparent group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:shadow-none"
               >
                 <Search className="h-4 w-4 shrink-0 text-sidebar-foreground/65" />
                 <span className="truncate whitespace-nowrap font-medium group-data-[collapsible=icon]:hidden">{t('sidebar.quickSearchPlaceholder')}</span>
-                <span className="ml-auto rounded border border-sidebar-border bg-sidebar px-1.5 py-0.5 font-mono text-[10px] text-sidebar-foreground/60 group-data-[collapsible=icon]:hidden">⌘K</span>
+                <span className="ml-auto rounded border border-sidebar-border bg-muted/75 px-1.5 py-0.5 font-mono text-[10px] text-sidebar-foreground/65 group-data-[collapsible=icon]:hidden">⌘K</span>
               </SidebarMenuButton>
             </SidebarMenuItem>
           </SidebarMenu>
         </SidebarHeader>
 
-        <SidebarContent className="px-2.5 pb-2 group-data-[collapsible=icon]:px-2">
+        <SidebarContent className="aero-scroll px-2.5 pb-2 group-data-[collapsible=icon]:px-2">
           {SIDEBAR_GROUPS.map((groupKey) => {
             const groupRoutes = navRoutes.filter((r) => !r.hideInSidebar && (r.group ?? 'governance') === groupKey);
             if (!groupRoutes.length) return null;
             return (
               <div key={groupKey} className="mb-1">
-                <div className="px-2.5 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-sidebar-foreground/45 uppercase group-data-[collapsible=icon]:hidden">
+                <div className="px-2.5 pt-3 pb-1 text-[11px] font-semibold tracking-wider text-sidebar-foreground/50 uppercase group-data-[collapsible=icon]:hidden">
                   {t(`sidebar.groups.${groupKey}` as const)}
                 </div>
                 <SidebarMenu>
@@ -167,7 +167,7 @@ export default function Sidebar() {
           })}
         </SidebarContent>
 
-        <SidebarFooter className="border-t px-2.5 py-2 group-data-[collapsible=icon]:px-2">
+        <SidebarFooter className="border-t border-sidebar-border/90 px-2.5 py-2 group-data-[collapsible=icon]:px-2">
           <UserMenu isCollapsed={isCollapsed} />
         </SidebarFooter>
       </SidebarRoot>

@@ -1,8 +1,8 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  Box, CheckSquare, Clock, Cpu, Database, Eye, FileCode2, Layers,
+  AlertCircle, Box, CheckCircle2, CheckSquare, Clock, Cpu, Database, Eye, FileCode2, Layers,
   Network, Pause, Play, RotateCw, Scaling, Sliders, Sparkles, Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -25,8 +25,9 @@ import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
 import type { WizardResourceKind } from '@/lib/k8s-resource-wizard';
 import {
-  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, OverflowPillList,
-  SearchInput, SelectFilter, TopologyDialog, type AutoRefreshInterval, type K8sColumn,
+  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, K8sMetricStrip,
+  OverflowPillList, SearchInput, SegmentedStatusFilter, TopologyDialog,
+  type AutoRefreshInterval, type K8sColumn, type K8sMetricItem,
 } from '@/components/k8s/K8sPrimitives';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -100,8 +101,88 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${sortRequestKey(sort)}`,
   });
 
-  const items = workloadPage?.items ?? [];
+  const items = useMemo(() => workloadPage?.items ?? [], [workloadPage]);
   const total = workloadPage?.total ?? 0;
+
+  const workloadMetrics = useMemo<K8sMetricItem[]>(() => {
+    const healthySet = new Set(['running', 'healthy', 'active', 'completed', 'succeeded']);
+    const attentionSet = new Set(['failed', 'error', 'degraded', 'updating', 'pending']);
+    let healthyCount = 0;
+    let attentionCount = 0;
+    let stoppedCount = 0;
+    let pausedCount = 0;
+    let readyReplicas = 0;
+    let desiredReplicas = 0;
+    let activeJobs = 0;
+
+    for (const item of items) {
+      const s = item.status.toLowerCase();
+      if (healthySet.has(s)) healthyCount += 1;
+      else if (attentionSet.has(s)) attentionCount += 1;
+      if (s === 'stopped') stoppedCount += 1;
+      if (s === 'paused' || item.paused) pausedCount += 1;
+      readyReplicas += item.ready_replicas ?? 0;
+      desiredReplicas += item.desired_replicas ?? 0;
+      activeJobs += item.active_jobs ?? 0;
+    }
+
+    const healthyRate = items.length > 0 ? Math.round((healthyCount / items.length) * 100) : 0;
+    const KindIcon = KIND_ICON[kind];
+    const attentionTarget = isCronJob ? 'paused' : isBatchJob || kind === 'deployments' ? 'failed' : 'updating';
+
+    return [
+      {
+        key: 'total',
+        label: t('workloads.kpi.total'),
+        value: total,
+        subtext: t('workloads.kpi.unitInstances'),
+        icon: <KindIcon className="h-4 w-4" />,
+        tone: 'primary',
+        onClick: () => { setStatusFilter('all'); setPage(1); setSelectedKeys(new Set()); },
+      },
+      {
+        key: 'healthy',
+        label: t('workloads.kpi.healthy'),
+        value: healthyCount,
+        badge: items.length > 0 ? t('workloads.kpi.healthyRate', { rate: healthyRate }) : undefined,
+        icon: <CheckCircle2 className="h-4 w-4" />,
+        tone: 'success',
+        active: statusFilter === 'running',
+        onClick: () => { setStatusFilter((prev) => (prev === 'running' ? 'all' : 'running')); setPage(1); setSelectedKeys(new Set()); },
+      },
+      {
+        key: 'attention',
+        label: t('workloads.kpi.attention'),
+        value: attentionCount,
+        badge: attentionCount > 0 ? t('workloads.kpi.needsAttention') : t('workloads.kpi.allGood'),
+        icon: <AlertCircle className="h-4 w-4" />,
+        tone: attentionCount > 0 ? 'danger' : 'neutral',
+        active: statusFilter === attentionTarget,
+        onClick: () => { setStatusFilter((prev) => (prev === attentionTarget ? 'all' : attentionTarget)); setPage(1); setSelectedKeys(new Set()); },
+      },
+      isBatchJob || isCronJob
+        ? {
+            key: 'active-jobs',
+            label: t('workloads.kpi.activeJobs'),
+            value: activeJobs,
+            badge: pausedCount > 0 ? t('workloads.kpi.pausedCount', { count: pausedCount }) : undefined,
+            icon: <Clock className="h-4 w-4" />,
+            tone: activeJobs > 0 ? 'violet' : 'neutral',
+          }
+        : {
+            key: 'replicas',
+            label: t('workloads.kpi.replicasReady'),
+            value: `${readyReplicas}/${desiredReplicas}`,
+            badge: stoppedCount > 0
+              ? t('workloads.kpi.stoppedCount', { count: stoppedCount })
+              : pausedCount > 0
+                ? t('workloads.kpi.pausedCount', { count: pausedCount })
+                : undefined,
+            icon: <Scaling className="h-4 w-4" />,
+            tone: desiredReplicas > 0 && readyReplicas === desiredReplicas ? 'violet' : 'warning',
+          },
+    ];
+  }, [items, total, kind, isBatchJob, isCronJob, statusFilter, t]);
 
   const replaceItem = useCallback((updated?: WorkloadItem) => {
     if (!updated?.name) return;
@@ -194,17 +275,17 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
 
   const columns: K8sColumn<WorkloadItem>[] = [
     {
-      header: t('workloads.columns.name'), headClassName: isCronJob || isBatchJob ? 'w-[17%]' : 'w-[21%]',
+      header: t('workloads.columns.name'), headClassName: isCronJob || isBatchJob ? 'w-[17%]' : 'w-[20%]',
       sortKey: 'name', sortValue: (i) => i.name,
-      render: (item) => <TruncatedText text={item.name} mono onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })} className="font-medium hover:text-primary hover:underline" />,
+      render: (item) => <TruncatedText text={item.name} mono onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })} className="font-semibold text-foreground transition-colors hover:text-primary hover:underline" />,
     },
     {
-      header: t('workloads.columns.namespace'), headClassName: 'w-[11%]',
+      header: t('workloads.columns.namespace'), headClassName: 'w-[11.5%]',
       sortKey: 'namespace', sortValue: (i) => i.namespace,
       render: (item) => <TruncatedBadge variant="secondary" text={item.namespace} className="font-mono text-[11px] font-normal" />,
     },
     {
-      header: t('workloads.columns.status'), headClassName: 'w-[10%]',
+      header: t('workloads.columns.status'), headClassName: 'w-[9%]',
       sortKey: 'status', sortValue: (i) => i.status,
       render: (item) => {
         const s = item.status.toLowerCase();
@@ -213,7 +294,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     },
     {
       header: isCronJob ? t('workloads.columns.schedule') : isBatchJob ? t('workloads.columns.completions') : kind === 'daemonsets' ? t('workloads.columns.scheduled') : t('workloads.columns.replicas'),
-      headClassName: 'w-[14%]', cellClassName: 'font-mono text-xs',
+      headClassName: isCronJob || isBatchJob ? 'w-[14%]' : 'w-[10.5%]', cellClassName: 'font-mono text-xs',
       sortKey: 'ready_replicas', sortValue: (i) => i.ready_replicas,
       render: (item) => isCronJob ? (
         <div className="space-y-0.5">
@@ -292,7 +373,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       ),
     } satisfies K8sColumn<WorkloadItem>] : []),
     {
-      header: t('workloads.columns.images'), headClassName: isCronJob ? 'w-[14%]' : isBatchJob ? 'w-[18%]' : 'w-[26%]',
+      header: t('workloads.columns.images'), headClassName: isCronJob ? 'w-[14%]' : isBatchJob ? 'w-[18%]' : 'w-[20%]',
       render: (item) => (
         <OverflowPillList
           items={item.images}
@@ -307,7 +388,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     },
     {
       header: isBatchJob ? t('workloads.detail.jobWindow', { defaultValue: 'Start / Completion' }) : isCronJob ? t('workloads.columns.policy') : t('workloads.columns.strategy'),
-      headClassName: 'w-[10%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
+      headClassName: 'w-[11%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
       render: (i) => isBatchJob ? (
         <div className="space-y-0.5 text-[11px]">
           <div className="truncate">{formatDateTime(i.start_time)}</div>
@@ -316,12 +397,12 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       ) : i.strategy,
     },
     {
-      header: t('workloads.columns.createdAt'), headClassName: 'w-[12%]', cellClassName: 'whitespace-nowrap text-xs text-muted-foreground',
+      header: t('workloads.columns.createdAt'), headClassName: 'w-[13%]', cellClassName: 'whitespace-nowrap font-mono text-xs text-muted-foreground',
       sortKey: 'created_at', sortValue: (i) => i.created_at || '',
       render: (i) => formatDateTime(i.created_at),
     },
     {
-      header: t('workloads.columns.actions'), headClassName: 'w-[6%] pr-4 text-right', cellClassName: 'pr-4 text-right',
+      header: t('workloads.columns.actions'), headClassName: 'w-[5%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (item) => (
         <ActionMenu ariaLabel={t('rbac.moreActions', { name: item.name })} contentClassName="w-48">
           <ActionMenuItem icon={<Eye className="h-4 w-4" />} onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })}>{t('workloads.actions.viewDetail')}</ActionMenuItem>
@@ -437,10 +518,22 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
       {clustersLoaded && clusters.length === 0 ? (
         <NoActiveClusterCard />
       ) : (
-        <Card className="overflow-hidden">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
-            <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); setSelectedKeys(new Set()); }} placeholder={t(`workloads.pages.${kind}.searchPlaceholder`)} />
-            <SelectFilter value={statusFilter} onChange={(v) => { setStatusFilter(v); setPage(1); setSelectedKeys(new Set()); }} ariaLabel={t('workloads.columns.status')} options={statusOptions} />
+        <>
+          <K8sMetricStrip items={workloadMetrics} />
+          <Card className="overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/55 bg-card px-4 py-3.5">
+            <SegmentedStatusFilter
+              value={statusFilter}
+              onChange={(v) => { setStatusFilter(v); setPage(1); setSelectedKeys(new Set()); }}
+              ariaLabel={t('workloads.columns.status')}
+              options={statusOptions}
+            />
+            <SearchInput
+              value={search}
+              onChange={(v) => { setSearch(v); setPage(1); setSelectedKeys(new Set()); }}
+              placeholder={t(`workloads.pages.${kind}.searchPlaceholder`)}
+              className="w-full sm:w-80"
+            />
           </div>
 
           {supportsBatch && selectedKeys.size > 0 && (
@@ -465,7 +558,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
             items={items}
             rowKey={(i) => `${i.namespace}/${i.name}`}
             loading={loading}
-            minWidth="min-w-[1160px] table-fixed"
+            minWidth="min-w-[1220px] table-fixed"
             dimOnLoading
             sort={sort}
             onSortChange={(next) => { setSort(next); setPage(1); }}
@@ -483,10 +576,11 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
               total={total}
               onPageChange={(p) => { setPage(p); setSelectedKeys(new Set()); }}
               onPageSizeChange={(n) => { setPageSize(n); setPage(1); setSelectedKeys(new Set()); }}
-              className="bg-background px-5"
+              className="bg-card px-5"
             />
           )}
-        </Card>
+          </Card>
+        </>
       )}
 
       <WorkloadDetailSheet

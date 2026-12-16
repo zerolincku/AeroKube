@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { toast } from 'sonner';
@@ -416,12 +416,14 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
       </MemoryRouter>,
     );
 
-    const statusCombo = await screen.findByRole('combobox', { name: /Status/i });
-    await user.click(statusCombo);
-    expect(await screen.findByRole('option', { name: /Updating/i })).toBeInTheDocument();
-    expect(screen.getByRole('option', { name: /Stopped/i })).toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /Paused/i })).not.toBeInTheDocument();
-    expect(screen.queryByRole('option', { name: /Failed/i })).not.toBeInTheDocument();
+    const statusGroup = await screen.findByRole('radiogroup', { name: /Status/i });
+    const updatingRadio = within(statusGroup).getByRole('radio', { name: /Updating/i });
+    expect(updatingRadio).toBeInTheDocument();
+    expect(within(statusGroup).getByRole('radio', { name: /Stopped/i })).toBeInTheDocument();
+    expect(within(statusGroup).queryByRole('radio', { name: /Paused/i })).not.toBeInTheDocument();
+    expect(within(statusGroup).queryByRole('radio', { name: /Failed/i })).not.toBeInTheDocument();
+    await user.click(updatingRadio);
+    expect(updatingRadio).toHaveAttribute('aria-checked', 'true');
     unmount();
 
     vi.spyOn(k8sResourcesApi, 'getWorkload').mockResolvedValue({

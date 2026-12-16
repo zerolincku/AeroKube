@@ -132,7 +132,7 @@ export function K8sDataTable<T>({
     <div className={roundedBorder ? 'overflow-x-auto rounded-lg border' : 'overflow-x-auto'}>
       <Table className={minWidth}>
         <TableHeader>
-          <TableRow className={roundedBorder ? undefined : 'bg-muted/25'}>
+          <TableRow>
             {selectable && (
               <TableHead className="w-10 px-3">
                 <Checkbox
@@ -997,6 +997,149 @@ export function K8sAnnotationsSection({
           })}
         </div>
       )}
+    </div>
+  );
+}
+
+export type K8sMetricTone = 'primary' | 'success' | 'danger' | 'warning' | 'violet' | 'neutral';
+
+export interface K8sMetricItem {
+  key: string;
+  label: string;
+  value: ReactNode;
+  icon: ReactNode;
+  tone?: K8sMetricTone;
+  badge?: ReactNode;
+  subtext?: ReactNode;
+  active?: boolean;
+  onClick?: () => void;
+}
+
+const METRIC_ICON_TONE: Record<K8sMetricTone, string> = {
+  primary: 'bg-primary/10 text-primary',
+  success: 'bg-status-success-subtle text-status-success',
+  danger: 'bg-status-danger-subtle text-status-danger',
+  warning: 'bg-status-warning-subtle text-status-warning',
+  violet: 'bg-violet-500/10 text-violet-600 dark:text-violet-400',
+  neutral: 'bg-muted text-muted-foreground',
+};
+
+const METRIC_BADGE_TONE: Record<K8sMetricTone, string> = {
+  primary: 'border-primary/25 bg-primary/8 text-primary',
+  success: 'border-status-success-border/80 bg-status-success-subtle text-status-success',
+  danger: 'border-status-danger-border/80 bg-status-danger-subtle text-status-danger',
+  warning: 'border-status-warning-border/80 bg-status-warning-subtle text-status-warning',
+  violet: 'border-violet-200 bg-violet-50 text-violet-700 dark:border-violet-500/30 dark:bg-violet-500/15 dark:text-violet-300',
+  neutral: 'border-border/80 bg-muted text-muted-foreground',
+};
+
+/** 紧凑 4 列 KPI 概览条（Cloud Mist 层次风格，不喧宾夺主） */
+export function K8sMetricStrip({ items, className }: { items: K8sMetricItem[]; className?: string }) {
+  return (
+    <div className={cn('grid grid-cols-2 gap-3.5 lg:grid-cols-4', className)}>
+      {items.map((item) => {
+        const tone = item.tone ?? 'neutral';
+        const inner = (
+          <>
+            <div className="flex items-center justify-between gap-2">
+              <span className="truncate text-xs font-medium text-muted-foreground">{item.label}</span>
+              <span className={cn('inline-flex size-7 shrink-0 items-center justify-center rounded-lg', METRIC_ICON_TONE[tone])}>
+                {item.icon}
+              </span>
+            </div>
+            <div className="mt-2.5 flex items-baseline justify-between gap-2">
+              <div className="flex min-w-0 items-baseline gap-1.5">
+                <span className={cn(
+                  'font-mono text-2xl font-bold leading-none tracking-tight tabular-nums',
+                  tone === 'danger' ? 'text-status-danger' : 'text-foreground',
+                )}>
+                  {item.value}
+                </span>
+                {item.subtext && (
+                  <span className="truncate text-xs text-muted-foreground">{item.subtext}</span>
+                )}
+              </div>
+              {item.badge && (
+                <span className={cn(
+                  'inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
+                  METRIC_BADGE_TONE[tone],
+                )}>
+                  {item.badge}
+                </span>
+              )}
+            </div>
+          </>
+        );
+        const cardCls = cn(
+          'flex flex-col justify-between rounded-[10px] border border-border/90 bg-card px-4 py-3.5 text-left shadow-[var(--ui-shadow-card)] transition-all',
+          item.onClick && 'cursor-pointer hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+          item.active && 'border-primary/60 ring-1 ring-primary/20',
+        );
+        if (item.onClick) {
+          return (
+            <button key={item.key} type="button" onClick={item.onClick} className={cardCls}>
+              {inner}
+            </button>
+          );
+        }
+        return (
+          <div key={item.key} className={cardCls}>
+            {inner}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/** 凹槽分段状态筛选胶囊（Cloud Mist 表格工具栏风格） */
+export function SegmentedStatusFilter({
+  value,
+  onChange,
+  options,
+  ariaLabel,
+  className,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+  options: { value: string; label: string; count?: number }[];
+  ariaLabel: string;
+  className?: string;
+}) {
+  return (
+    <div
+      role="radiogroup"
+      aria-label={ariaLabel}
+      className={cn(
+        'inline-flex flex-wrap items-center gap-0.5 rounded-lg border border-border/75 bg-[hsl(var(--ui-segment-bg))] p-0.5',
+        className,
+      )}
+    >
+      {options.map((opt) => {
+        const active = value === opt.value;
+        return (
+          <button
+            key={opt.value}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            onClick={() => onChange(opt.value)}
+            className={cn(
+              'inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs whitespace-nowrap transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+              active
+                ? 'bg-card font-semibold text-primary shadow-[0_1px_2px_rgb(15_23_42/0.07)]'
+                : 'font-medium text-muted-foreground hover:text-foreground',
+            )}
+          >
+            <span>{opt.label}</span>
+            {opt.count !== undefined && (
+              <span className={cn('font-mono text-[11px] tabular-nums', active ? 'text-primary/80' : 'text-muted-foreground/75')}>
+                {opt.count}
+              </span>
+            )}
+          </button>
+        );
+      })}
     </div>
   );
 }

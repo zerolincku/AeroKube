@@ -168,7 +168,7 @@ export function NetworkPolicyListPage() {
         <NoActiveClusterCard />
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('netSec.netpol.searchPlaceholder', { defaultValue: 'Search NetworkPolicy name or podSelector...' })} />
           </div>
 
@@ -400,7 +400,7 @@ export function IngressClassListPage() {
         <NoActiveClusterCard />
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('netSec.ingressClass.searchPlaceholder', { defaultValue: 'Search IngressClass name or controller...' })} />
           </div>
 
@@ -597,7 +597,7 @@ export function EndpointSliceListPage() {
         <NoActiveClusterCard />
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('netSec.endpointSlice.searchPlaceholder', { defaultValue: 'Search EndpointSlice, Service, or address type...' })} />
           </div>
 

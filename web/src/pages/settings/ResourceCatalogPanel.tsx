@@ -317,7 +317,7 @@ export function ResourceCatalogPanel() {
           </div>
         </CardHeader>
 
-        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {(['all', ...EXTENDED_RESOURCE_CATEGORIES] as const).map((cat) => (
               <Button

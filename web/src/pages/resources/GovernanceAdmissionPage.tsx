@@ -211,7 +211,7 @@ export function QuotasLimitsPage() {
         <NoActiveClusterCard />
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('governance.quotas.searchPlaceholder', { defaultValue: 'Search quota or limit range name...' })} />
           </div>
 
@@ -688,7 +688,7 @@ export function ClusterGovernancePage() {
         <NoActiveClusterCard />
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('governance.cluster.searchPlaceholder', { defaultValue: 'Search resource name, handler, or holder...' })} />
           </div>
 

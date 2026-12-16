@@ -731,7 +731,7 @@ export default function ClusterDetailPage() {
           <TabsContent value="events" className="space-y-3">
             <ErrorNotice error={eventsError} retry={() => void loadClusterEvents()} />
             <Card className="overflow-hidden">
-              <div className="flex flex-wrap items-center gap-2.5 border-b bg-muted/20 p-4">
+              <div className="flex flex-wrap items-center gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
                 <SearchInput
                   value={eventsSearch}
                   onChange={(v) => { setEventsSearch(v); setEventsPage(1); }}

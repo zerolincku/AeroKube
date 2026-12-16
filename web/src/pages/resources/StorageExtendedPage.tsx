@@ -204,7 +204,7 @@ export function PVListPage() {
         <NoActiveClusterCard />
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('storageExt.pv.searchPlaceholder', { defaultValue: 'Search PV name, claim, or StorageClass...' })} />
             <SelectFilter
               value={statusFilter} onChange={(v) => { setStatusFilter(v); setPage(1); }} ariaLabel={t('workloads.columns.status')}
@@ -526,7 +526,7 @@ export function VolumeSnapshotListPage() {
         </Card>
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('storageExt.snapshot.searchPlaceholder', { defaultValue: 'Search snapshot name, PVC, or driver...' })} />
           </div>
 
@@ -767,7 +767,7 @@ export function CSIDriverListPage() {
         <NoActiveClusterCard />
       ) : (
         <Card className="overflow-hidden shadow-none">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b bg-muted/20 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
             <SearchInput value={search} onChange={(v) => { setSearch(v); setPage(1); }} placeholder={t('storageExt.csi.searchPlaceholder', { defaultValue: 'Search CSIDriver name or FSGroup policy...' })} />
           </div>
 

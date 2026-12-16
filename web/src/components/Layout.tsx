@@ -31,7 +31,7 @@ export default function Layout() {
       </a>
       <Sidebar />
       <SidebarInset className="min-h-0 min-w-0 overflow-hidden">
-        <header className="z-10 flex h-14 shrink-0 items-center gap-4 border-b bg-card/95 px-4 backdrop-blur">
+        <header className="z-10 flex h-14 shrink-0 items-center gap-4 border-b border-border/90 bg-[hsl(var(--ui-topbar)/0.92)] px-4 shadow-[0_1px_2px_rgb(15_23_42/0.03)] backdrop-blur-md">
           <SidebarTrigger className="h-8 w-8 text-muted-foreground hover:text-foreground" />
           <div className="mx-1 h-4 w-[1px] bg-border" />
           <nav aria-label={isZh ? '面包屑导航' : 'Breadcrumb'} className="flex items-center overflow-hidden text-sm font-medium">
@@ -75,7 +75,12 @@ export default function Layout() {
             </div>
           </div>
         </header>
-        <main id="aero-main-content" tabIndex={-1} className="aero-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] bg-[hsl(var(--ui-canvas))] p-[var(--ui-page-padding-mobile)] outline-none sm:p-[var(--ui-page-padding)]">
+        <main
+          id="aero-main-content"
+          tabIndex={-1}
+          style={{ backgroundImage: 'var(--ui-canvas-glow)' }}
+          className="aero-scroll flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden overflow-y-auto [scrollbar-gutter:stable] bg-[hsl(var(--ui-canvas))] p-[var(--ui-page-padding-mobile)] outline-none sm:p-[var(--ui-page-padding)]"
+        >
           <div className="flex w-full min-w-0 flex-1 flex-col">
             <Suspense key={location.pathname} fallback={<Loading scope="content" />}><Outlet /></Suspense>
           </div>

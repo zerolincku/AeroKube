@@ -12,7 +12,7 @@ function TableToolbar({ className, ...props }: React.ComponentProps<"div">) {
     <div
       data-slot="table-toolbar"
       className={cn(
-        "flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-muted/20 p-4",
+        "flex flex-wrap items-center justify-between gap-2.5 border-b border-border/55 bg-card px-4 py-3.5",
         className,
       )}
       {...props}
@@ -43,7 +43,7 @@ function TableHeader({ className, ...props }: React.ComponentProps<"thead">) {
   return (
     <thead
       data-slot="table-header"
-      className={cn("bg-muted/25 [&_tr]:border-b [&_tr]:hover:bg-transparent", className)}
+      className={cn("bg-[hsl(var(--ui-table-header))] [&_tr]:border-b [&_tr]:border-border/75 [&_tr]:hover:bg-transparent", className)}
       {...props}
     />
   )
@@ -77,7 +77,7 @@ function TableRow({ className, ...props }: React.ComponentProps<"tr">) {
     <tr
       data-slot="table-row"
       className={cn(
-        "hover:bg-muted/50 data-[state=selected]:bg-muted border-b transition-colors",
+        "hover:bg-[hsl(var(--ui-table-row-hover))] data-[state=selected]:bg-primary/[0.06] border-b border-border/55 transition-colors",
         className
       )}
       {...props}
@@ -90,7 +90,7 @@ function TableHead({ className, ...props }: React.ComponentProps<"th">) {
     <th
       data-slot="table-head"
       className={cn(
-        "text-foreground h-[var(--ui-table-header-height)] px-3 first:pl-4 last:pr-4 text-left align-middle font-medium whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
+        "text-muted-foreground h-[var(--ui-table-header-height)] px-3 first:pl-4 last:pr-4 text-left align-middle text-xs font-medium tracking-wide whitespace-nowrap [&:has([role=checkbox])]:pr-0 [&>[role=checkbox]]:translate-y-[2px]",
         className
       )}
       {...props}

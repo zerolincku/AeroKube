@@ -79,16 +79,16 @@
         --popover-foreground: 222 47% 11%;
         --primary: 221.2 83.2% 53.3%;
         --primary-foreground: 0 0% 100%;
-        --secondary: 220 18% 96%;
+        --secondary: 216 20% 95.5%;
         --secondary-foreground: 222 47% 11%;
-        --muted: 220 18% 96%;
-        --muted-foreground: 215 16% 47%;
-        --accent: 220 18% 95%;
+        --muted: 216 20% 96%;
+        --muted-foreground: 215 16% 45%;
+        --accent: 216 20% 95%;
         --accent-foreground: 222 47% 11%;
         --destructive: 0 84.2% 60.2%;
         --destructive-foreground: 0 0% 98%;
-        --border: 220 14% 90%;
-        --input: 220 14% 88%;
+        --border: 215 18% 90%;
+        --input: 215 18% 87%;
         --ring: 221.2 83.2% 53.3%;
 
         /* Semantic Status Tokens (Light) */
@@ -105,20 +105,25 @@
         --status-info-subtle: 217 91% 95%;
         --status-info-border: 217 80% 80%;
 
-        /* Sidebar Tokens (Light) */
-        --sidebar: 0 0% 100%;
-        --sidebar-foreground: 240 5.3% 26.1%;
+        /* Sidebar Tokens (Light · Soft Cloud Mist Layer 2) */
+        --sidebar: 218 20% 97.5%;
+        --sidebar-foreground: 222 28% 26%;
         --sidebar-primary: 221.2 83.2% 53.3%;
         --sidebar-primary-foreground: 0 0% 100%;
-        --sidebar-accent: 220 18% 95%;
+        --sidebar-accent: 216 22% 93.5%;
         --sidebar-accent-foreground: 222 47% 11%;
-        --sidebar-border: 220 14% 90%;
+        --sidebar-border: 215 18% 90.5%;
         --sidebar-ring: 221.2 83.2% 53.3%;
 
-        /* Layout & Density Tokens (Default) */
+        /* Layout & Density Tokens (Default · Soft Cloud Mist Three-Layer Light) */
         --radius: 0.5rem;
         --ui-radius: 0.5rem;
-        --ui-canvas: 220 27% 97%;
+        --ui-canvas: 216 20% 96.2%;
+        --ui-canvas-glow: radial-gradient(ellipse 80% 36% at 18% 0%, hsl(var(--primary) / 0.025), transparent 70%);
+        --ui-topbar: 218 22% 98.4%;
+        --ui-table-header: 216 20% 98.8%;
+        --ui-table-row-hover: 216 28% 97.6%;
+        --ui-segment-bg: 216 18% 95.5%;
         --ui-page-padding: 1.5rem;
         --ui-page-padding-mobile: 1rem;
         --ui-section-gap: 1.25rem;
@@ -129,7 +134,8 @@
         --ui-control-height-lg: 2.5rem;
         --ui-table-header-height: 2.5rem;
         --ui-table-row-height: 3.25rem;
-        --ui-shadow-card: 0 1px 2px rgb(15 23 42 / 0.04), 0 4px 14px rgb(15 23 42 / 0.025);
+        --ui-shadow-card: 0 1px 2px rgb(15 23 42 / 0.03), 0 2px 8px rgb(15 23 42 / 0.02);
+        --ui-shadow-nav-active: 0 1px 2px rgb(15 23 42 / 0.05), 0 1px 1px rgb(15 23 42 / 0.025);
         --ui-shadow-overlay: 0 10px 30px rgb(15 23 42 / 0.14);
     }
 
@@ -180,7 +186,13 @@
         --sidebar-ring: 217.2 91.2% 59.8%;
 
         --ui-canvas: 222 28% 6%;
+        --ui-canvas-glow: radial-gradient(ellipse 85% 42% at 18% 0%, hsl(var(--primary) / 0.08), transparent 72%);
+        --ui-topbar: 222 24% 9%;
+        --ui-table-header: 222 22% 13%;
+        --ui-table-row-hover: 217 22% 14%;
+        --ui-segment-bg: 217 19% 14%;
         --ui-shadow-card: 0 1px 2px rgb(0 0 0 / 0.25);
+        --ui-shadow-nav-active: none;
         --ui-shadow-overlay: 0 12px 32px rgb(0 0 0 / 0.45);
     }
 

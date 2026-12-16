@@ -3,10 +3,10 @@ import { cn } from '@/lib/utils';
 type StatusVariant = 'success' | 'warning' | 'danger' | 'neutral';
 
 const VARIANT_CLASSES: Record<StatusVariant, string> = {
-  success: 'bg-status-success-subtle text-status-success',
-  warning: 'bg-status-warning-subtle text-status-warning',
-  danger: 'bg-status-danger-subtle text-status-danger',
-  neutral: 'bg-muted text-muted-foreground',
+  success: 'border border-status-success-border/80 bg-status-success-subtle text-status-success',
+  warning: 'border border-status-warning-border/80 bg-status-warning-subtle text-status-warning',
+  danger: 'border border-status-danger-border/80 bg-status-danger-subtle text-status-danger',
+  neutral: 'border border-border/80 bg-muted text-muted-foreground',
 };
 
 const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {

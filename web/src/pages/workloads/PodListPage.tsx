@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { Activity, Box, Bug, Eye, FolderUp, Network, Plug, ShieldAlert, Sparkles, SquareTerminal, Terminal, Trash2, X, Zap } from 'lucide-react';
+import { Activity, AlertCircle, Box, Bug, CheckCircle2, Cpu, Eye, FolderUp, Network, Plug, ShieldAlert, Sparkles, SquareTerminal, Terminal, Trash2, X, Zap } from 'lucide-react';
 import { toast } from 'sonner';
 import { k8sResourcesApi, type K8sEventItem, type PodItem, type PodMetricsSnapshot, type PodUsageMetric } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
@@ -20,9 +20,13 @@ import { PodDebugContainerDialog, PodPortForwardDialog } from '@/components/reso
 import { PodWebTerminalModal } from '@/components/resource-actions/PodWebTerminalModal';
 import { RemoteFileManagerDialog } from '@/components/resource-actions/RemoteFileManagerDialog';
 import {
-  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, SearchInput,
-  SelectFilter, TopologyDialog, type AutoRefreshInterval, type K8sColumn,
+  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, K8sMetricStrip,
+  SearchInput, SelectFilter, TopologyDialog,
+  type AutoRefreshInterval, type K8sColumn, type K8sMetricItem,
 } from '@/components/k8s/K8sPrimitives';
+import { resolveExtendedResource } from '@/lib/extended-resources';
+import { formatExtendedQuantity, parseK8sQuantity } from '@/lib/k8s-quantity';
+import { useResourceCatalog } from '@/store/useResourceCatalogStore';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -142,6 +146,7 @@ function PodMetricCell({ pod, liveMetric }: { pod: PodItem; liveMetric?: PodUsag
 
 export default function PodListPage() {
   const { t, i18n } = useTranslation();
+  const catalog = useResourceCatalog();
   const identity = useStore((s) => s.identity);
   const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'workloads.write');
@@ -270,7 +275,7 @@ export default function PodListPage() {
     requestKey: `${selectedClusterId}:${selectedNamespace}:${view}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${eventTypeFilter}:${eventKindFilter}:${effectiveNodeFilter}:${effectiveLabelSelector}:${sortRequestKey(sort)}`,
   });
 
-  const pods = pageData?.pods ?? [];
+  const pods = useMemo(() => pageData?.pods ?? [], [pageData]);
   const events = pageData?.events ?? [];
   const total = pageData?.total ?? 0;
   const podMetrics = pageData?.podMetrics;
@@ -279,6 +284,81 @@ export default function PodListPage() {
     (p) => (p.extended_requests && Object.keys(p.extended_requests).length > 0)
       || (p.extended_limits && Object.keys(p.extended_limits).length > 0),
   );
+
+  const podSummaryMetrics = useMemo<K8sMetricItem[]>(() => {
+    let runningCount = 0;
+    let attentionCount = 0;
+    let extendedPodCount = 0;
+    const extTotals = new Map<string, number>();
+
+    for (const p of pods) {
+      const s = p.status.toLowerCase();
+      if (s === 'running') runningCount += 1;
+      else if (s !== 'succeeded' && s !== 'completed') attentionCount += 1;
+
+      const extMap = (p.extended_requests && Object.keys(p.extended_requests).length > 0)
+        ? p.extended_requests
+        : p.extended_limits;
+      if (extMap && Object.keys(extMap).length > 0) {
+        extendedPodCount += 1;
+        for (const [k, raw] of Object.entries(extMap)) {
+          const val = parseK8sQuantity(raw);
+          if (val !== null && val > 0) {
+            extTotals.set(k, (extTotals.get(k) ?? 0) + val);
+          }
+        }
+      }
+    }
+
+    const runningRate = pods.length > 0 ? Math.round((runningCount / pods.length) * 100) : 0;
+    const topExt = Array.from(extTotals.entries()).sort((a, b) => b[1] - a[1])[0];
+    const topExtBadge = topExt
+      ? (() => {
+          const meta = resolveExtendedResource(topExt[0], catalog);
+          return `${meta.shortName}: ${formatExtendedQuantity(String(topExt[1]), meta.definition.value_format, meta.definition.unit)}`;
+        })()
+      : undefined;
+
+    return [
+      {
+        key: 'total',
+        label: t('pods.kpi.total'),
+        value: total,
+        subtext: t('pods.kpi.unitPods'),
+        icon: <Box className="h-4 w-4" />,
+        tone: 'primary',
+        onClick: () => { setStatusFilter('all'); setPage(1); setSelectedKeys(new Set()); },
+      },
+      {
+        key: 'running',
+        label: t('pods.kpi.running'),
+        value: runningCount,
+        badge: pods.length > 0 ? t('pods.kpi.runningRate', { rate: runningRate }) : undefined,
+        icon: <CheckCircle2 className="h-4 w-4" />,
+        tone: 'success',
+        active: statusFilter === 'Running',
+        onClick: () => { setStatusFilter((prev) => (prev === 'Running' ? 'all' : 'Running')); setPage(1); setSelectedKeys(new Set()); },
+      },
+      {
+        key: 'attention',
+        label: t('pods.kpi.attention'),
+        value: attentionCount,
+        badge: attentionCount > 0 ? t('pods.kpi.needsAttention') : t('pods.kpi.allGood'),
+        icon: <AlertCircle className="h-4 w-4" />,
+        tone: attentionCount > 0 ? 'danger' : 'neutral',
+        active: statusFilter === 'Pending',
+        onClick: () => { setStatusFilter((prev) => (prev === 'Pending' ? 'all' : 'Pending')); setPage(1); setSelectedKeys(new Set()); },
+      },
+      {
+        key: 'extended',
+        label: t('pods.kpi.extended'),
+        value: extendedPodCount,
+        badge: topExtBadge ?? t('pods.kpi.noneExtended'),
+        icon: <Cpu className="h-4 w-4" />,
+        tone: extendedPodCount > 0 ? 'violet' : 'neutral',
+      },
+    ];
+  }, [pods, total, catalog, statusFilter, t]);
 
   const handleBatchDeletePods = async () => {
     if (!selectedClusterId || selectedKeys.size === 0) return;
@@ -321,7 +401,7 @@ export default function PodListPage() {
       sortKey: 'name', sortValue: (p) => p.name,
       render: (pod) => (
         <>
-          <TruncatedText text={pod.name} mono onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })} className="font-medium hover:text-primary hover:underline" />
+          <TruncatedText text={pod.name} mono onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })} className="font-semibold text-foreground transition-colors hover:text-primary hover:underline" />
           {pod.owner_kind && pod.owner_name && <TruncatedText text={`${pod.owner_kind}/${pod.owner_name}`} mono className="mt-0.5 text-[11px] text-muted-foreground" />}
         </>
       ),
@@ -460,8 +540,10 @@ export default function PodListPage() {
       {clustersLoaded && clusters.length === 0 ? (
         <NoActiveClusterCard />
       ) : (
-        <Card className="overflow-hidden">
-          <div className="flex flex-col gap-3 border-b bg-muted/20 p-4 lg:flex-row lg:items-center lg:justify-between">
+        <>
+          {view === 'pods' && <K8sMetricStrip items={podSummaryMetrics} />}
+          <Card className="overflow-hidden">
+          <div className="flex flex-col gap-3 border-b border-border/55 bg-card px-4 py-3.5 lg:flex-row lg:items-center lg:justify-between">
             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
               <Tabs value={view} onValueChange={(next) => { setView(next as 'pods' | 'events'); setPage(1); setSelectedKeys(new Set()); }}>
                 <TabsList>
@@ -588,10 +670,11 @@ export default function PodListPage() {
               total={total}
               onPageChange={(p) => { setPage(p); setSelectedKeys(new Set()); }}
               onPageSizeChange={(n) => { setPageSize(n); setPage(1); setSelectedKeys(new Set()); }}
-              className="bg-background px-5"
+              className="bg-card px-5"
             />
           )}
-        </Card>
+          </Card>
+        </>
       )}
 
       <PodDetailSheet
