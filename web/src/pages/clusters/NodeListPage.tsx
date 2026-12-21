@@ -2,7 +2,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  Activity, Ban, Box, CheckCircle2, Cpu, Eye, HardDrive, LogOut, Server, Sparkles, SquareTerminal, Tags,
+  Activity, Ban, Box, CheckCircle2, Cpu, Eye, HardDrive, LayoutGrid, List, LogOut, Server, Sparkles, SquareTerminal, Tags,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import { clustersApi, type ClusterNode } from '@/api/modules/clusters';
@@ -20,7 +20,8 @@ import { NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelec
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
 import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
 import { ExtendedResourceCompactCell, ExtendedResourceSummaryStrip } from '@/components/clusters/ExtendedResourceWidgets';
-import { aggregateNodeExtendedResources } from '@/lib/extended-resources';
+import { aggregateNodeExtendedResources, buildExtendedAllocations } from '@/lib/extended-resources';
+import { formatExtendedQuantity, parseK8sQuantity } from '@/lib/k8s-quantity';
 import { useResourceCatalog } from '@/store/useResourceCatalogStore';
 import { NodeDetailSheet, NodeDrainDialog, NodeMetaDialog } from '@/components/resource-actions/NodeDetailSheet';
 import { NodeWebSshSheet } from '@/components/resource-actions/NodeWebSshSheet';
@@ -73,6 +74,7 @@ export default function NodeListPage() {
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(() => new Set());
   const [batchBusy, setBatchBusy] = useState(false);
+  const [viewMode, setViewMode] = useState<'table' | 'blades'>('table');
 
   const [drainTarget, setDrainTarget] = useState<ClusterNode | null>(null);
   const [metaTarget, setMetaTarget] = useState<ClusterNode | null>(null);
@@ -440,52 +442,54 @@ export default function NodeListPage() {
 
       {clustersLoaded && clusters.length === 0 ? <NoActiveClusterCard /> : (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
             <Card>
-              <CardContent className="p-3.5">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{t('clusters.stats.totalNodes')}</span>
-                  <Server className="h-4 w-4 text-emerald-500" />
+              <CardContent className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{t('clusters.stats.totalNodes')}</span>
+                    <span className="tabular-nums">· {t('clusters.detail.unschedulable')}: {kpi.cordonedCount}</span>
+                    {kpi.pressureCount > 0 && <span className="text-destructive">· Pressure: {kpi.pressureCount}</span>}
+                  </div>
+                  <div className="mt-0.5 text-lg font-semibold leading-tight tabular-nums">{kpi.readyCount} <span className="text-xs font-normal text-muted-foreground">/ {kpi.totalCount}</span></div>
                 </div>
-                <div className="mt-1.5 text-xl font-bold tabular-nums">{kpi.readyCount} <span className="text-sm font-normal text-muted-foreground">/ {kpi.totalCount}</span></div>
-                <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-muted-foreground">
-                  <span>{t('clusters.detail.unschedulable')}: {kpi.cordonedCount}</span>
-                  {kpi.pressureCount > 0 && <span className="text-destructive">Pressure: {kpi.pressureCount}</span>}
-                </div>
+                <Server className="h-4 w-4 shrink-0 text-emerald-500" />
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="p-3.5">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{t('clusters.detail.nodeColumns.pods')}</span>
-                  <Activity className="h-4 w-4 text-blue-500" />
+              <CardContent className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{t('clusters.detail.nodeColumns.pods')}</span>
+                    <span className="tabular-nums">· {calcUsagePercent(kpi.podsUsed, kpi.podsCap)}%</span>
+                  </div>
+                  <div className="mt-0.5 text-lg font-semibold leading-tight tabular-nums">{kpi.podsUsed} <span className="text-xs font-normal text-muted-foreground">/ {kpi.podsCap}</span></div>
                 </div>
-                <div className="mt-1.5 text-xl font-bold tabular-nums">{kpi.podsUsed} <span className="text-sm font-normal text-muted-foreground">/ {kpi.podsCap}</span></div>
-                <div className="mt-1 text-[11px] text-muted-foreground">{calcUsagePercent(kpi.podsUsed, kpi.podsCap)}%</div>
+                <Activity className="h-4 w-4 shrink-0 text-blue-500" />
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="p-3.5">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{t('nodes.detail.cpu')}</span>
-                  <Cpu className="h-4 w-4 text-indigo-500" />
+              <CardContent className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{t('nodes.detail.cpu')}</span>
+                    <span className="truncate tabular-nums">· Lim {formatCPUMilli(kpi.cpuLim)} ({kpi.cpuOverPct}%)</span>
+                  </div>
+                  <div className="mt-0.5 text-base font-semibold leading-tight tabular-nums">{formatCPUMilli(kpi.cpuReq)} <span className="text-xs font-normal text-muted-foreground">/ {formatCPUMilli(kpi.cpuAlloc)}</span></div>
                 </div>
-                <div className="mt-1.5 text-base font-semibold tabular-nums">{formatCPUMilli(kpi.cpuReq)} <span className="text-xs font-normal text-muted-foreground">/ {formatCPUMilli(kpi.cpuAlloc)}</span></div>
-                <div className="mt-1 text-[11px] text-muted-foreground">
-                  Limits: {formatCPUMilli(kpi.cpuLim)} ({kpi.cpuOverPct}%)
-                </div>
+                <Cpu className="h-4 w-4 shrink-0 text-indigo-500" />
               </CardContent>
             </Card>
             <Card>
-              <CardContent className="p-3.5">
-                <div className="flex items-center justify-between text-xs text-muted-foreground">
-                  <span>{t('nodes.detail.memory')}</span>
-                  <HardDrive className="h-4 w-4 text-amber-500" />
+              <CardContent className="flex items-center justify-between gap-2 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                    <span>{t('nodes.detail.memory')}</span>
+                    <span className="truncate tabular-nums">· Lim {formatBytes(kpi.memLim)} ({kpi.memOverPct}%)</span>
+                  </div>
+                  <div className="mt-0.5 text-base font-semibold leading-tight tabular-nums">{formatBytes(kpi.memReq)} <span className="text-xs font-normal text-muted-foreground">/ {formatBytes(kpi.memAlloc)}</span></div>
                 </div>
-                <div className="mt-1.5 text-base font-semibold tabular-nums">{formatBytes(kpi.memReq)} <span className="text-xs font-normal text-muted-foreground">/ {formatBytes(kpi.memAlloc)}</span></div>
-                <div className="mt-1 text-[11px] text-muted-foreground">
-                  Limits: {formatBytes(kpi.memLim)} ({kpi.memOverPct}%)
-                </div>
+                <HardDrive className="h-4 w-4 shrink-0 text-amber-500" />
               </CardContent>
             </Card>
           </div>
@@ -539,6 +543,28 @@ export default function NodeListPage() {
                   { value: 'NetworkUnavailable', label: 'NetworkUnavailable' },
                 ]}
               />
+              <div className="ml-auto inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-[hsl(var(--ui-segment-bg))] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  aria-label={t('precisionBento.tableView')}
+                  aria-pressed={viewMode === 'table'}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === 'table' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{t('precisionBento.tableView')}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('blades')}
+                  aria-label={t('precisionBento.bladeView')}
+                  aria-pressed={viewMode === 'blades'}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === 'blades' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <LayoutGrid className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">{t('precisionBento.bladeView')}</span>
+                </button>
+              </div>
             </div>
 
             {canWrite && selectedKeys.size > 0 && (
@@ -554,21 +580,170 @@ export default function NodeListPage() {
               </div>
             )}
 
-            <K8sDataTable
-              columns={columns}
-              items={pagedNodes}
-              rowKey={(n) => n.name}
-              loading={loading}
-              minWidth="min-w-[1656px] table-fixed"
-              sort={sort}
-              onSortChange={(next) => { setSort(next); setPage(1); }}
-              selectable={canWrite}
-              selectedKeys={selectedKeys}
-              onSelectionChange={setSelectedKeys}
-              emptyIcon={<Server className="h-6 w-6 text-muted-foreground" />}
-              emptyTitle={t('nodes.emptyTitle')}
-              emptyDescription={t('nodes.emptyDescription')}
-            />
+            {viewMode === 'blades' ? (
+              <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-2">
+                {pagedNodes.map((n) => {
+                  const ready = n.status.toLowerCase() === 'ready';
+                  const live = nodeMetrics?.available ? nodeMetrics.items[n.name] : undefined;
+                  const cpuUsedPct = live ? calcUsagePercent(live.cpu_milli, n.cpu_allocatable_milli) : calcUsagePercent(n.cpu_requested_milli, n.cpu_allocatable_milli);
+                  const cpuReqPct = calcUsagePercent(n.cpu_requested_milli, n.cpu_allocatable_milli);
+                  const cpuLimPct = calcOversubscriptionPercent(n.cpu_limit_milli ?? 0, n.cpu_allocatable_milli);
+                  const memUsedPct = live ? calcUsagePercent(live.memory_bytes, n.memory_allocatable_bytes) : calcUsagePercent(n.memory_requested_bytes, n.memory_allocatable_bytes);
+                  const memReqPct = calcUsagePercent(n.memory_requested_bytes, n.memory_allocatable_bytes);
+                  const memLimPct = calcOversubscriptionPercent(n.memory_limit_bytes ?? 0, n.memory_allocatable_bytes);
+                  const extItems = buildExtendedAllocations(
+                    { capacity: n.extended_capacity, allocatable: n.extended_allocatable, requested: n.extended_requested, nodeLabels: n.labels },
+                    resourceCatalog,
+                    i18n.language,
+                  );
+
+                  return (
+                    <div key={n.name} className="flex flex-col overflow-hidden rounded-xl border border-border bg-card">
+                      <div className="space-y-4 p-5">
+                        <div className="flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                              <button type="button" onClick={() => setDetailTargetName(n.name)} className="truncate font-mono text-[15px] font-semibold text-foreground hover:underline">
+                                {n.name}
+                              </button>
+                              {n.roles.map((r) => (
+                                <Badge key={r} variant="secondary" className="font-mono text-[10px] font-normal">{r}</Badge>
+                              ))}
+                            </div>
+                            <div className="mt-1 truncate font-mono text-[11px] text-muted-foreground">
+                              {n.internal_ip || '—'} · {n.kubelet_version || '—'} · {n.os_image || n.operating_system || '—'}
+                            </div>
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <StatusBadge status={ready ? 'ready' : 'notready'} dot label={ready ? t('clusters.detail.nodeReady') : t('clusters.detail.nodeNotReady')} />
+                            <div className="mt-1 font-mono text-[11px] text-muted-foreground">
+                              {n.pod_count} / {n.pod_capacity} Pods
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="space-y-3">
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-medium text-foreground">
+                                CPU <span className="font-mono font-normal text-muted-foreground">· {live ? formatCPUMilli(live.cpu_milli) : formatCPUMilli(n.cpu_requested_milli)} / {formatCPUMilli(n.cpu_allocatable_milli)}</span>
+                              </span>
+                              <span className="font-mono text-[11px] text-muted-foreground">Req {cpuReqPct}% / Lim {cpuLimPct}%</span>
+                            </div>
+                            <div className="relative h-2 w-full overflow-hidden rounded-full bg-muted">
+                              <div className="h-full rounded-full bg-blue-600 dark:bg-sky-400" style={{ width: `${Math.min(100, cpuUsedPct)}%` }} />
+                              <span className="absolute inset-y-0 w-0.5 bg-foreground/50" style={{ left: `${Math.min(99, cpuReqPct)}%` }} />
+                            </div>
+                          </div>
+
+                          <div className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-xs">
+                              <span className="font-medium text-foreground">
+                                Memory <span className="font-mono font-normal text-muted-foreground">· {live ? formatBytes(live.memory_bytes) : formatBytes(n.memory_requested_bytes)} / {formatBytes(n.memory_allocatable_bytes)}</span>
+                              </span>
+                              <span className="inline-flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+                                <span>Req {memReqPct}%</span>
+                                {memLimPct > 100 ? (
+                                  <span className="rounded border border-status-warning-border bg-status-warning-subtle px-1.5 py-0.5 text-[10px] font-medium text-status-warning">
+                                    Lim {memLimPct}%
+                                  </span>
+                                ) : (
+                                  <span>/ Lim {memLimPct}%</span>
+                                )}
+                              </span>
+                            </div>
+                            <div className="relative h-2 w-full overflow-hidden rounded-full bg-muted">
+                              <div className="h-full rounded-full bg-blue-600/80 dark:bg-sky-400/80" style={{ width: `${Math.min(100, memUsedPct)}%` }} />
+                              <span className="absolute inset-y-0 w-0.5 bg-amber-500" style={{ left: `${Math.min(99, memReqPct)}%` }} />
+                            </div>
+                          </div>
+                        </div>
+
+                        {extItems.length > 0 ? (
+                          <div className="space-y-2 rounded-lg border border-violet-500/20 bg-violet-500/[0.04] p-3">
+                            <div className="flex items-center gap-1.5 text-[11px] font-medium text-violet-700 dark:text-violet-300">
+                              <Cpu className="h-3.5 w-3.5" />
+                              <span>{t('precisionBento.acceleratorMatrix')}</span>
+                            </div>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              {extItems.slice(0, 4).map((ext) => {
+                                const totalNum = parseK8sQuantity(ext.allocatable || ext.capacity) ?? 0;
+                                const reqNum = parseK8sQuantity(ext.requested) ?? 0;
+                                const showSlots = totalNum > 0 && totalNum <= 4 && Number.isInteger(totalNum) && ext.resolved.definition.category === 'accelerator';
+                                if (showSlots) {
+                                  return Array.from({ length: totalNum }, (_, idx) => (
+                                    <div key={`${ext.key}-${idx}`} className="rounded-lg border border-border/80 bg-card px-3 py-2">
+                                      <div className="flex items-center justify-between gap-2">
+                                        <span className="font-mono text-xs font-semibold text-foreground">{ext.resolved.shortName}-{idx}</span>
+                                        <span className={`h-2 w-2 rounded-full ${idx < reqNum ? 'bg-violet-500' : 'bg-muted-foreground/30'}`} />
+                                      </div>
+                                      <div className="mt-0.5 truncate text-[11px] text-muted-foreground">{ext.resolved.hardwareModel || ext.resolved.displayName}</div>
+                                      <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
+                                        <div className="h-full rounded-full bg-violet-500" style={{ width: idx < reqNum ? '100%' : '0%' }} />
+                                      </div>
+                                    </div>
+                                  ));
+                                }
+                                return (
+                                  <div key={ext.key} className="rounded-lg border border-border/80 bg-card px-3 py-2">
+                                    <div className="flex items-center justify-between gap-2 text-xs">
+                                      <span className="font-mono font-medium text-foreground">{ext.resolved.shortName}</span>
+                                      <span className="font-mono text-[11px] text-muted-foreground">
+                                        {formatExtendedQuantity(ext.requested, ext.resolved.definition.value_format, ext.resolved.definition.unit)} / {formatExtendedQuantity(ext.allocatable || ext.capacity, ext.resolved.definition.value_format, ext.resolved.definition.unit)}
+                                      </span>
+                                    </div>
+                                    <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-muted">
+                                      <div className="h-full rounded-full bg-violet-500" style={{ width: `${Math.min(100, ext.percent)}%` }} />
+                                    </div>
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="rounded-lg border border-dashed border-border/80 bg-muted/20 px-3 py-3 text-xs text-muted-foreground">
+                            <div>{t('precisionBento.noGpuNode')}</div>
+                            <div className="mt-1.5 flex flex-wrap gap-1.5">
+                              {n.container_runtime && <Badge variant="outline" className="font-mono text-[10px] font-normal">{n.container_runtime}</Badge>}
+                              {n.architecture && <Badge variant="outline" className="font-mono text-[10px] font-normal">{n.architecture}</Badge>}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      <div className="mt-auto flex items-center gap-4 border-t border-border/70 px-5 py-2.5 text-xs text-muted-foreground">
+                        <button type="button" onClick={() => setDetailTargetName(n.name)} className="hover:text-foreground">{t('precisionBento.viewMetrics')}</button>
+                        {canReadWorkloads && (
+                          <button type="button" onClick={() => goNodePods(n.name)} className="hover:text-foreground">Pods</button>
+                        )}
+                        {canSSH && (
+                          <button type="button" onClick={() => setSshTarget(n)} className="hover:text-foreground">{t('precisionBento.openSsh')}</button>
+                        )}
+                        {canWrite && (
+                          <button type="button" onClick={() => setDrainTarget(n)} className="ml-auto hover:text-status-danger">{t('precisionBento.drainNode')}</button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <K8sDataTable
+                columns={columns}
+                items={pagedNodes}
+                rowKey={(n) => n.name}
+                loading={loading}
+                minWidth="min-w-[1656px] table-fixed"
+                sort={sort}
+                onSortChange={(next) => { setSort(next); setPage(1); }}
+                selectable={canWrite}
+                selectedKeys={selectedKeys}
+                onSelectionChange={setSelectedKeys}
+                emptyIcon={<Server className="h-6 w-6 text-muted-foreground" />}
+                emptyTitle={t('nodes.emptyTitle')}
+                emptyDescription={t('nodes.emptyDescription')}
+              />
+            )}
             {total > 0 && (
               <ServerPaginationBar
                 page={effectivePage}

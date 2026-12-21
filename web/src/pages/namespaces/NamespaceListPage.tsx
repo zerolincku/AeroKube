@@ -15,6 +15,7 @@ import { calcUsagePercent, formatBytes, formatCPUMilli, formatDateTime, progress
 import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader } from '@/components/rbac/shared';
 import { ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
+import { useHasGlobalScopeBar } from '@/components/clusters/TopNavScopeContext';
 import { K8sLabelsCell } from '@/components/clusters/K8sLabelsCell';
 import { AutoRefreshControl, K8sDataTable, SearchInput, SelectFilter, type AutoRefreshInterval, type K8sColumn } from '@/components/k8s/K8sPrimitives';
 import { LabelWithTooltip } from '@/components/ui/info-tooltip';
@@ -80,6 +81,7 @@ export default function NamespaceListPage() {
   const navigate = useNavigate();
   const identity = useStore((s) => s.identity);
   const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const hasGlobalScopeBar = useHasGlobalScopeBar();
   const canWrite = can(identity, 'namespaces.write');
   const canReadWorkloads = can(identity, 'workloads.read');
   const canReadResources = can(identity, 'resources.read');
@@ -245,12 +247,14 @@ export default function NamespaceListPage() {
     <div className="ui-page-stack">
       <PageHeader title={t('namespaces.title')} description={t('namespaces.subtitle')}>
         <AutoRefreshControl value={autoRefresh} onChange={setAutoRefresh} onRefresh={() => void refetchNamespaces()} />
-        <div className="w-60">
-          <Select value={selectedClusterId} onValueChange={handleClusterSwitch}>
-            <SelectTrigger aria-label={t('namespaces.selectCluster')} className="bg-background"><SelectValue placeholder={t('namespaces.selectCluster')} /></SelectTrigger>
-            <SelectContent>{clusters.map((c) => <SelectItem key={c.id} value={c.id}>{c.name} ({c.code} · {t(`clusters.status.${c.status}`)})</SelectItem>)}</SelectContent>
-          </Select>
-        </div>
+        {!hasGlobalScopeBar && (
+          <div className="w-60">
+            <Select value={selectedClusterId} onValueChange={handleClusterSwitch}>
+              <SelectTrigger aria-label={t('namespaces.selectCluster')} className="bg-background"><SelectValue placeholder={t('namespaces.selectCluster')} /></SelectTrigger>
+              <SelectContent>{clusters.map((c) => <SelectItem key={c.id} value={c.id}>{c.name} ({c.code} · {t(`clusters.status.${c.status}`)})</SelectItem>)}</SelectContent>
+            </Select>
+          </div>
+        )}
         <Button variant="outline" onClick={() => void refetchNamespaces()} disabled={loading}>
           <RefreshCw className={`mr-1.5 h-4 w-4 ${loading ? 'animate-spin' : ''}`} />{t('common.actions.refresh')}
         </Button>

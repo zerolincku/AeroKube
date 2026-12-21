@@ -552,7 +552,7 @@ export function AiAssistantRoot() {
 
   if (viewMode === 'minimized') {
     return (
-      <div className="fixed bottom-6 right-6 z-50">
+      <div className="fixed bottom-6 right-6 z-50 md:hidden">
         <button
           type="button" aria-label={t('ai.title')}
           onClick={() => {

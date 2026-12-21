@@ -47,7 +47,7 @@ describe.each(['hash', 'browser'])('%s edit navigation through the real App', (m
     render(<App />);
     const edit = await screen.findByRole('link', { name: 'Edit' }, { timeout: 10000 });
     const main = screen.getByRole('main');
-    const header = screen.getByRole('button', { name: 'Toggle Sidebar' }).closest('header');
+    const header = screen.getByRole('button', { name: 'Open navigation menu' }).closest('header');
     const userMenuButton = screen.getByRole('button', { name: /^O Operator$/i });
     expect(fireEvent.click(edit)).toBe(false);
     expect(await within(main).findByRole('status')).toHaveTextContent('Loading');

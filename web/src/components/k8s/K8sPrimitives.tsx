@@ -9,6 +9,7 @@ import type { K8sEventItem, WorkloadKind } from '@/api/modules/k8sResources';
 import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { compareTableSortValues, type TableSortState } from '@/lib/table-sort';
+import { useHasGlobalScopeBar } from '@/components/clusters/TopNavScopeContext';
 import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -39,7 +40,7 @@ export function K8sDataTable<T>({
   columns, items, rowKey, loading, emptyIcon, emptyTitle, emptyDescription,
   minWidth = 'min-w-[1000px] table-fixed', dimOnLoading, roundedBorder,
   selectable, selectedKeys, onSelectionChange, defaultSort,
-  sort, onSortChange, manualSort,
+  sort, onSortChange, manualSort, rowClassName,
 }: {
   columns: K8sColumn<T>[];
   items: T[];
@@ -58,6 +59,7 @@ export function K8sDataTable<T>({
   sort?: K8sSortState | null;
   onSortChange?: (next: K8sSortState | null) => void;
   manualSort?: boolean;
+  rowClassName?: (item: T) => string | undefined;
 }) {
   const { t } = useTranslation();
   const [internalSort, setInternalSort] = useState<K8sSortState | null>(defaultSort ?? null);
@@ -185,7 +187,11 @@ export function K8sDataTable<T>({
               const key = rowKey(item);
               const isSelected = Boolean(selectable && selectedKeys?.has(key));
               return (
-                <TableRow key={key} data-state={isSelected ? 'selected' : undefined}>
+                <TableRow
+                  key={key}
+                  data-state={isSelected ? 'selected' : undefined}
+                  className={rowClassName?.(item)}
+                >
                   {selectable && (
                     <TableCell className="w-10 px-3">
                       <Checkbox
@@ -447,22 +453,25 @@ export function ClusterOnlySelector({
   onRefresh: () => void; refreshing: boolean; ariaLabel: string;
   showCode?: boolean; refreshLabel: string; triggerClassName?: string; width?: string;
 }) {
+  const hasGlobalScopeBar = useHasGlobalScopeBar();
   return (
     <>
-      <div className={width}>
-        <Select value={selectedClusterId} onValueChange={onClusterChange}>
-          <SelectTrigger aria-label={ariaLabel} className={triggerClassName}>
-            <SelectValue placeholder={ariaLabel} />
-          </SelectTrigger>
-          <SelectContent>
-            {clusters.map((c) => (
-              <SelectItem key={c.id} value={c.id}>{showCode ? `${c.name} (${c.code})` : c.name}</SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-      </div>
+      {!hasGlobalScopeBar && (
+        <div className={width}>
+          <Select value={selectedClusterId} onValueChange={onClusterChange}>
+            <SelectTrigger aria-label={ariaLabel} className={triggerClassName}>
+              <SelectValue placeholder={ariaLabel} />
+            </SelectTrigger>
+            <SelectContent>
+              {clusters.map((c) => (
+                <SelectItem key={c.id} value={c.id}>{showCode ? `${c.name} (${c.code})` : c.name}</SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      )}
       <Button variant="outline" size="sm" onClick={onRefresh} disabled={refreshing}>
-        <RefreshCw className={`mr-1.5 h-4 w-4 ${refreshing ? 'animate-spin' : ''}`} />
+        <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
         {refreshLabel}
       </Button>
     </>
@@ -1033,47 +1042,47 @@ const METRIC_BADGE_TONE: Record<K8sMetricTone, string> = {
   neutral: 'border-border/80 bg-muted text-muted-foreground',
 };
 
-/** 紧凑 4 列 KPI 概览条（Cloud Mist 层次风格，不喧宾夺主） */
+/** 紧凑单行 4 列 KPI 概览条（节省垂直空间，更多表格行首屏可见） */
 export function K8sMetricStrip({ items, className }: { items: K8sMetricItem[]; className?: string }) {
   return (
-    <div className={cn('grid grid-cols-2 gap-3.5 lg:grid-cols-4', className)}>
+    <div className={cn('grid grid-cols-2 gap-3 lg:grid-cols-4', className)}>
       {items.map((item) => {
         const tone = item.tone ?? 'neutral';
         const inner = (
-          <>
-            <div className="flex items-center justify-between gap-2">
-              <span className="truncate text-xs font-medium text-muted-foreground">{item.label}</span>
+          <div className="flex items-center justify-between gap-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
               <span className={cn('inline-flex size-7 shrink-0 items-center justify-center rounded-lg', METRIC_ICON_TONE[tone])}>
                 {item.icon}
               </span>
-            </div>
-            <div className="mt-2.5 flex items-baseline justify-between gap-2">
-              <div className="flex min-w-0 items-baseline gap-1.5">
-                <span className={cn(
-                  'font-mono text-2xl font-bold leading-none tracking-tight tabular-nums',
-                  tone === 'danger' ? 'text-status-danger' : 'text-foreground',
-                )}>
-                  {item.value}
-                </span>
-                {item.subtext && (
-                  <span className="truncate text-xs text-muted-foreground">{item.subtext}</span>
-                )}
+              <div className="min-w-0">
+                <div className="truncate text-[11px] font-medium text-muted-foreground">{item.label}</div>
+                <div className="flex min-w-0 items-baseline gap-1">
+                  <span className={cn(
+                    'font-mono text-lg font-semibold leading-tight tracking-tight tabular-nums',
+                    tone === 'danger' ? 'text-status-danger' : 'text-foreground',
+                  )}>
+                    {item.value}
+                  </span>
+                  {item.subtext && (
+                    <span className="truncate text-[11px] text-muted-foreground">{item.subtext}</span>
+                  )}
+                </div>
               </div>
-              {item.badge && (
-                <span className={cn(
-                  'inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 text-[11px] font-medium whitespace-nowrap',
-                  METRIC_BADGE_TONE[tone],
-                )}>
-                  {item.badge}
-                </span>
-              )}
             </div>
-          </>
+            {item.badge && (
+              <span className={cn(
+                'inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 text-[11px] font-medium whitespace-nowrap',
+                METRIC_BADGE_TONE[tone],
+              )}>
+                {item.badge}
+              </span>
+            )}
+          </div>
         );
         const cardCls = cn(
-          'flex flex-col justify-between rounded-[10px] border border-border/90 bg-card px-4 py-3.5 text-left shadow-[var(--ui-shadow-card)] transition-all',
-          item.onClick && 'cursor-pointer hover:border-primary/40 hover:shadow-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-          item.active && 'border-primary/60 ring-1 ring-primary/20',
+          'rounded-xl border border-border bg-card px-3.5 py-2.5 text-left shadow-[var(--ui-shadow-card)] transition-colors',
+          item.onClick && 'cursor-pointer hover:border-foreground/25 focus-visible:outline-none focus-visible:bg-accent/40',
+          item.active && 'border-foreground/40 ring-1 ring-foreground/10',
         );
         if (item.onClick) {
           return (

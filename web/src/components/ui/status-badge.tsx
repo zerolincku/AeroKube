@@ -3,10 +3,17 @@ import { cn } from '@/lib/utils';
 type StatusVariant = 'success' | 'warning' | 'danger' | 'neutral';
 
 const VARIANT_CLASSES: Record<StatusVariant, string> = {
-  success: 'border border-status-success-border/80 bg-status-success-subtle text-status-success',
-  warning: 'border border-status-warning-border/80 bg-status-warning-subtle text-status-warning',
-  danger: 'border border-status-danger-border/80 bg-status-danger-subtle text-status-danger',
-  neutral: 'border border-border/80 bg-muted text-muted-foreground',
+  success: 'text-status-success',
+  warning: 'text-status-warning',
+  danger: 'text-status-danger',
+  neutral: 'text-muted-foreground',
+};
+
+const PILL_VARIANT_CLASSES: Record<StatusVariant, string> = {
+  success: 'border border-status-success-border bg-status-success-subtle text-status-success',
+  warning: 'border border-status-warning-border bg-status-warning-subtle text-status-warning',
+  danger: 'border border-status-danger-border bg-status-danger-subtle text-status-danger',
+  neutral: 'border border-border bg-muted text-muted-foreground',
 };
 
 const STATUS_VARIANT_MAP: Record<string, StatusVariant> = {
@@ -102,8 +109,8 @@ export function StatusBadge({ status, label, dot = false, className }: StatusBad
       data-slot="status-badge"
       data-status={variant}
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium',
-        VARIANT_CLASSES[variant],
+        'inline-flex items-center gap-1.5 whitespace-nowrap text-xs font-medium',
+        dot ? VARIANT_CLASSES[variant] : cn('rounded-md px-2 py-0.5', PILL_VARIANT_CLASSES[variant]),
         className,
       )}
     >

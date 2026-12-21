@@ -49,23 +49,21 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
   ];
 
   return (
-    <div className="grid gap-4 @xl:grid-cols-2 @4xl:grid-cols-4">
-      <Card className="transition-colors hover:border-primary/30">
+    <div className="grid gap-3.5 @xl:grid-cols-2 @4xl:grid-cols-4">
+      <Card className="transition-colors hover:border-foreground/20">
         <CardContent className="p-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">{t('clusters.stats.totalClusters')}</p>
-              <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums">{summary.total_clusters}</p>
-            </div>
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400"><Server className="size-4" /></div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-muted-foreground">{t('clusters.stats.totalClusters')}</p>
+            <Server className="size-3.5 text-muted-foreground" />
           </div>
+          <p className="mt-2 font-mono text-[26px] font-medium leading-none tracking-tight tabular-nums">{summary.total_clusters}</p>
           <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground tabular-nums">
-            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-              <span className="size-1.5 rounded-full bg-emerald-500" />
+            <span className="inline-flex items-center gap-1.5 text-status-success">
+              <span className="size-1.5 rounded-full bg-status-success" />
               {t('clusters.stats.readyClusters')}: {summary.ready_clusters}
             </span>
             <span>·</span>
-            <span className={summary.abnormal_clusters > 0 ? 'text-rose-600 dark:text-rose-400' : ''}>
+            <span className={summary.abnormal_clusters > 0 ? 'text-status-danger' : ''}>
               {t('clusters.stats.abnormalClusters')}: {summary.abnormal_clusters}
             </span>
             <span>·</span>
@@ -76,40 +74,36 @@ export function ClusterKpiGrid({ summary }: { summary: ClusterOverviewSummary })
         </CardContent>
       </Card>
 
-      <Card className="transition-colors hover:border-primary/30">
+      <Card className="transition-colors hover:border-foreground/20">
         <CardContent className="p-4">
-          <div className="flex items-start justify-between gap-2">
-            <div>
-              <p className="text-xs font-medium text-muted-foreground">
-                <LabelWithTooltip label={t('clusters.stats.totalNodes')} tooltip={t('clusters.stats.totalNodesHelp')} />
-              </p>
-              <p className="mt-2 text-2xl font-bold tracking-tight tabular-nums">
-                {summary.ready_nodes}<span className="text-base font-medium text-muted-foreground"> / {summary.total_nodes}</span>
-              </p>
-            </div>
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"><Activity className="size-4" /></div>
+          <div className="flex items-center justify-between gap-2">
+            <p className="text-xs font-medium text-muted-foreground">
+              <LabelWithTooltip label={t('clusters.stats.totalNodes')} tooltip={t('clusters.stats.totalNodesHelp')} />
+            </p>
+            <Activity className="size-3.5 text-muted-foreground" />
           </div>
-          <p className="mt-3 text-xs text-muted-foreground tabular-nums">Pods: <span className="font-medium text-foreground">{summary.total_pods}</span></p>
+          <p className="mt-2 font-mono text-[26px] font-medium leading-none tracking-tight tabular-nums">
+            {summary.ready_nodes}<span className="text-base font-normal text-muted-foreground"> / {summary.total_nodes}</span>
+          </p>
+          <p className="mt-3 text-xs text-muted-foreground tabular-nums">Pods: <span className="font-mono font-medium text-foreground">{summary.total_pods}</span></p>
         </CardContent>
       </Card>
 
-      {allocCards.map(({ title, req, alloc, cap, pct, icon: Icon, tone }) => (
-        <Card key={title} className="transition-colors hover:border-primary/30">
+      {allocCards.map(({ title, req, alloc, cap, pct, icon: Icon }) => (
+        <Card key={title} className="transition-colors hover:border-foreground/20">
           <CardContent className="p-4">
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-muted-foreground">{title}</p>
-                <p className="mt-2 truncate text-lg font-semibold tracking-tight tabular-nums">
-                  {req}<span className="text-xs font-normal text-muted-foreground"> / {alloc}</span>
-                </p>
-              </div>
-              <div className={cn('flex size-9 shrink-0 items-center justify-center rounded-lg', tone)}><Icon className="size-4" /></div>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-muted-foreground">{title}</p>
+              <Icon className="size-3.5 text-muted-foreground" />
             </div>
+            <p className="mt-2 truncate font-mono text-xl font-medium leading-none tracking-tight tabular-nums">
+              {req}<span className="text-xs font-normal text-muted-foreground"> / {alloc}</span>
+            </p>
             <div className="mt-3 flex items-center gap-2">
               <Progress value={pct} variant={progressVariantForPercent(pct)} className="h-1.5 flex-1" />
-              <span className="w-9 text-right text-[11px] font-medium text-muted-foreground tabular-nums">{pct}%</span>
+              <span className="w-9 text-right font-mono text-[11px] font-medium text-muted-foreground tabular-nums">{pct}%</span>
             </div>
-            <p className="mt-1.5 truncate text-[11px] text-muted-foreground tabular-nums">
+            <p className="mt-1.5 truncate font-mono text-[11px] text-muted-foreground tabular-nums">
               {t('clusters.stats.capacityLabel', { defaultValue: 'Capacity' })}: {cap}
             </p>
           </CardContent>

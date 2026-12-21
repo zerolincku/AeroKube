@@ -433,7 +433,7 @@ export default function PodListPage() {
     },
     ...(hasExtendedPods ? [{
       header: t('pods.columns.extendedResources', { defaultValue: 'Extended' }),
-      headClassName: 'w-[9%]', cellClassName: 'overflow-hidden',
+      headClassName: 'w-[8%]', cellClassName: 'overflow-hidden',
       render: (p: PodItem) => {
         const extMap = (p.extended_requests && Object.keys(p.extended_requests).length > 0)
           ? p.extended_requests
@@ -442,12 +442,12 @@ export default function PodListPage() {
       },
     }] : []),
     {
-      header: t('pods.columns.podIP'), headClassName: hasExtendedPods ? 'w-[9%]' : 'w-[10%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
+      header: t('pods.columns.podIP'), headClassName: hasExtendedPods ? 'w-[8%]' : 'w-[9%]', cellClassName: 'truncate font-mono text-xs text-muted-foreground',
       sortKey: 'pod_ip', sortValue: (p) => p.pod_ip || '',
       render: (p) => p.pod_ip || '—',
     },
     {
-      header: t('pods.columns.node'), headClassName: hasExtendedPods ? 'w-[9%]' : 'w-[10%]', cellClassName: 'text-xs text-muted-foreground',
+      header: t('pods.columns.node'), headClassName: hasExtendedPods ? 'w-[11%]' : 'w-[11%]', cellClassName: 'text-xs text-muted-foreground',
       sortKey: 'node_name', sortValue: (p) => p.node_name || '',
       render: (p) => <TruncatedText text={p.node_name || '—'} mono />,
     },
@@ -644,6 +644,16 @@ export default function PodListPage() {
               selectable={canWrite}
               selectedKeys={selectedKeys}
               onSelectionChange={setSelectedKeys}
+              rowClassName={(p) => {
+                const s = p.status.toLowerCase();
+                if (['failed', 'crashloopbackoff', 'imagepullbackoff', 'errimagepull', 'oomkilled', 'evicted', 'notready'].includes(s)) {
+                  return 'shadow-[inset_3px_0_0_hsl(var(--status-danger))]';
+                }
+                if (s === 'pending' || s === 'terminating') {
+                  return 'shadow-[inset_3px_0_0_hsl(var(--status-warning))]';
+                }
+                return undefined;
+              }}
               emptyIcon={<Box className="h-6 w-6 text-muted-foreground" />}
               emptyTitle={t('pods.emptyTitle')}
               emptyDescription={t('pods.emptyDescription')}

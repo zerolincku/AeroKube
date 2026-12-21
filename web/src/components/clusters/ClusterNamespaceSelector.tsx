@@ -5,6 +5,7 @@ import type { Cluster } from '@/api/modules/clusters';
 import type { ClusterNamespace } from '@/api/modules/namespaces';
 import { ROUTE_PATHS } from '@/config/paths';
 import { ALL_NAMESPACES } from '@/hooks/use-cluster-namespace-context';
+import { useHasGlobalScopeBar } from './TopNavScopeContext';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -19,6 +20,15 @@ export function ClusterNamespaceSelector({
   onNamespaceChange: (namespace: string) => void; onRefresh?: () => void; refreshing?: boolean;
 }) {
   const { t } = useTranslation();
+  const hasGlobalScopeBar = useHasGlobalScopeBar();
+  if (hasGlobalScopeBar) {
+    if (!onRefresh) return null;
+    return (
+      <Button variant="outline" size="sm" onClick={onRefresh} disabled={!selectedClusterId || !selectedNamespace || refreshing}>
+        <RefreshCw className={`mr-1.5 h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />{t('rbac.refresh')}
+      </Button>
+    );
+  }
   return (
     <div className="flex flex-wrap items-center gap-2.5">
       <div className="w-52">

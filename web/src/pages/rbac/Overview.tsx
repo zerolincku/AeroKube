@@ -23,6 +23,7 @@ import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { PodDetailSheet, type PodDetailTab } from '@/components/resource-actions/PodDetailSheet';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
 import { ClusterEnvBadge, ClusterKpiGrid, ClusterOnboardingCard } from '@/components/clusters/cluster-ui';
+import { useHasGlobalScopeBar } from '@/components/clusters/TopNavScopeContext';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -685,6 +686,7 @@ export default function Overview() {
   const persistedClusterId = useStore((s) => s.activeClusterId);
   const setActiveClusterContext = useStore((s) => s.setActiveClusterContext);
   const launchAiPrompt = useStore((s) => s.launchAiPrompt);
+  const hasGlobalScopeBar = useHasGlobalScopeBar();
 
   const canReadClusters = can(identity, 'clusters.read');
   const canWriteClusters = can(identity, 'clusters.write');
@@ -694,6 +696,7 @@ export default function Overview() {
 
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [scope, setScope] = useState<string>('');
+  const [allScopeAtClusterId, setAllScopeAtClusterId] = useState<string | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [telemetry, setTelemetry] = useState<SingleClusterTelemetry | null>(null);
   const [telemetryLoading, setTelemetryLoading] = useState(false);
@@ -708,13 +711,25 @@ export default function Overview() {
   const clusters = useMemo(() => clustersResult.data?.items ?? [], [clustersResult.data]);
   const enabledClusters = useMemo(() => clusters.filter((c) => c.enabled), [clusters]);
 
+  const persistedScopeKey = persistedClusterId || '__none__';
+  const defaultSingleCluster = useMemo(
+    () => (persistedClusterId && enabledClusters.some((c) => c.id === persistedClusterId)
+      ? enabledClusters.find((c) => c.id === persistedClusterId) ?? null
+      : enabledClusters.find((c) => c.status === 'ready') ?? enabledClusters[0] ?? null),
+    [persistedClusterId, enabledClusters],
+  );
+
   const effectiveScope = useMemo(() => {
+    if (hasGlobalScopeBar) {
+      if (allScopeAtClusterId !== null && allScopeAtClusterId === persistedScopeKey) {
+        return ALL_CLUSTERS_SCOPE;
+      }
+      return defaultSingleCluster ? defaultSingleCluster.id : ALL_CLUSTERS_SCOPE;
+    }
     if (scope === ALL_CLUSTERS_SCOPE) return ALL_CLUSTERS_SCOPE;
     if (scope && enabledClusters.some((c) => c.id === scope)) return scope;
-    if (persistedClusterId && enabledClusters.some((c) => c.id === persistedClusterId)) return persistedClusterId;
-    const firstCluster = enabledClusters.find((c) => c.status === 'ready') ?? enabledClusters[0];
-    return firstCluster ? firstCluster.id : ALL_CLUSTERS_SCOPE;
-  }, [scope, persistedClusterId, enabledClusters]);
+    return defaultSingleCluster ? defaultSingleCluster.id : ALL_CLUSTERS_SCOPE;
+  }, [hasGlobalScopeBar, allScopeAtClusterId, persistedScopeKey, defaultSingleCluster, scope, enabledClusters]);
 
   const activeCluster = useMemo(
     () => (effectiveScope === ALL_CLUSTERS_SCOPE ? null : enabledClusters.find((c) => c.id === effectiveScope) ?? null),
@@ -801,21 +816,48 @@ export default function Overview() {
           <div className="flex flex-wrap items-center gap-2">
             <AutoRefreshControl value={autoRefresh} onChange={setAutoRefresh} onRefresh={handleRefreshAll} />
             {enabledClusters.length > 0 && (
-              <Select value={effectiveScope} onValueChange={handleScopeChange}>
-                <SelectTrigger className="h-9 w-52 bg-background text-xs font-medium">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value={ALL_CLUSTERS_SCOPE} className="text-xs font-medium">
-                    {t('overview.allClusters', { count: clusters.length })}
-                  </SelectItem>
-                  {enabledClusters.map((c) => (
-                    <SelectItem key={c.id} value={c.id} className="text-xs">
-                      {c.name} ({c.code})
+              hasGlobalScopeBar ? (
+                <div className="inline-flex h-8 items-center rounded-lg border border-border/80 bg-muted/40 p-0.5 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setAllScopeAtClusterId(persistedScopeKey)}
+                    className={`h-7 rounded-md px-2.5 font-medium transition-colors ${
+                      effectiveScope === ALL_CLUSTERS_SCOPE
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {t('topNav.allClusters')} ({clusters.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAllScopeAtClusterId(null)}
+                    className={`h-7 rounded-md px-2.5 font-medium transition-colors ${
+                      effectiveScope !== ALL_CLUSTERS_SCOPE
+                        ? 'bg-card text-foreground shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {defaultSingleCluster?.code ?? enabledClusters[0]?.code}
+                  </button>
+                </div>
+              ) : (
+                <Select value={effectiveScope} onValueChange={handleScopeChange}>
+                  <SelectTrigger className="h-9 w-52 bg-background text-xs font-medium">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value={ALL_CLUSTERS_SCOPE} className="text-xs font-medium">
+                      {t('overview.allClusters', { count: clusters.length })}
                     </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                    {enabledClusters.map((c) => (
+                      <SelectItem key={c.id} value={c.id} className="text-xs">
+                        {c.name} ({c.code})
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              )
             )}
             <Button variant="outline" size="sm" onClick={handleRefreshAll} disabled={clustersResult.loading || telemetryLoading}>
               <RefreshCw className={`mr-1.5 h-4 w-4 ${clustersResult.loading || telemetryLoading ? 'animate-spin' : ''}`} />

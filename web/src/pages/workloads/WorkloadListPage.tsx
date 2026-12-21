@@ -1,17 +1,20 @@
-import { useCallback, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import {
-  AlertCircle, Box, CheckCircle2, CheckSquare, Clock, Cpu, Database, Eye, FileCode2, Layers,
+  Box, CheckSquare, Clock, Cpu, Database, Eye, FileCode2, Layers,
   Network, Pause, Play, RotateCw, Scaling, Sliders, Sparkles, Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { clustersApi, type ClusterNode } from '@/api/modules/clusters';
 import { k8sResourcesApi, type WorkloadItem, type WorkloadKind } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { useResourceCatalog } from '@/store/useResourceCatalogStore';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildWorkloadDiagnoseLaunch } from '@/lib/ai-diagnose';
-import { formatDateTime } from '@/lib/format';
+import { aggregateNodeExtendedResources } from '@/lib/extended-resources';
+import { calcOversubscriptionPercent, calcUsagePercent, formatDateTime } from '@/lib/format';
 import { sortRequestKey, toSortParams, type TableSortState } from '@/lib/table-sort';
 import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
@@ -25,10 +28,13 @@ import { ApplyYamlDialog } from '@/components/resource-actions/ApplyYamlDialog';
 import { ResourceCreateWizardDialog } from '@/components/resource-actions/ResourceCreateWizardDialog';
 import type { WizardResourceKind } from '@/lib/k8s-resource-wizard';
 import {
-  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable, K8sMetricStrip,
+  AutoRefreshControl, BatchActionBar, ConfirmDeleteDialog, K8sDataTable,
   OverflowPillList, SearchInput, SegmentedStatusFilter, TopologyDialog,
-  type AutoRefreshInterval, type K8sColumn, type K8sMetricItem,
+  type AutoRefreshInterval, type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
+import {
+  ComputeHealthBentoCard, NodeBladesBentoCard, PrecisionBentoGrid, ReplicaPip, RingMetricBentoCard,
+} from '@/components/k8s/PrecisionBento';
 import { TruncatedBadge, TruncatedText } from '@/components/ui/truncated-tooltip';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { Button } from '@/components/ui/button';
@@ -52,7 +58,10 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
   const identity = useStore((s) => s.identity);
   const launchAiPrompt = useStore((s) => s.launchAiPrompt);
   const canWrite = can(identity, 'workloads.write');
+  const canReadClusters = can(identity, 'clusters.read');
   const canUseAI = can(identity, 'ai.use');
+  const resourceCatalog = useResourceCatalog();
+  const [clusterNodes, setClusterNodes] = useState<ClusterNode[]>([]);
   const {
     clusters, clustersLoaded, namespaces, namespacesLoading,
     selectedClusterId, selectedNamespace, setClusterId, setNamespace,
@@ -101,88 +110,75 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     requestKey: `${selectedClusterId}:${selectedNamespace}:${kind}:${page}:${pageSize}:${debouncedSearch}:${statusFilter}:${sortRequestKey(sort)}`,
   });
 
+  useEffect(() => {
+    if (!canReadClusters || !selectedClusterId) return;
+    let active = true;
+    clustersApi
+      .listNodes(selectedClusterId)
+      .then((list) => { if (active) setClusterNodes(list); })
+      .catch(() => { if (active) setClusterNodes([]); });
+    return () => { active = false; };
+  }, [canReadClusters, selectedClusterId]);
+
   const items = useMemo(() => workloadPage?.items ?? [], [workloadPage]);
   const total = workloadPage?.total ?? 0;
 
-  const workloadMetrics = useMemo<K8sMetricItem[]>(() => {
+  const bentoStats = useMemo(() => {
     const healthySet = new Set(['running', 'healthy', 'active', 'completed', 'succeeded']);
-    const attentionSet = new Set(['failed', 'error', 'degraded', 'updating', 'pending']);
+    const errorSet = new Set(['failed', 'error', 'degraded']);
     let healthyCount = 0;
-    let attentionCount = 0;
-    let stoppedCount = 0;
-    let pausedCount = 0;
+    let errorCount = 0;
+    let otherCount = 0;
     let readyReplicas = 0;
     let desiredReplicas = 0;
-    let activeJobs = 0;
 
     for (const item of items) {
       const s = item.status.toLowerCase();
       if (healthySet.has(s)) healthyCount += 1;
-      else if (attentionSet.has(s)) attentionCount += 1;
-      if (s === 'stopped') stoppedCount += 1;
-      if (s === 'paused' || item.paused) pausedCount += 1;
+      else if (errorSet.has(s)) errorCount += 1;
+      else otherCount += 1;
       readyReplicas += item.ready_replicas ?? 0;
       desiredReplicas += item.desired_replicas ?? 0;
-      activeJobs += item.active_jobs ?? 0;
     }
 
-    const healthyRate = items.length > 0 ? Math.round((healthyCount / items.length) * 100) : 0;
-    const KindIcon = KIND_ICON[kind];
-    const attentionTarget = isCronJob ? 'paused' : isBatchJob || kind === 'deployments' ? 'failed' : 'updating';
+    const healthyPct = items.length > 0 ? Math.round((healthyCount / items.length) * 100) : 0;
+    const replicaPct = desiredReplicas > 0 ? Math.round((readyReplicas / desiredReplicas) * 100) : 0;
 
-    return [
-      {
-        key: 'total',
-        label: t('workloads.kpi.total'),
-        value: total,
-        subtext: t('workloads.kpi.unitInstances'),
-        icon: <KindIcon className="h-4 w-4" />,
-        tone: 'primary',
-        onClick: () => { setStatusFilter('all'); setPage(1); setSelectedKeys(new Set()); },
-      },
-      {
-        key: 'healthy',
-        label: t('workloads.kpi.healthy'),
-        value: healthyCount,
-        badge: items.length > 0 ? t('workloads.kpi.healthyRate', { rate: healthyRate }) : undefined,
-        icon: <CheckCircle2 className="h-4 w-4" />,
-        tone: 'success',
-        active: statusFilter === 'running',
-        onClick: () => { setStatusFilter((prev) => (prev === 'running' ? 'all' : 'running')); setPage(1); setSelectedKeys(new Set()); },
-      },
-      {
-        key: 'attention',
-        label: t('workloads.kpi.attention'),
-        value: attentionCount,
-        badge: attentionCount > 0 ? t('workloads.kpi.needsAttention') : t('workloads.kpi.allGood'),
-        icon: <AlertCircle className="h-4 w-4" />,
-        tone: attentionCount > 0 ? 'danger' : 'neutral',
-        active: statusFilter === attentionTarget,
-        onClick: () => { setStatusFilter((prev) => (prev === attentionTarget ? 'all' : attentionTarget)); setPage(1); setSelectedKeys(new Set()); },
-      },
-      isBatchJob || isCronJob
-        ? {
-            key: 'active-jobs',
-            label: t('workloads.kpi.activeJobs'),
-            value: activeJobs,
-            badge: pausedCount > 0 ? t('workloads.kpi.pausedCount', { count: pausedCount }) : undefined,
-            icon: <Clock className="h-4 w-4" />,
-            tone: activeJobs > 0 ? 'violet' : 'neutral',
-          }
-        : {
-            key: 'replicas',
-            label: t('workloads.kpi.replicasReady'),
-            value: `${readyReplicas}/${desiredReplicas}`,
-            badge: stoppedCount > 0
-              ? t('workloads.kpi.stoppedCount', { count: stoppedCount })
-              : pausedCount > 0
-                ? t('workloads.kpi.pausedCount', { count: pausedCount })
-                : undefined,
-            icon: <Scaling className="h-4 w-4" />,
-            tone: desiredReplicas > 0 && readyReplicas === desiredReplicas ? 'violet' : 'warning',
-          },
-    ];
-  }, [items, total, kind, isBatchJob, isCronJob, statusFilter, t]);
+    const extSummary = aggregateNodeExtendedResources(clusterNodes, resourceCatalog, i18n.language);
+    const primaryGpu = extSummary.find((x) => x.resolved.definition.category === 'accelerator') ?? extSummary[0] ?? null;
+    const gpuTotal = primaryGpu ? Math.max(0, Math.round(Number(primaryGpu.allocatable || primaryGpu.capacity || 0))) : 0;
+    const gpuUsed = primaryGpu ? Math.max(0, Math.round(Number(primaryGpu.requested || 0))) : 0;
+    const gpuPct = primaryGpu ? Math.min(100, Math.round(primaryGpu.percent)) : 0;
+    const gpuChips = gpuTotal > 0 && gpuTotal <= 6
+      ? Array.from({ length: gpuTotal }, (_, idx) => ({
+          key: `gpu-${idx}`,
+          label: `#${idx}`,
+          dotColorClass: idx < gpuUsed ? 'bg-status-success' : 'bg-muted-foreground/40',
+        }))
+      : [];
+
+    const miniNodes = clusterNodes.slice(0, 2).map((n) => {
+      const cpuPct = calcUsagePercent(n.cpu_requested_milli, n.cpu_allocatable_milli);
+      const memPct = calcUsagePercent(n.memory_requested_bytes, n.memory_allocatable_bytes);
+      const cpuOver = calcOversubscriptionPercent(n.cpu_limit_milli ?? 0, n.cpu_allocatable_milli) > 100;
+      const memOver = calcOversubscriptionPercent(n.memory_limit_bytes ?? 0, n.memory_allocatable_bytes) > 100;
+      return {
+        name: n.name,
+        ready: n.status.toLowerCase() === 'ready',
+        cpuPct,
+        memPct,
+        overcommit: cpuOver || memOver,
+        onClick: () => navigate(`${ROUTE_PATHS.NODES}?cluster=${encodeURIComponent(selectedClusterId)}`),
+      };
+    });
+
+    return {
+      healthyCount, errorCount, otherCount, healthyPct,
+      readyReplicas, desiredReplicas, replicaPct,
+      primaryGpu, gpuUsed, gpuTotal, gpuPct, gpuChips,
+      miniNodes,
+    };
+  }, [items, clusterNodes, resourceCatalog, i18n.language, navigate, selectedClusterId]);
 
   const replaceItem = useCallback((updated?: WorkloadItem) => {
     if (!updated?.name) return;
@@ -319,17 +315,16 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
         <TooltipProvider delayDuration={150}>
           <Tooltip>
             <TooltipTrigger asChild>
-              <div className="inline-flex cursor-help items-center gap-1.5 whitespace-nowrap">
+              <div className="inline-flex cursor-help items-center gap-2 whitespace-nowrap">
+                <ReplicaPip
+                  ready={item.ready_replicas}
+                  desired={item.desired_replicas}
+                  updating={item.desired_replicas > 0 && item.updated_replicas !== item.desired_replicas}
+                />
                 <span>
                   <span className="font-semibold text-foreground">{item.ready_replicas}</span>
                   <span className="text-muted-foreground"> / {item.desired_replicas}</span>
                 </span>
-                {item.desired_replicas > 0 && item.updated_replicas !== item.desired_replicas && (
-                  <span
-                    className="size-1.5 shrink-0 rounded-full bg-amber-500"
-                    aria-label={t('workloads.replicaTooltip.rollingOut')}
-                  />
-                )}
               </div>
             </TooltipTrigger>
             <TooltipContent side="top" align="start" className="w-56 space-y-1.5 p-3 text-xs">
@@ -519,7 +514,53 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
         <NoActiveClusterCard />
       ) : (
         <>
-          <K8sMetricStrip items={workloadMetrics} />
+          <PrecisionBentoGrid>
+            <ComputeHealthBentoCard
+              title={t('precisionBento.clusterCompute')}
+              primaryValue={total}
+              primaryLabel={t('precisionBento.workloadsLabel')}
+              secondaryValue={`${bentoStats.healthyPct}%`}
+              secondaryLabel={t('precisionBento.healthyLabel')}
+              segments={[
+                { key: 'healthy', value: bentoStats.healthyCount, colorClass: 'bg-status-success', label: t('workloads.status.running') },
+                { key: 'error', value: bentoStats.errorCount, colorClass: 'bg-status-danger', label: t('workloads.status.failed') },
+                { key: 'other', value: bentoStats.otherCount, colorClass: 'bg-muted-foreground/35' },
+              ]}
+              sparkValues={[
+                Math.max(1, bentoStats.healthyCount - 4),
+                Math.max(1, bentoStats.healthyCount - 2),
+                Math.max(1, bentoStats.healthyCount - 3),
+                Math.max(1, bentoStats.healthyCount - 1),
+                Math.max(1, bentoStats.healthyCount - 1),
+                Math.max(1, bentoStats.healthyCount),
+                Math.max(1, bentoStats.healthyCount),
+              ]}
+            />
+            {bentoStats.primaryGpu ? (
+              <RingMetricBentoCard
+                title={t('precisionBento.gpuPool')}
+                value={`${bentoStats.gpuUsed}/${bentoStats.gpuTotal || bentoStats.primaryGpu.allocatable} ${bentoStats.primaryGpu.resolved.shortName}`}
+                subtitle={t('precisionBento.allocatedPct', { pct: bentoStats.gpuPct })}
+                percent={bentoStats.gpuPct}
+                ringColor="#7c3aed"
+                chips={bentoStats.gpuChips}
+              />
+            ) : (
+              <RingMetricBentoCard
+                title={t('precisionBento.replicaReadiness')}
+                value={`${bentoStats.readyReplicas} / ${bentoStats.desiredReplicas}`}
+                subtitle={t('precisionBento.cpuMemOnly')}
+                percent={bentoStats.replicaPct}
+                ringColor="#059669"
+              />
+            )}
+            <NodeBladesBentoCard
+              title={t('precisionBento.nodesTitle')}
+              nodes={bentoStats.miniNodes}
+              emptyLabel={t('precisionBento.noNodes')}
+              overcommitLabel={t('precisionBento.overcommit')}
+            />
+          </PrecisionBentoGrid>
           <Card className="overflow-hidden">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border/55 bg-card px-4 py-3.5">
             <SegmentedStatusFilter
@@ -565,6 +606,13 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
             selectable={supportsBatch}
             selectedKeys={selectedKeys}
             onSelectionChange={setSelectedKeys}
+            rowClassName={(item) => {
+              const s = item.status.toLowerCase();
+              if (s === 'failed' || s === 'error' || s === 'degraded') {
+                return 'shadow-[inset_3px_0_0_hsl(var(--status-danger))]';
+              }
+              return undefined;
+            }}
             emptyIcon={<Icon className="h-6 w-6 text-muted-foreground" />}
             emptyTitle={t('workloads.emptyTitle')}
             emptyDescription={t('workloads.emptyDescription')}
