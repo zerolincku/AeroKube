@@ -25,7 +25,15 @@ export function createDarkXterm(): { term: Terminal; fit: FitAddon } {
   const term = new Terminal({
     cursorBlink: true, convertEol: true, fontSize: 13.5, lineHeight: 1.3,
     fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-    theme: { background: '#0b0d12', foreground: '#e4e4e7', cursor: '#34d399', selectionBackground: '#3f3f46' },
+    theme: {
+      background: '#0b0d12',
+      foreground: '#e4e4e7',
+      cursor: '#34d399',
+      selectionBackground: '#3f3f46',
+      scrollbarSliderBackground: 'rgba(161, 161, 170, 0.28)',
+      scrollbarSliderHoverBackground: 'rgba(161, 161, 170, 0.48)',
+      scrollbarSliderActiveBackground: 'rgba(161, 161, 170, 0.68)',
+    },
   });
   const fit = new FitAddon();
   term.loadAddon(fit);
@@ -117,13 +125,14 @@ export function useXtermSession({ mounted = true, reattachKey, initialBanner, on
       el.appendChild(term.element);
       reattached = true;
     }
+    const rafId = window.requestAnimationFrame(() => sendResize());
     const id = window.setTimeout(() => {
       sendResize();
       if (reattached) term?.focus();
     }, 50);
     const observer = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => sendResize()) : null;
     observer?.observe(el);
-    return () => { window.clearTimeout(id); observer?.disconnect(); };
+    return () => { window.cancelAnimationFrame(rafId); window.clearTimeout(id); observer?.disconnect(); };
   }, [mounted, containerEl, reattachKey, initialBanner, sendResize]);
 
   useEffect(() => () => {
@@ -162,6 +171,7 @@ export function useXtermSession({ mounted = true, reattachKey, initialBanner, on
 
     ws.onopen = () => {
       if (seqRef.current !== seq) { ws.close(); return; }
+      try { fitRef.current?.fit(); } catch { /* ignore layout race */ }
       opts.onOpen?.(ws, termRef.current);
       readyForResizeRef.current = true;
       setStatus('connected');

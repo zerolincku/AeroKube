@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { ChevronDown, ChevronUp, FolderUp, Minus, Play, Plug, Plus, Search, Unplug, X } from 'lucide-react';
 import { k8sResourcesApi, type PodContainerStatus } from '@/api/modules/k8sResources';
 import { useXtermSession, type PodShellOption } from './terminal-utils';
-import { PodTerminalSelectors, TerminalHeaderBar, TerminalModalDialog } from './TerminalChrome';
+import { PodTerminalSelectors, TerminalHeaderBar, TerminalModalDialog, TerminalViewport } from './TerminalChrome';
 import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
 export function PodXtermTerminal({
@@ -158,7 +158,7 @@ export function PodXtermTerminal({
         }
       />
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#10131b] px-3 py-1.5 text-xs">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-800 bg-[#10131b] px-3 py-1.5 text-xs">
         <form
           className="flex min-w-[220px] flex-1 items-center gap-1.5"
           onSubmit={(e) => {
@@ -191,7 +191,7 @@ export function PodXtermTerminal({
         )}
       </div>
 
-      <div ref={containerRef} className="min-h-0 w-full flex-1 bg-[#0b0d12] p-2.5" />
+      <TerminalViewport containerRef={containerRef} />
 
       <RemoteFileManagerDialog
         open={fileManagerOpen}

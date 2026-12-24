@@ -305,4 +305,49 @@
     .aero-scroll::-webkit-scrollbar-thumb:hover {
         background-color: hsl(var(--muted-foreground) / 0.45);
     }
+
+    /* Slim scrollbar for dark-surface terminals and log viewers (independent of light/dark UI theme) */
+    .aero-scroll-dark {
+        scrollbar-width: thin;
+        scrollbar-color: rgb(161 161 170 / 0.3) transparent;
+    }
+    .aero-scroll-dark::-webkit-scrollbar {
+        width: 5px;
+        height: 5px;
+    }
+    .aero-scroll-dark::-webkit-scrollbar-track {
+        background: transparent;
+    }
+    .aero-scroll-dark::-webkit-scrollbar-thumb {
+        background-color: rgb(161 161 170 / 0.3);
+        border-radius: 9999px;
+    }
+    .aero-scroll-dark::-webkit-scrollbar-thumb:hover {
+        background-color: rgb(161 161 170 / 0.5);
+    }
+
+    /* Slim vertical scrollbar & clean sizing for xterm.js v6 terminals */
+    .aero-xterm .xterm {
+        width: 100%;
+        height: 100%;
+    }
+    .aero-xterm .xterm .xterm-viewport {
+        overflow-y: hidden !important;
+        background-color: transparent !important;
+    }
+    .aero-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical {
+        width: 10px !important;
+        background: transparent !important;
+    }
+    .aero-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider {
+        width: 5px !important;
+        left: auto !important;
+        right: 2px !important;
+        border-radius: 9999px;
+        transition: width 120ms ease, background-color 120ms ease;
+    }
+    .aero-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
+    .aero-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
+        width: 6px !important;
+    }
 }

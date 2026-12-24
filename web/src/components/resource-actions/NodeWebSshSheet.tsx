@@ -8,7 +8,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { useXtermSession } from './terminal-utils';
-import { TerminalHeaderBar, TerminalModalDialog } from './TerminalChrome';
+import { TerminalHeaderBar, TerminalModalDialog, TerminalViewport } from './TerminalChrome';
 import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
 const SAVED_SECRET_MASK = '************';
@@ -186,7 +186,7 @@ function NodeWebSshModal({ clusterId, node, onClose }: { clusterId: string; node
       />
 
       {showAuthPanel ? (
-        <div className="flex flex-1 items-center justify-center overflow-y-auto p-6">
+        <div className="aero-scroll-dark flex flex-1 items-center justify-center overflow-y-auto p-6">
           <form className="w-full max-w-md space-y-4 rounded-xl border border-zinc-800 bg-[#141720] p-6 shadow-xl" onSubmit={(e) => { e.preventDefault(); handleConnect(); }}>
             <div className="space-y-1">
               <h3 className="flex items-center gap-2 font-mono text-sm font-semibold text-zinc-100">
@@ -334,7 +334,7 @@ function NodeWebSshModal({ clusterId, node, onClose }: { clusterId: string; node
           </form>
         </div>
       ) : (
-        <div ref={containerRef} className="min-h-0 w-full flex-1 bg-[#0b0d12] p-2.5" />
+        <TerminalViewport containerRef={containerRef} />
       )}
 
       <RemoteFileManagerDialog

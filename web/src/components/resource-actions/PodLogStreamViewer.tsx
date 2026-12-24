@@ -761,7 +761,7 @@ export function PodLogStreamViewer({
           const el = scrollBoxRef.current;
           if (el && el.scrollHeight - el.scrollTop - el.clientHeight > 48 && autoScroll) setAutoScroll(false);
         }}
-        className={`${fullscreen ? 'min-h-0 flex-1' : 'max-h-[480px] min-h-[280px]'} overflow-auto overscroll-contain rounded-lg border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100`}
+        className={`${fullscreen ? 'min-h-0 flex-1' : 'max-h-[480px] min-h-[280px]'} aero-scroll-dark overflow-auto overscroll-contain rounded-lg border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100`}
       >
         {loading && !followLogs ? <div className="text-zinc-400">{t('rbac.loading')}</div>
           : indexedLines.rows.length === 0 ? <div className="text-zinc-400">{followLogs && (streamState === 'connecting' || streamState === 'reconnecting') ? t('pods.terminal.status.connecting') : t('pods.logs.empty')}</div>

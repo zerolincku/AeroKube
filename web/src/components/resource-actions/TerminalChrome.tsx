@@ -39,7 +39,7 @@ export function TerminalModalDialog({
           onOpenAutoFocus={onOpenAutoFocus}
           className={`fixed inset-0 z-50 flex flex-col overflow-hidden bg-[#0b0d12] text-zinc-100 shadow-2xl outline-none ${
             fullscreen
-              ? 'h-screen w-screen rounded-none border-0'
+              ? 'h-dvh w-screen rounded-none border-0'
               : 'm-auto h-[86vh] w-[94vw] max-w-6xl rounded-xl border border-zinc-800'
           }`}
         >
@@ -85,6 +85,27 @@ export function TerminalHeaderBar({
           </button>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Keeps outer visual padding separate from the xterm mount element.
+ * FitAddon reads parentElement's border-box height/width without subtracting its padding,
+ * so mounting xterm directly on a padded container overflows and clips the bottom row.
+ */
+export function TerminalViewport({
+  containerRef,
+}: {
+  containerRef: (el: HTMLDivElement | null) => void;
+}) {
+  return (
+    <div className="flex min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#0b0d12] p-2.5">
+      <div
+        ref={containerRef}
+        data-slot="terminal-viewport"
+        className="aero-xterm min-h-0 w-full flex-1 overflow-hidden"
+      />
     </div>
   );
 }

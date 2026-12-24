@@ -239,6 +239,12 @@ describe('Terminal modal layering inside Radix Sheet', () => {
     expect(onSessionClose).not.toHaveBeenCalled();
 
     const sshDialog = screen.getByRole('dialog');
+    const viewport = sshDialog.querySelector('[data-slot="terminal-viewport"]');
+    expect(viewport).not.toBeNull();
+    expect(viewport?.className).toContain('aero-xterm');
+    expect(viewport?.className).not.toMatch(/\bp-\d/);
+    expect(viewport?.parentElement?.className).toContain('p-2.5');
+
     await user.click(within(sshDialog).getByRole('button', { name: /Cancel/i }));
     expect(onSessionClose).toHaveBeenCalledWith(false);
     expect(MockWebSocket.instances[0].closed).toBe(true);

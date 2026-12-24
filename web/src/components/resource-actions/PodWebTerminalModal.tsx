@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { FolderUp, Minus, Plug, Plus, RotateCw, Unplug } from 'lucide-react';
 import { k8sResourcesApi, type PodContainerStatus } from '@/api/modules/k8sResources';
 import { useXtermSession, type PodShellOption } from './terminal-utils';
-import { filterExecutableContainers, PodTerminalSelectors, TerminalHeaderBar, TerminalModalDialog } from './TerminalChrome';
+import { filterExecutableContainers, PodTerminalSelectors, TerminalHeaderBar, TerminalModalDialog, TerminalViewport } from './TerminalChrome';
 import { RemoteFileManagerDialog } from './RemoteFileManagerDialog';
 
 export function PodWebTerminalModal({
@@ -155,7 +155,7 @@ function PodWebTerminalBody({
           </>
         }
       />
-      <div ref={containerRef} className="min-h-0 w-full flex-1 bg-[#0b0d12] p-2.5" />
+      <TerminalViewport containerRef={containerRef} />
 
       <RemoteFileManagerDialog
         open={fileManagerOpen} onOpenChange={setFileManagerOpen}
