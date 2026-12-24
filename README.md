@@ -11,10 +11,11 @@
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-Multi--Cluster-326CE5?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18%20%2B%20PGMQ-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![MCP](https://img.shields.io/badge/MCP-78%20Tools-7C3AED)](./docs/ai-agent架构与接口设计.md)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](./LICENSE)
 
 English | [简体中文](./README-zh.md)
 
-[Features](#features) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Tech Stack](#tech-stack) · [Documentation](#documentation)
+[Features](#features) · [Screenshots](#screenshots) · [Architecture](#architecture) · [Quick Start](#quick-start) · [Tech Stack](#tech-stack) · [Documentation](#documentation) · [License](#license)
 
 </div>
 
@@ -141,3 +142,9 @@ make sqlc             # Regenerate sqlc database code
 - [AI Agent Architecture & Design (ZH)](./docs/ai-agent架构与接口设计.md)
 - [RBAC Operations Guide (ZH)](./docs/RBAC接口与运维.md)
 - [HTTP Request Examples (`http/`)](./http/) — ready-to-run `.http` collections for REST Client / JetBrains HTTP Client
+
+## License
+
+Copyright (c) 2026 zerolinck (`zerolinck@foxmail.com`).
+
+This project is licensed under the **GNU Affero General Public License v3.0 (AGPL-3.0)** — see the [LICENSE](./LICENSE) file for details.

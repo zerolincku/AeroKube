@@ -11,10 +11,11 @@
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-Multi--Cluster-326CE5?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
 [![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18%20%2B%20PGMQ-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![MCP](https://img.shields.io/badge/MCP-78%20Tools-7C3AED)](./docs/ai-agent架构与接口设计.md)
+[![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](./LICENSE)
 
 [English](./README.md) | 简体中文
 
-[核心特性](#核心特性) · [界面预览](#界面预览) · [系统架构](#系统架构) · [快速开始](#快速开始) · [技术栈](#技术栈) · [文档与参考](#文档与参考)
+[核心特性](#核心特性) · [界面预览](#界面预览) · [系统架构](#系统架构) · [快速开始](#快速开始) · [技术栈](#技术栈) · [文档与参考](#文档与参考) · [开源协议](#开源协议)
 
 </div>
 
@@ -154,3 +155,9 @@ http/           可直接执行的 HTTP 联调请求集合
 - [AI Agent 架构与接口设计](./docs/ai-agent架构与接口设计.md)
 - [RBAC 接口与运维说明](./docs/RBAC接口与运维.md)
 - [HTTP 联调示例集合（`http/`）](./http/)（支持 VS Code REST Client / JetBrains HTTP Client）
+
+## 开源协议
+
+Copyright (c) 2026 zerolinck (`zerolinck@foxmail.com`).
+
+本项目基于 **GNU Affero General Public License v3.0 (AGPL-3.0)** 协议开源，完整条款请参见 [LICENSE](./LICENSE)。
