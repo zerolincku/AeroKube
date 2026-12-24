@@ -4,6 +4,7 @@ import { toast } from 'sonner';
 import { k8sResourcesApi, type TopologyNode, type WorkloadKind } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { formatDateTime } from '@/lib/format';
 import { Badge } from '@/components/ui/badge';
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '@/components/ui/sheet';
@@ -150,6 +151,7 @@ export function TopologyNodeInspectorSheet({
   customObject?: { crdName: string; version?: string; objectName: string }; isRoot?: boolean; onClose: () => void;
 }) {
   const [nestedPod, setNestedPod] = useState<{ name: string; namespace: string } | null>(null);
+  useCloseOnAiOpen(Boolean(node && clusterId), onClose);
   if (!node || !clusterId) return null;
 
   const ns = node.namespace || defaultNamespace;

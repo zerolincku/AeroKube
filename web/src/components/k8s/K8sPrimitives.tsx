@@ -10,6 +10,7 @@ import { formatDateTime } from '@/lib/format';
 import { cn } from '@/lib/utils';
 import { compareTableSortValues, type TableSortState } from '@/lib/table-sort';
 import { useHasGlobalScopeBar } from '@/components/clusters/TopNavScopeContext';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { ActionMenu, ActionMenuItem, ActionMenuSeparator } from '@/components/ActionMenu';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -656,6 +657,7 @@ export function YamlDetailSheet<D extends { yaml: string }>({
   onOpenChange: (open: boolean) => void; onSaved?: () => void;
 }) {
   const { t } = useTranslation();
+  useCloseOnAiOpen(open, () => onOpenChange(false));
   const [detail, setDetail] = useState<D | null>(null);
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -785,6 +787,7 @@ export function TopologyDialog({
   onClose: () => void; onInspectPod: (podName: string, podNs?: string) => void;
 }) {
   const { t } = useTranslation();
+  useCloseOnAiOpen(open, onClose);
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose(); }}>
       <DialogContent className="w-[95vw] max-w-7xl overflow-hidden sm:max-w-7xl">

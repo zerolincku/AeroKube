@@ -15,6 +15,7 @@ import { PageHeader, ErrorNotice } from '@/components/rbac/shared';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { LineNumberedYamlEditor } from '@/components/resource-actions/YamlEditorWithDiff';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
@@ -61,6 +62,7 @@ export function HelmReleasesPage() {
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
 
   const [inspectTarget, setInspectTarget] = useState<{ namespace: string; name: string } | null>(null);
+  useCloseOnAiOpen(Boolean(inspectTarget), () => setInspectTarget(null));
   const [detail, setDetail] = useState<HelmReleaseDetail | null>(null);
   const [history, setHistory] = useState<HelmReleaseRevisionItem[]>([]);
   const [detailLoading, setDetailLoading] = useState(false);

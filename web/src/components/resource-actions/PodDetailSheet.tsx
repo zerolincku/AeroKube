@@ -14,6 +14,7 @@ import { can } from '@/api/modules/rbac';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildPodDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { useStore } from '@/store/useStore';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { formatBytes, formatCPUMilli, formatDateTime } from '@/lib/format';
 import { EventsListPanel, K8sAnnotationsSection, K8sLabelsSection, QuickActionButton, TopologyDialog } from '@/components/k8s/K8sPrimitives';
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -52,6 +53,7 @@ export function PodDetailSheet({
   initialTab?: PodDetailTab; onOpenChange: (open: boolean) => void;
   onUpdated?: () => void;
 }) {
+  useCloseOnAiOpen(open, () => onOpenChange(false));
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full overflow-x-hidden overflow-y-auto sm:max-w-[min(52rem,calc(100vw-2rem))]">

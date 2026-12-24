@@ -16,6 +16,7 @@ import {
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { ALL_NAMESPACES } from '@/hooks/use-cluster-namespace-context';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
   calcOversubscriptionPercent, calcUsagePercent, formatBytes, formatCPUMilli,
@@ -1403,6 +1404,7 @@ function NodeDetailBody({
 
 export function NodeDetailSheet(props: NodeDetailSheetProps) {
   const { open, clusterId, nodeName, onOpenChange } = props;
+  useCloseOnAiOpen(open, () => onOpenChange(false));
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full overflow-x-hidden overflow-y-auto sm:max-w-[min(48rem,calc(100vw-2rem))]">

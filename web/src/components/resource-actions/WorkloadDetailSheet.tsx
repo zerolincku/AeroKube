@@ -12,6 +12,7 @@ import {
 } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { buildWorkloadDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatDateTime } from '@/lib/format';
 import { buildDisplayDiffRows, computeLineDiff } from '@/lib/line-diff';
@@ -55,6 +56,7 @@ export function WorkloadDetailSheet({
   onOpenPodLogs: (podName: string) => void;
   onUpdated?: () => void;
 }) {
+  useCloseOnAiOpen(open, () => onOpenChange(false));
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full overflow-x-hidden overflow-y-auto sm:max-w-4xl">

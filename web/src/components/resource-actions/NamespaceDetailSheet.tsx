@@ -11,6 +11,7 @@ import {
 import { k8sResourcesApi, type K8sEventItem } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import { ROUTE_PATHS } from '@/config/paths';
 import { buildNamespaceDiagnoseLaunch } from '@/lib/ai-diagnose';
@@ -586,6 +587,7 @@ export function NamespaceDetailSheet({
   onUpdated?: () => void;
   onNavigate?: (path: string) => void;
 }) {
+  useCloseOnAiOpen(Boolean(open && namespaceName), () => onOpenChange(false));
   if (!namespaceName) return null;
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>

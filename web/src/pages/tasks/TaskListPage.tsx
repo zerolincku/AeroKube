@@ -11,6 +11,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from '
 import { StatusBadge } from '@/components/ui/status-badge';
 import { ServerPaginationBar } from '@/components/ui/data-table-pagination';
 import { formatDateTime } from '@/lib/format';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 
@@ -28,6 +29,7 @@ export default function TaskListPage() {
   const debouncedSearch = useDebouncedValue(search, 250);
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
   const [selectedTask, setSelectedTask] = useState<AsyncTask | null>(null);
+  useCloseOnAiOpen(Boolean(selectedTask), () => setSelectedTask(null));
 
   const fetcher = useCallback(
     () => tasksApi.list({ page, page_size: pageSize, status: statusFilter === 'all' ? undefined : statusFilter, search: debouncedSearch.trim() || undefined }),

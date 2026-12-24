@@ -18,6 +18,7 @@ export interface AISlice {
   aiActiveSessionId: string | null;
   aiSelectedMode: AIExecutionMode;
   aiPendingLaunch: AIQuickLaunchRequest | null;
+  aiOpenSeq: number;
   setAiViewMode: (mode: AIAssistantViewMode) => void;
   setAiActiveSessionId: (id: string | null) => void;
   setAiSelectedMode: (mode: AIExecutionMode) => void;
@@ -32,13 +33,18 @@ export const createAISlice: StateCreator<AISlice, [], [], AISlice> = (set) => ({
   aiActiveSessionId: null,
   aiSelectedMode: 'approval',
   aiPendingLaunch: null,
-  setAiViewMode: (aiViewMode) => set({ aiViewMode }),
+  aiOpenSeq: 0,
+  setAiViewMode: (aiViewMode) => set((state) => ({
+    aiViewMode,
+    aiOpenSeq: aiViewMode === 'minimized' ? state.aiOpenSeq : state.aiOpenSeq + 1,
+  })),
   setAiActiveSessionId: (aiActiveSessionId) => set({ aiActiveSessionId }),
   setAiSelectedMode: (aiSelectedMode) => set({ aiSelectedMode }),
-  launchAiPrompt: (req) => set({
+  launchAiPrompt: (req) => set((state) => ({
     aiViewMode: 'drawer',
     aiSelectedMode: req.mode ?? 'read_only',
     aiPendingLaunch: { ...req, id: nextLaunchSeq++ },
-  }),
+    aiOpenSeq: state.aiOpenSeq + 1,
+  })),
   clearAiPendingLaunch: () => set({ aiPendingLaunch: null }),
 });

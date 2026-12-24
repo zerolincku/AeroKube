@@ -19,6 +19,7 @@ import { PodDetailSheet } from '@/components/resource-actions/PodDetailSheet';
 import { LineNumberedYamlEditor } from '@/components/resource-actions/YamlEditorWithDiff';
 import { ClusterNamespaceSelector, NoActiveClusterCard } from '@/components/clusters/ClusterNamespaceSelector';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { useFetchData } from '@/hooks/use-fetch-data';
 import {
@@ -182,6 +183,7 @@ export default function CRDListPage() {
   const [autoRefresh, setAutoRefresh] = useState<AutoRefreshInterval>('off');
 
   const [inspectCRDTarget, setInspectCRDTarget] = useState<CRDItem | null>(null);
+  useCloseOnAiOpen(Boolean(inspectCRDTarget), () => setInspectCRDTarget(null));
   const [crdDetail, setCrdDetail] = useState<CRDDetail | null>(null);
   const [crdDetailLoading, setCrdDetailLoading] = useState(false);
   const [crdDetailError, setCrdDetailError] = useState<string | null>(null);

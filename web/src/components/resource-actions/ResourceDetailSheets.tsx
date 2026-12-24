@@ -18,6 +18,7 @@ import {
 import { can } from '@/api/modules/rbac';
 import { ROUTE_PATHS } from '@/config/paths';
 import { useStore } from '@/store/useStore';
+import { useCloseOnAiOpen } from '@/hooks/use-close-on-ai-open';
 import { buildResourceDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { formatBytes, formatDateTime } from '@/lib/format';
 import { EventsListPanel, K8sAnnotationsSection, K8sLabelsSection, QuickActionButton } from '@/components/k8s/K8sPrimitives';
@@ -477,6 +478,7 @@ export function ResourceDetailSheet({
   open: boolean; clusterId: string; target: InspectResourceTarget | null; canRevealSecret: boolean;
   onOpenChange: (open: boolean) => void; onUpdated?: () => void;
 }) {
+  useCloseOnAiOpen(open, () => onOpenChange(false));
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
       <SheetContent className="w-full overflow-x-hidden overflow-y-auto sm:max-w-3xl">
