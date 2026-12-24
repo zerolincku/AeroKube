@@ -51,6 +51,10 @@ English | [简体中文](./README-zh.md)
 | :---: | :---: |
 | ![Deployments](./docs/screenshots/deployments.png) | ![Nodes Blade View](./docs/screenshots/nodes.png) |
 
+| Resource Topology Graph | Interactive Pod Web Terminal |
+| :---: | :---: |
+| ![Resource Topology Graph](./docs/screenshots/topology.png) | ![Pod Web Terminal](./docs/screenshots/terminal.png) |
+
 | Pods & Diagnostics | Built-in AI Ops Assistant |
 | :---: | :---: |
 | ![Pods & Diagnostics](./docs/screenshots/pods.png) | ![AI Ops Assistant](./docs/screenshots/ai-ops.png) |

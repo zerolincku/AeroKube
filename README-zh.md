@@ -51,6 +51,10 @@
 | :---: | :---: |
 | ![Deployments](./docs/screenshots/deployments.png) | ![Nodes Blade View](./docs/screenshots/nodes.png) |
 
+| 资源拓扑图（Resource Topology） | 容器 Web 终端（Web Terminal） |
+| :---: | :---: |
+| ![Resource Topology Graph](./docs/screenshots/topology.png) | ![Pod Web Terminal](./docs/screenshots/terminal.png) |
+
 | 容器组与实时诊断（Pods） | 内置 AI 自主运维助手（AI Ops） |
 | :---: | :---: |
 | ![Pods & Diagnostics](./docs/screenshots/pods.png) | ![AI Ops Assistant](./docs/screenshots/ai-ops.png) |
