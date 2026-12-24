@@ -103,7 +103,7 @@ export function TruncatedText({
               type="button"
               onClick={onClick}
               className={cn(
-                'block max-w-full truncate text-left',
+                'block max-w-full cursor-pointer truncate text-left text-primary transition-colors hover:text-primary/80 hover:underline',
                 mono && 'font-mono',
                 className,
               )}

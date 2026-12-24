@@ -2,25 +2,42 @@
 
 [English](./README.md) | 简体中文
 
-> 云原生多集群容器管理平台 —— 与 `aero-cloud` 私有云一脉相承的企业级容器底座。
+> 云原生多集群容器与异构算力管理平台 —— 与 `aero-cloud` 私有云一脉相承的企业级容器底座。
 
-`AeroKube` 定位为面向企业私有化与混合云场景的轻量、高可靠云原生容器平台（对标 KubeSphere / DaoCloud DCE）。项目沿用 `aero-cloud` 的工程规范与双模式交付架构，并基于最新的 `go-template` 与 `react-template` 构建控制面底座，开箱自带完整的服务端 RBAC 用户/角色/权限/会话管理、操作审计、PostgreSQL + PGMQ 异步消息队列、分布式锁与现代化云管控制台。
+`AeroKube` 定位为面向企业私有化与混合云场景的轻量、高可靠云原生容器平台。基于 `Go 1.27`、`Gin`、`pgx/v5`、`sqlc`、`PostgreSQL 18 + PGMQ` 与 `React 19.3 + Vite 8 + Tailwind CSS 4` 构建，提供多集群全生命周期纳管、异构 GPU / 加速卡槽位可视化、集群与命名空间级数据权限 RBAC、内置 78 工具 MCP Server 与一体化 AI 自主运维助手，以及独立容器 / Go 单二进制双模式交付。
+
+![AeroKube Platform Overview](./docs/screenshots/overview.png)
+
+## 界面预览
+
+| 工作负载与 GPU 算力池（Workloads） | 节点刀片视图与异构加速卡槽位矩阵（Nodes） |
+| :---: | :---: |
+| ![Deployments](./docs/screenshots/deployments.png) | ![Nodes Blade View](./docs/screenshots/nodes.png) |
+
+| 容器组与实时诊断（Pods） | 内置 AI 自主运维助手（AI Ops） |
+| :---: | :---: |
+| ![Pods & Diagnostics](./docs/screenshots/pods.png) | ![AI Ops Assistant](./docs/screenshots/ai-ops.png) |
+
+| Obsidian 暗色主题（Dark Mode） | 极简控制台登录页（Sign-in） |
+| :---: | :---: |
+| ![Obsidian Dark Mode](./docs/screenshots/deployments-dark.png) | ![Console Sign-in](./docs/screenshots/login.png) |
 
 ## 核心架构与特性
 
 ```mermaid
 flowchart LR
-    UI["AeroKube Web 控制台"] --> API["AeroKube Server (Gin)"]
+    UI["AeroKube Web 控制台"] --> API["AeroKube Server (Gin + MCP + AI Agent)"]
     API --> PG["PostgreSQL 18 + PGMQ"]
     API --> CACHE["PG TTL Cache / Redis"]
     API --> QUEUE["TaskQueue / Outbox"]
-    QUEUE --> K8S["多集群 Kubernetes / KubeAgent"]
+    API --> K8S["多集群 Kubernetes / WebSSH / Pod Exec"]
 ```
 
-- **高可靠 Go 控制面**：基于 `Go 1.27`、`Gin`、`pgx/v5`、`sqlc`、`golang-migrate` 构建，通过 `.go-arch-lint.yml` 强制保障清晰的架构分层。
-- **开箱即用的企业级鉴权与审计**：内置真实服务端会话（Bearer Opaque Token）、细粒度 RBAC 角色权限控制、乐观锁并发保护、账号锁定保护与完整操作审计日志；预留集群侧 Agent `Token` 独立纳管通道。
-- **原生异步编排能力**：默认内置基于 PostgreSQL 的 TTL 缓存、事务级/租约级分布式锁（`pkg/lock`）、`PGMQ` 消息队列（`pkg/queue`）与事务性 Outbox 发布器（`pkg/outbox`），亦可按配置无缝切换至 Redis / RabbitMQ。
-- **双模式现代化控制台（`web/`）**：基于 `React 19.3`、`TypeScript 6`、`Vite 8`、`Tailwind CSS 4` 与 `Radix UI` 打造，支持中英双语切换、暗色模式、`Cmd/Ctrl + K` 全局快捷指令面板；支持 **Caddy 独立容器部署** 与 **Go 单二进制内嵌发布（`make build-embed-ui`）**。
+- **多集群全栈 Kubernetes 运维**：覆盖集群纳管与健康诊断、节点 WebSSH（TOFU 指纹校验）/ 宿主机文件浏览 / 排空预检、命名空间配额与 PSA 准入、全类型工作负载与 Pod 实时日志/终端/临时调试容器/端口转发/拓扑图、表单创建向导与多文档 YAML Apply、网络与 Gateway API、存储与卷快照、K8s RBAC、准入治理、Helm Releases 与 CRD 扩展。
+- **异构算力与扩展资源全链路可视化**：内置 48+ 国内外主流异构资源目录（NVIDIA、AMD、华为昇腾、HAMi vGPU、RDMA、SR-IOV、Multus、大页内存等），贯通节点刀片槽位矩阵、工作负载 GPU 池、Pod 占用透出与命名空间配额管理。
+- **内置 MCP Server 与一体化 AI 运维助手**：暴露按当前用户 RBAC 动态裁剪的 78 个 MCP 运维工具（`/api/v1/mcp`），进程内集成 AI 自主运维助手，支持一键只读故障诊断、SSE 流式执行、写操作内联审批与全链路 AI 审计标记。
+- **高可靠 Go 控制面与原生异步编排**：通过 `.go-arch-lint.yml` 强制保障架构分层；内置服务端不透明会话、集群/命名空间数据域 RBAC、账号锁定保护与完整操作审计，以及基于 PostgreSQL 的 TTL 缓存（`pkg/cache`）、分布式锁（`pkg/lock`）、`PGMQ` 队列（`pkg/queue`）与事务性 Outbox（`pkg/outbox`），支持无缝切换 Redis / RabbitMQ。
+- **现代化 Precision 控制台（`web/`）**：采用顶部导航 + 全局集群/命名空间作用域栏设计，提供 Pearl 浅色与 Obsidian 暗色双主题、中英双语切换、`Cmd/Ctrl + K` 全局搜索与服务端跨页排序；支持 **Caddy 独立容器部署（`make web-up`）** 与 **Go 单二进制内嵌发布（`make build-embed-ui`）**。
 
 ## 环境要求
 

@@ -152,7 +152,7 @@ export default function NamespaceListPage() {
       header: <LabelWithTooltip label={t('namespaces.columns.name')} tooltip={t('namespaces.columns.nameHelp')} />, headClassName: 'min-w-[200px]',
       render: (ns) => (
         <>
-          <button type="button" onClick={() => setDetailTargetName(ns.name)} className="text-left font-mono font-medium hover:text-primary hover:underline">{ns.name}</button>
+          <button type="button" onClick={() => setDetailTargetName(ns.name)} className="cursor-pointer text-left font-mono font-medium text-primary hover:text-primary/80 hover:underline">{ns.name}</button>
           {(ns.display_name || ns.description) && <TruncatedText text={[ns.display_name, ns.description].filter(Boolean).join(' · ')} className="mt-0.5 max-w-[260px] text-xs text-muted-foreground" />}
         </>
       ),

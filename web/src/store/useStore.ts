@@ -25,12 +25,12 @@ const createStore: StateCreator<AppState, [], [], AppState> = (set, get, api) =>
 export const useStore = create<AppState>()(
   persist(createStore, {
     name: 'aero-kube-ui',
-    version: 2,
+    version: 3,
     storage: createJSONStorage(() => localStorage),
     migrate: (persisted, version) => {
       const state = (persisted as Record<string, unknown> | null) ?? {};
-      if (version < 2 && state.themeColor === 'blue') {
-        return { ...state, themeColor: 'zinc' };
+      if (version < 3 && state.themeColor === 'zinc') {
+        return { ...state, themeColor: 'blue' };
       }
       return state;
     },

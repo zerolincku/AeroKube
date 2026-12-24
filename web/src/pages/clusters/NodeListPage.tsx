@@ -260,7 +260,7 @@ export default function NodeListPage() {
         <>
           <button
             type="button"
-            className="block max-w-full text-left font-mono font-medium hover:text-primary hover:underline"
+            className="block max-w-full cursor-pointer text-left font-mono font-medium text-primary hover:text-primary/80 hover:underline"
             onClick={() => setDetailTargetName(node.name)}
           >
             <TruncatedText text={node.name} mono className="font-medium" />
@@ -549,7 +549,7 @@ export default function NodeListPage() {
                   onClick={() => setViewMode('table')}
                   aria-label={t('precisionBento.tableView')}
                   aria-pressed={viewMode === 'table'}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === 'table' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === 'table' ? 'bg-card text-primary shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
                 >
                   <List className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{t('precisionBento.tableView')}</span>
@@ -559,7 +559,7 @@ export default function NodeListPage() {
                   onClick={() => setViewMode('blades')}
                   aria-label={t('precisionBento.bladeView')}
                   aria-pressed={viewMode === 'blades'}
-                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === 'blades' ? 'bg-card text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                  className={`inline-flex h-7 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors ${viewMode === 'blades' ? 'bg-card text-primary shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
                 >
                   <LayoutGrid className="h-3.5 w-3.5" />
                   <span className="hidden sm:inline">{t('precisionBento.bladeView')}</span>
@@ -603,7 +603,7 @@ export default function NodeListPage() {
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-2">
-                              <button type="button" onClick={() => setDetailTargetName(n.name)} className="truncate font-mono text-[15px] font-semibold text-foreground hover:underline">
+                              <button type="button" onClick={() => setDetailTargetName(n.name)} className="cursor-pointer truncate font-mono text-[15px] font-semibold text-primary hover:text-primary/80 hover:underline">
                                 {n.name}
                               </button>
                               {n.roles.map((r) => (

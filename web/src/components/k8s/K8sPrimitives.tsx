@@ -148,23 +148,23 @@ export function K8sDataTable<T>({
               const sortable = Boolean(c.sortKey);
               const active = sortable && sortState?.key === c.sortKey;
               return (
-                <TableHead key={i} className={c.headClassName}>
+                <TableHead key={i} className={cn(minWidth.includes('table-fixed') && 'overflow-hidden', c.headClassName)}>
                   {sortable && c.sortKey ? (
                     <button
                       type="button"
                       onClick={() => toggleSort(c.sortKey!)}
                       className={cn(
-                        'inline-flex items-center gap-1 text-left font-medium transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded',
+                        'inline-flex max-w-full min-w-0 items-center gap-1 text-left font-medium transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded',
                         active && 'text-foreground',
                       )}
                     >
-                      <span>{c.header}</span>
+                      <span className="truncate">{c.header}</span>
                       {active && sortState?.dir === 'asc' ? (
-                        <ArrowUp className="h-3.5 w-3.5 text-primary" />
+                        <ArrowUp className="h-3.5 w-3.5 shrink-0 text-primary" />
                       ) : active && sortState?.dir === 'desc' ? (
-                        <ArrowDown className="h-3.5 w-3.5 text-primary" />
+                        <ArrowDown className="h-3.5 w-3.5 shrink-0 text-primary" />
                       ) : (
-                        <ArrowUpDown className="h-3.5 w-3.5 opacity-45" />
+                        <ArrowUpDown className="h-3.5 w-3.5 shrink-0 opacity-45" />
                       )}
                     </button>
                   ) : (

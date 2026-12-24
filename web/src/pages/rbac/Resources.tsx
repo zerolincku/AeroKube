@@ -154,7 +154,7 @@ function PermissionsCatalog({
                       <div className="space-y-1.5">
                         <div className="flex items-start justify-between gap-2">
                           <Link
-                            className="text-sm font-medium leading-snug text-foreground hover:text-primary hover:underline"
+                            className="text-sm font-medium leading-snug text-primary hover:text-primary/80 hover:underline"
                             to={`/rbac/permissions/${item.id}`}
                           >
                             {item.name}
@@ -287,7 +287,7 @@ export default function Resources({ kind }: { kind: Kind }) {
                 return (
                   <TableRow key={item.id} className="block lg:table-row">
                     <TableCell className="block h-auto break-all pt-4 font-medium whitespace-normal lg:table-cell lg:h-[var(--ui-table-row-height)] lg:py-2">
-                      <Link className="text-foreground hover:text-primary hover:underline" to={`/rbac/${kind}/${item.id}`}>
+                      <Link className="text-primary hover:text-primary/80 hover:underline" to={`/rbac/${kind}/${item.id}`}>
                         {'username' in item ? item.display_name || item.username : item.name}
                       </Link>
                       {builtin && <span className="ml-2 rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">{t('rbac.builtin')}</span>}

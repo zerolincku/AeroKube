@@ -133,7 +133,7 @@ export default function ClusterListPage() {
       render: (c) => (
         <div className="flex min-w-0 flex-col gap-0.5">
           <div className="flex min-w-0 items-center gap-2">
-            <Link to={`${ROUTE_PATHS.CLUSTERS}/${c.id}`} className="truncate font-semibold hover:text-primary hover:underline">{c.name}</Link>
+            <Link to={`${ROUTE_PATHS.CLUSTERS}/${c.id}`} className="truncate font-semibold text-primary hover:text-primary/80 hover:underline">{c.name}</Link>
             <ClusterEnvBadge environment={c.environment} />
           </div>
           <span className="truncate font-mono text-xs text-muted-foreground">{c.code}{c.region ? ` · ${c.region}` : ''}</span>

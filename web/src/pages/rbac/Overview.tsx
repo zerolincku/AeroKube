@@ -284,7 +284,7 @@ function SingleClusterOverview({
             <div className="flex flex-wrap items-start justify-between gap-4">
               <div className="min-w-0 space-y-1.5">
                 <div className="flex flex-wrap items-center gap-2">
-                  <Link to={`${ROUTE_PATHS.CLUSTERS}/${cluster.id}`} className="text-base font-semibold hover:text-primary hover:underline">
+                  <Link to={`${ROUTE_PATHS.CLUSTERS}/${cluster.id}`} className="text-base font-semibold text-primary hover:text-primary/80 hover:underline">
                     {cluster.name}
                   </Link>
                   <ClusterEnvBadge environment={cluster.environment} />
@@ -444,7 +444,7 @@ function SingleClusterOverview({
                             <button
                               type="button"
                               onClick={() => onInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })}
-                              className="max-w-full truncate font-mono font-medium text-foreground hover:text-primary hover:underline"
+                              className="max-w-full cursor-pointer truncate font-mono font-medium text-primary hover:text-primary/80 hover:underline"
                             >
                               {pod.name}
                             </button>
@@ -598,7 +598,7 @@ function MultiClusterOverview({
                     <div key={cluster.id} className="flex flex-col gap-3 px-5 py-3.5 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0 flex-1 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <Link to={`${ROUTE_PATHS.CLUSTERS}/${cluster.id}`} className="truncate text-sm font-semibold hover:text-primary hover:underline">
+                          <Link to={`${ROUTE_PATHS.CLUSTERS}/${cluster.id}`} className="truncate text-sm font-semibold text-primary hover:text-primary/80 hover:underline">
                             {cluster.name}
                           </Link>
                           <ClusterEnvBadge environment={cluster.environment} />

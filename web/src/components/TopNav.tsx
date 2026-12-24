@@ -262,7 +262,7 @@ export function TopNav() {
                                 {cluster.code}{cluster.kubernetes_version ? ` · ${cluster.kubernetes_version}` : ''}
                               </div>
                             </div>
-                            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
+                            {selected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
                           </DropdownMenuItem>
                         );
                       })}
@@ -302,7 +302,7 @@ export function TopNav() {
                             className="flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-xs"
                           >
                             <span className="font-medium text-foreground">{t('workloads.allNamespaces')}</span>
-                            {effectiveNamespace === ALL_NAMESPACES && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
+                            {effectiveNamespace === ALL_NAMESPACES && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
                           </DropdownMenuItem>
                           {namespaces.length > 0 && <DropdownMenuSeparator />}
                           {namespaces.map((ns) => {
@@ -317,7 +317,7 @@ export function TopNav() {
                                   <div className="truncate font-mono text-foreground">{ns.name}</div>
                                   {ns.display_name && <div className="truncate text-[10px] text-muted-foreground">{ns.display_name}</div>}
                                 </div>
-                                {selected && <Check className="h-3.5 w-3.5 shrink-0 text-foreground" />}
+                                {selected && <Check className="h-3.5 w-3.5 shrink-0 text-primary" />}
                               </DropdownMenuItem>
                             );
                           })}
@@ -394,10 +394,10 @@ export function TopNav() {
             {navTabs.map((entry) => {
               const active = isTabActive(entry);
               const baseCls = cn(
-                'relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-3 text-[13px] transition-colors outline-none focus:outline-none focus-visible:outline-none focus-visible:text-foreground',
+                'relative inline-flex h-full shrink-0 items-center gap-1 whitespace-nowrap px-3 text-[13px] transition-colors outline-none focus:outline-none focus-visible:outline-none focus-visible:text-primary',
                 active
-                  ? 'font-semibold text-foreground after:absolute after:inset-x-2.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-foreground'
-                  : 'font-normal text-muted-foreground hover:text-foreground focus-visible:after:absolute focus-visible:after:inset-x-2.5 focus-visible:after:bottom-0 focus-visible:after:h-[2px] focus-visible:after:rounded-full focus-visible:after:bg-foreground/30',
+                  ? 'font-semibold text-primary after:absolute after:inset-x-2.5 after:bottom-0 after:h-[2px] after:rounded-full after:bg-primary'
+                  : 'font-normal text-muted-foreground hover:text-primary focus-visible:after:absolute focus-visible:after:inset-x-2.5 focus-visible:after:bottom-0 focus-visible:after:h-[2px] focus-visible:after:rounded-full focus-visible:after:bg-primary/35',
               );
 
               // Single visible route -> render directly as a clean link (also keeps single-permission RBAC tests crisp)
@@ -447,13 +447,13 @@ export function TopNav() {
                               asChild
                               className={cn(
                                 'flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs',
-                                itemActive && 'bg-accent font-medium text-foreground',
+                                itemActive && 'bg-primary/10 font-medium text-primary',
                               )}
                             >
                               <Link to={route.path}>
-                                <Icon className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground', itemActive && 'text-foreground')} />
+                                <Icon className={cn('h-3.5 w-3.5 shrink-0 text-muted-foreground', itemActive && 'text-primary')} />
                                 <span className="flex-1 truncate">{getRouteLabel(route)}</span>
-                                {itemActive && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-foreground" />}
+                                {itemActive && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />}
                               </Link>
                             </DropdownMenuItem>
                           );
@@ -494,7 +494,7 @@ export function TopNav() {
                       className={cn(
                         'flex items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors',
                         itemActive
-                          ? 'bg-accent font-medium text-foreground'
+                          ? 'bg-primary/10 font-medium text-primary'
                           : 'text-muted-foreground hover:bg-accent/60 hover:text-foreground',
                       )}
                     >

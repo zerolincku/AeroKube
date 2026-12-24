@@ -6,5 +6,5 @@ export const APP_CONFIG = {
     en: 'AeroKube Container Platform',
     zhCN: 'AeroKube 容器云平台',
   },
-  defaultThemeColor: 'zinc' as ThemeColor,
+  defaultThemeColor: 'blue' as ThemeColor,
 } as const;

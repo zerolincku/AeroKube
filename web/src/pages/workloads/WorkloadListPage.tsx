@@ -273,7 +273,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     {
       header: t('workloads.columns.name'), headClassName: isCronJob || isBatchJob ? 'w-[17%]' : 'w-[20%]',
       sortKey: 'name', sortValue: (i) => i.name,
-      render: (item) => <TruncatedText text={item.name} mono onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })} className="font-semibold text-foreground transition-colors hover:text-primary hover:underline" />,
+      render: (item) => <TruncatedText text={item.name} mono onClick={() => setDetailTarget({ name: item.name, namespace: item.namespace })} className="font-semibold" />,
     },
     {
       header: t('workloads.columns.namespace'), headClassName: 'w-[11.5%]',

@@ -401,7 +401,7 @@ export default function PodListPage() {
       sortKey: 'name', sortValue: (p) => p.name,
       render: (pod) => (
         <>
-          <TruncatedText text={pod.name} mono onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })} className="font-semibold text-foreground transition-colors hover:text-primary hover:underline" />
+          <TruncatedText text={pod.name} mono onClick={() => setInspectPod({ name: pod.name, namespace: pod.namespace, tab: 'info' })} className="font-semibold" />
           {pod.owner_kind && pod.owner_name && <TruncatedText text={`${pod.owner_kind}/${pod.owner_name}`} mono className="mt-0.5 text-[11px] text-muted-foreground" />}
         </>
       ),

@@ -380,7 +380,7 @@ export default function ClusterDetailPage() {
         <>
           <button
             type="button"
-            className="text-left font-mono font-medium hover:text-primary hover:underline"
+            className="cursor-pointer text-left font-mono font-medium text-primary hover:text-primary/80 hover:underline"
             onClick={() => setDetailNodeName(n.name)}
           >
             {n.name}

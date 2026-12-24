@@ -2,16 +2,33 @@
 
 English | [简体中文](./README-zh.md)
 
-> Cloud-native multi-cluster container management platform — sister platform to `aero-cloud`.
+> Cloud-native multi-cluster Kubernetes & heterogeneous GPU container management platform — sister platform to `aero-cloud`.
 
-`AeroKube` is a lightweight, enterprise-ready Kubernetes & container management platform built for private and hybrid clouds. It inherits `aero-cloud`'s engineering discipline and dual-mode UI delivery while adopting the latest `go-template` and `react-template` foundations: Go 1.27, Gin, `pgx/v5`, `sqlc`, PostgreSQL 18 + `PGMQ`, distributed locks, server-verified RBAC & audit logging, and a modern React 19.3 + Vite 8 + Tailwind CSS 4 console.
+`AeroKube` is a lightweight, enterprise-ready Kubernetes & container management platform built for private and hybrid clouds. Built on `Go 1.27`, `Gin`, `pgx/v5`, `sqlc`, `PostgreSQL 18 + PGMQ`, and a `React 19.3 + Vite 8 + Tailwind CSS 4` console, it delivers multi-cluster lifecycle management, heterogeneous GPU/accelerator observability, server-verified RBAC with cluster/namespace data scopes, an in-process AI Autonomous Ops Agent powered by a 78-tool MCP server, and dual-mode UI delivery (Caddy container or single Go binary).
+
+![AeroKube Platform Overview](./docs/screenshots/overview.png)
 
 ## Key Capabilities
 
-- **Clean Go Control Plane**: Built with `Go 1.27`, `Gin`, `pgx/v5`, `sqlc`, and `golang-migrate`, strictly enforced by `.go-arch-lint.yml`.
-- **Enterprise RBAC & Audit Logging**: Server-side opaque Bearer sessions, fine-grained permission guards, optimistic concurrency (`version`), login lockout protection, and full audit trails, plus a dedicated `Token` channel convention for cluster agents.
-- **Built-in Async Runtime Primitives**: PostgreSQL-backed TTL cache (`pkg/cache`), advisory & lease locks (`pkg/lock`), `PGMQ` task queues & topic pub/sub (`pkg/queue`), and transactional outbox (`pkg/outbox`), with optional Redis and RabbitMQ providers.
-- **Dual-Mode Web Console (`web/`)**: Powered by `React 19.3`, `TypeScript 6`, `Vite 8`, `Tailwind CSS 4`, and `Radix UI` with `en` / `zh-CN` i18n, dark mode, and `Cmd/Ctrl + K` command palette. Deploy standalone via Caddy (`make web-up`) or embedded into a single Go binary (`make build-embed-ui`).
+- **Multi-Cluster & Full Kubernetes Lifecycle**: Manage Clusters (AES-256-GCM encrypted KubeConfig, diagnostics, events), Nodes (WebSSH with HostKey TOFU, host file browser, cordon/drain preflight), Namespaces (ResourceQuotas, LimitRanges, PSA), Workloads & Pods (Web Terminal, live log streaming, ephemeral debug containers, port-forward, topology graph, visual creation wizard & multi-doc YAML apply), Network & Gateway API, Storage & VolumeSnapshots, K8s RBAC, Governance Webhooks, Helm Releases, and CRDs.
+- **Heterogeneous GPU & Accelerator Observability**: Persisted 48+ extended resource catalog (NVIDIA, AMD, Ascend, HAMi vGPU, RDMA, SR-IOV, Multus, Hugepages, etc.) surfaced end-to-end across Node Blade slot matrices, Workload GPU pools, Pod allocations, and Namespace quotas.
+- **Built-in AI Autonomous Ops & MCP Server**: Streamable HTTP MCP Server (`/api/v1/mcp`) exposing 78 RBAC-scoped operational tools with risk annotations, paired with an in-process AI Ops Agent supporting one-click read-only diagnosis, SSE streaming runs, inline write approvals, and AI audit tagging.
+- **Clean Go Control Plane & Native Async Primitives**: Enforced by `.go-arch-lint.yml`, featuring server-side opaque Bearer sessions, cluster/namespace data-scope RBAC, login lockout & audit logs, plus PostgreSQL-backed TTL cache (`pkg/cache`), distributed locks (`pkg/lock`), `PGMQ` queues (`pkg/queue`), and transactional outbox (`pkg/outbox`) with optional Redis / RabbitMQ providers.
+- **Precision Web Console (`web/`)**: Top-nav Pearl (Light) & Obsidian (Dark) precision UI with global cluster/namespace scope bar, `en` / `zh-CN` i18n, `Cmd/Ctrl + K` command palette, and server-side sorting. Deploy standalone via Caddy (`make web-up`) or embedded into a single Go binary (`make build-embed-ui`).
+
+## Screenshots
+
+| Workloads & GPU Pool Telemetry | Nodes Blade View & Accelerator Slot Matrix |
+| :---: | :---: |
+| ![Deployments](./docs/screenshots/deployments.png) | ![Nodes Blade View](./docs/screenshots/nodes.png) |
+
+| Pods & Diagnostics | Built-in AI Ops Assistant |
+| :---: | :---: |
+| ![Pods & Diagnostics](./docs/screenshots/pods.png) | ![AI Ops Assistant](./docs/screenshots/ai-ops.png) |
+
+| Obsidian Dark Mode | Minimalist Console Sign-in |
+| :---: | :---: |
+| ![Obsidian Dark Mode](./docs/screenshots/deployments-dark.png) | ![Console Sign-in](./docs/screenshots/login.png) |
 
 ## Prerequisites
 
