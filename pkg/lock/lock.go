@@ -1,19 +1,12 @@
-// Package lock 提供 PostgreSQL 分布式锁实现。
+// Package lock 提供 PostgreSQL 分布式锁与进程内租约锁实现。
 package lock
 
 import (
-	"cmp"
 	"context"
-	"crypto/rand"
-	"encoding/hex"
+	"database/sql"
 	"errors"
-	"fmt"
-	"os"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 const (
@@ -40,11 +33,35 @@ type DistributedLock interface {
 	Unlock(ctx context.Context, lease Lease) error
 }
 
+// Row 抽象单行扫描接口。
+type Row interface {
+	Scan(dest ...any) error
+}
+
+// RowQuerier 抽象单行查询能力（由 *sql.Tx 或测试桩实现）。
+type RowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) Row
+}
+
+type sqlTxRowQuerier struct{ tx *sql.Tx }
+
+func (a sqlTxRowQuerier) QueryRowContext(ctx context.Context, query string, args ...any) Row {
+	return a.tx.QueryRowContext(ctx, query, args...)
+}
+
+// SQLTxRowQuerier 将 *sql.Tx 适配为 RowQuerier。
+func SQLTxRowQuerier(tx *sql.Tx) RowQuerier {
+	if tx == nil {
+		return nil
+	}
+	return sqlTxRowQuerier{tx: tx}
+}
+
 // TxAdvisoryLocker 使用 PostgreSQL 事务级 advisory lock 实现短临界区互斥。
-type TxAdvisoryLocker struct{ tx pgx.Tx }
+type TxAdvisoryLocker struct{ tx RowQuerier }
 
 // NewTxAdvisoryLocker 创建事务级 advisory lock 管理器。
-func NewTxAdvisoryLocker(tx pgx.Tx) *TxAdvisoryLocker { return &TxAdvisoryLocker{tx: tx} }
+func NewTxAdvisoryLocker(tx RowQuerier) *TxAdvisoryLocker { return &TxAdvisoryLocker{tx: tx} }
 
 // TryLock 尝试获取事务级 advisory lock，锁会在事务提交或回滚时自动释放。
 func (l *TxAdvisoryLocker) TryLock(ctx context.Context, key string) (bool, error) {
@@ -55,45 +72,33 @@ func (l *TxAdvisoryLocker) TryLock(ctx context.Context, key string) (bool, error
 		return false, errors.New("advisory lock tx is required")
 	}
 	var locked bool
-	err := l.tx.QueryRow(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0))", key).Scan(&locked)
+	err := l.tx.QueryRowContext(ctx, "SELECT pg_try_advisory_xact_lock(hashtextextended($1::text, 0))", key).Scan(&locked)
 	return locked, err
 }
 
-// LeaseLocker 使用数据库租约表实现可续期分布式锁。
+// LeaseLocker 使用 PostgreSQL 租约表实现可续期分布式锁。
 type LeaseLocker struct {
-	pool  *pgxpool.Pool
+	db    *sql.DB
 	owner string
 }
 
 // NewLeaseLocker 创建租约锁管理器。
-func NewLeaseLocker(pool *pgxpool.Pool, owner string) *LeaseLocker {
-	if owner = strings.TrimSpace(owner); owner == "" {
-		host, _ := os.Hostname()
-		var b [8]byte
-		_, _ = rand.Read(b[:])
-		owner = fmt.Sprintf("%s:%d:%s", cmp.Or(strings.TrimSpace(host), "unknown"), os.Getpid(), hex.EncodeToString(b[:]))
-	}
-	return &LeaseLocker{pool: pool, owner: owner}
+func NewLeaseLocker(db *sql.DB, owner string) *LeaseLocker {
+	return &LeaseLocker{db: db, owner: resolveDefaultOwner(owner)}
 }
 
 func (l *LeaseLocker) validate(name, owner string, checkToken bool, token int64, checkTTL bool, ttl time.Duration) error {
-	switch {
-	case checkTTL && ttl <= 0:
-		return errors.New("lock ttl must be greater than 0")
-	case strings.TrimSpace(name) == "":
-		return errors.New("lock name is required")
-	case strings.TrimSpace(owner) == "":
-		return errors.New("lock owner is required")
-	case checkToken && token <= 0:
-		return errors.New("lock fencing token must be greater than 0")
-	case l == nil || l.pool == nil:
+	if err := validateLeaseArgs(name, owner, checkToken, token, checkTTL, ttl); err != nil {
+		return err
+	}
+	if l == nil || l.db == nil {
 		return errors.New("lock pool is required")
 	}
 	return nil
 }
 
-func scanOptional(row pgx.Row, dest ...any) (bool, error) {
-	if err := row.Scan(dest...); errors.Is(err, pgx.ErrNoRows) {
+func scanOptional(row *sql.Row, dest ...any) (bool, error) {
+	if err := row.Scan(dest...); errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	} else if err != nil {
 		return false, err
@@ -110,7 +115,7 @@ func (l *LeaseLocker) TryLock(ctx context.Context, name string, ttl time.Duratio
 		return nil, false, err
 	}
 	var lease Lease
-	ok, err := scanOptional(l.pool.QueryRow(ctx, sqlTryLock, name, l.owner, ttlMillisecondsCeil(ttl)), &lease.Name, &lease.Owner, &lease.FencingToken, &lease.ExpiresAt)
+	ok, err := scanOptional(l.db.QueryRowContext(ctx, sqlTryLock, name, l.owner, ttlMillisecondsCeil(ttl)), &lease.Name, &lease.Owner, &lease.FencingToken, &lease.ExpiresAt)
 	if !ok || err != nil {
 		return nil, false, err
 	}
@@ -123,7 +128,7 @@ func (l *LeaseLocker) Renew(ctx context.Context, lease Lease, ttl time.Duration)
 		return false, err
 	}
 	var token int64
-	ok, err := scanOptional(l.pool.QueryRow(ctx, sqlRenew, ttlMillisecondsCeil(ttl), lease.Name, lease.Owner, lease.FencingToken), &token)
+	ok, err := scanOptional(l.db.QueryRowContext(ctx, sqlRenew, ttlMillisecondsCeil(ttl), lease.Name, lease.Owner, lease.FencingToken), &token)
 	return ok && token == lease.FencingToken, err
 }
 
@@ -133,7 +138,7 @@ func (l *LeaseLocker) Unlock(ctx context.Context, lease Lease) error {
 		return err
 	}
 	var released bool
-	if err := l.pool.QueryRow(ctx, sqlUnlock, lease.Name, lease.Owner, lease.FencingToken).Scan(&released); err != nil {
+	if err := l.db.QueryRowContext(ctx, sqlUnlock, lease.Name, lease.Owner, lease.FencingToken).Scan(&released); err != nil {
 		return err
 	}
 	if !released {

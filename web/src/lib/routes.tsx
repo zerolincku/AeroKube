@@ -3,7 +3,7 @@ import type React from 'react';
 import {
   LayoutDashboard, Server, HardDrive, FolderGit2, Layers, Database, Cpu, CheckSquare,
   Clock, Box, Network, Globe, FileCode2, LockKeyhole, HardDriveDownload, Layers3,
-  Puzzle, Users, ShieldCheck, KeyRound, ScrollText, Settings, ListChecks, UserRound,
+  Puzzle, Users, ShieldCheck, KeyRound, ScrollText, Settings, UserRound,
   Activity, Scale, ShieldAlert, GitBranch, HardDriveUpload, Camera, Disc, Shield,
   Route, Share2, Lock, Gauge, Landmark, Package,
   type LucideIcon,
@@ -57,7 +57,6 @@ export const navRoutes: RouteConfig[] = [
   { path: '/clusters/:clusterId', label: 'Cluster Details', labelKey: 'clusters.detailNav', permission: 'clusters.read', hidden: true, parentPath: '/clusters', component: lazy(() => import('@/pages/clusters/ClusterDetailPage')) },
   { path: '/', label: 'Platform Overview', labelKey: 'app.overview', group: 'workspace', icon: LayoutDashboard, component: lazy(() => import('@/pages/rbac/Overview')) },
   { path: '/events', label: 'Cluster Events', labelKey: 'eventsCenter.nav', group: 'workspace', icon: Activity, permission: 'clusters.read', component: lazyNamed(() => import('@/pages/events/ClusterEventsPage'), 'ClusterEventsPage') },
-  { path: '/tasks', label: 'Task center', labelKey: 'tasks.nav', group: 'workspace', icon: ListChecks, permission: 'clusters.read', component: lazy(() => import('@/pages/tasks/TaskListPage')) },
   { path: '/clusters', label: 'Clusters', labelKey: 'clusters.nav', group: 'infra', icon: Server, permission: 'clusters.read', component: lazy(() => import('@/pages/clusters/ClusterListPage')) },
   { path: '/nodes', label: 'Node', labelKey: 'nodes.nav', group: 'infra', icon: HardDrive, permission: 'clusters.read', component: lazy(() => import('@/pages/clusters/NodeListPage')) },
   { path: '/namespaces', label: 'Namespaces', labelKey: 'namespaces.nav', group: 'infra', icon: FolderGit2, permission: 'namespaces.read', component: lazy(() => import('@/pages/namespaces/NamespaceListPage')) },

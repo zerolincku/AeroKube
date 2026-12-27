@@ -1,4 +1,4 @@
-import { apiClient, SKIP_ERR } from '@/api/client';
+import { apiClient, SKIP_ERR, TRANSFER_TIMEOUT } from '@/api/client';
 import type { Page } from '@/api/modules/rbac';
 import { toYamlBody, type K8sEventItem, type ResourceYAMLInput } from './k8s/types';
 import type {
@@ -216,7 +216,10 @@ export const clustersApi = {
     apiClient.put<ClusterNodeDetail>(nUrl(cid, node, '/yaml'), toYamlBody(yaml, dryRun), SKIP_ERR),
   cordonNode: (cid: string, node: string, unschedulable: boolean) => apiClient.put<ClusterNode>(nUrl(cid, node, '/cordon'), { unschedulable }, SKIP_ERR),
   previewNodeDrain: (cid: string, node: string) => apiClient.get<NodeDrainPreview>(nUrl(cid, node, '/drain-preview'), SKIP_ERR),
-  drainNode: (cid: string, node: string, input: NodeDrainInput) => apiClient.post<NodeDrainResult>(nUrl(cid, node, '/drain'), input, SKIP_ERR),
+  drainNode: (cid: string, node: string, input: NodeDrainInput) => {
+    const timeoutMs = Math.max((input.timeout_seconds ?? 60) + 30, 90) * 1000;
+    return apiClient.post<NodeDrainResult>(nUrl(cid, node, '/drain'), input, { ...SKIP_ERR, timeout: timeoutMs });
+  },
   updateNodeMetadata: (cid: string, node: string, input: NodeMetadataInput) => apiClient.patch<ClusterNode>(nUrl(cid, node, '/metadata'), input, SKIP_ERR),
   getNodeSSHProfile: (cid: string, node: string) => apiClient.get<NodeSSHProfile>(nUrl(cid, node, '/ssh/profile'), SKIP_ERR),
   deleteNodeSSHProfile: (cid: string, node: string) => apiClient.delete<{ deleted: boolean }>(nUrl(cid, node, '/ssh/profile'), SKIP_ERR),
@@ -225,7 +228,7 @@ export const clustersApi = {
   uploadNodeSSHFile: (cid: string, node: string, destDir: string, file: File, onProgress?: (p: number) => void) =>
     apiClient.upload<RemoteFileUploadResult>(nUrl(cid, node, '/ssh/files/upload'), { path: destDir }, file, onProgress),
   downloadNodeSSHFile: (cid: string, node: string, path: string) =>
-    apiClient.get<Blob>(nUrl(cid, node, '/ssh/files/download'), { params: { path }, responseType: 'blob', ...SKIP_ERR }),
+    apiClient.get<Blob>(nUrl(cid, node, '/ssh/files/download'), { params: { path }, responseType: 'blob', timeout: TRANSFER_TIMEOUT, ...SKIP_ERR }),
   mkdirNodeSSH: (cid: string, node: string, path: string) =>
     apiClient.post<RemoteFileActionResult>(nUrl(cid, node, '/ssh/files/mkdir'), { path }, SKIP_ERR),
   deleteNodeSSHFile: (cid: string, node: string, path: string) =>
@@ -239,5 +242,5 @@ export const clustersApi = {
   archiveNodeSSHDownloadUrl: (cid: string, node: string, path: string) =>
     `/api/v1${nUrl(cid, node, '/ssh/files/archive')}?path=${enc(path)}`,
   downloadNodeSSHArchive: (cid: string, node: string, path: string) =>
-    apiClient.get<Blob>(nUrl(cid, node, '/ssh/files/archive'), { params: { path }, responseType: 'blob', ...SKIP_ERR }),
+    apiClient.get<Blob>(nUrl(cid, node, '/ssh/files/archive'), { params: { path }, responseType: 'blob', timeout: TRANSFER_TIMEOUT, ...SKIP_ERR }),
 };

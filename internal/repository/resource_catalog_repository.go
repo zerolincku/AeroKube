@@ -5,12 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
+	"aero-kube/internal/database"
 	"aero-kube/internal/model"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // 扩展资源目录仓储哨兵错误。
@@ -22,20 +20,20 @@ var (
 const resourceCatalogCols = `id, resource_key, match_type, display_name, display_name_zh, short_name, category, vendor, unit, value_format, display_mode, color_tone, quota_key, node_label_keys, description, sort_order, builtin, enabled, version, created_at, updated_at`
 
 // ResourceCatalogRepository 封装 extended_resource_definitions 表的持久化操作。
-type ResourceCatalogRepository struct{ pool *pgxpool.Pool }
+type ResourceCatalogRepository struct{ pool *database.DB }
 
 // NewResourceCatalogRepository 创建扩展资源目录仓储实例。
-func NewResourceCatalogRepository(pool *pgxpool.Pool) *ResourceCatalogRepository {
+func NewResourceCatalogRepository(pool *database.DB) *ResourceCatalogRepository {
 	return &ResourceCatalogRepository{pool: pool}
 }
 
-func scanResourceDef(row pgx.Row) (model.ExtendedResourceDefinition, error) {
+func scanResourceDef(row database.Row) (model.ExtendedResourceDefinition, error) {
 	var d model.ExtendedResourceDefinition
 	err := row.Scan(
 		&d.ID, &d.ResourceKey, &d.MatchType, &d.DisplayName, &d.DisplayNameZh, &d.ShortName,
 		&d.Category, &d.Vendor, &d.Unit, &d.ValueFormat, &d.DisplayMode, &d.ColorTone,
-		&d.QuotaKey, &d.NodeLabelKeys, &d.Description, &d.SortOrder, &d.Builtin, &d.Enabled,
-		&d.Version, &d.CreatedAt, &d.UpdatedAt,
+		&d.QuotaKey, database.ScanStringSlice(&d.NodeLabelKeys), &d.Description, &d.SortOrder, &d.Builtin, &d.Enabled,
+		&d.Version, database.ScanTime(&d.CreatedAt), database.ScanTime(&d.UpdatedAt),
 	)
 	if d.NodeLabelKeys == nil {
 		d.NodeLabelKeys = []string{}
@@ -43,12 +41,11 @@ func scanResourceDef(row pgx.Row) (model.ExtendedResourceDefinition, error) {
 	return d, err
 }
 
-func mapResourceCatalogPGError(err error) error {
+func mapResourceCatalogErr(err error) error {
 	if err == nil {
 		return nil
 	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == "23505" {
+	if database.IsUniqueViolation(err) {
 		return ErrResourceCatalogConflict
 	}
 	return err
@@ -74,12 +71,12 @@ func (r *ResourceCatalogRepository) List(ctx context.Context, q model.ExtendedRe
 		idx := len(args)
 		where = append(where, fmt.Sprintf("(LOWER(resource_key) LIKE $%d OR LOWER(display_name) LIKE $%d OR LOWER(display_name_zh) LIKE $%d OR LOWER(short_name) LIKE $%d OR LOWER(vendor) LIKE $%d)", idx, idx, idx, idx, idx))
 	}
-	sql := "SELECT " + resourceCatalogCols + " FROM extended_resource_definitions"
+	sqlStr := "SELECT " + resourceCatalogCols + " FROM extended_resource_definitions"
 	if len(where) > 0 {
-		sql += " WHERE " + strings.Join(where, " AND ")
+		sqlStr += " WHERE " + strings.Join(where, " AND ")
 	}
-	sql += " ORDER BY sort_order ASC, resource_key ASC"
-	return queryRows(ctx, r.pool, sql, scanResourceDef, args...)
+	sqlStr += " ORDER BY sort_order ASC, resource_key ASC"
+	return queryRows(ctx, r.pool, sqlStr, scanResourceDef, args...)
 }
 
 // GetByID 根据 ID 查询单条扩展资源配置记录。
@@ -95,28 +92,25 @@ func (r *ResourceCatalogRepository) Create(ctx context.Context, def model.Extend
 	if r == nil || r.pool == nil {
 		return model.ExtendedResourceDefinition{}, errNilPool
 	}
-	return withTx(ctx, r.pool, func(tx pgx.Tx) (model.ExtendedResourceDefinition, error) {
-		labels := def.NodeLabelKeys
-		if labels == nil {
-			labels = []string{}
-		}
+	return withTx(ctx, r.pool, func(tx *database.Tx) (model.ExtendedResourceDefinition, error) {
+		now := dbTime(tx, time.Now().UTC())
 		created, err := queryOne(ctx, tx, `
 			INSERT INTO extended_resource_definitions (
 				id, resource_key, match_type, display_name, display_name_zh, short_name,
 				category, vendor, unit, value_format, display_mode, color_tone,
-				quota_key, node_label_keys, description, sort_order, builtin, enabled, version
+				quota_key, node_label_keys, description, sort_order, builtin, enabled, version, created_at, updated_at
 			) VALUES (
 				$1, $2, $3, $4, $5, $6,
 				$7, $8, $9, $10, $11, $12,
-				$13, $14, $15, $16, $17, $18, 1
+				$13, $14, $15, $16, $17, $18, 1, $19, $19
 			) RETURNING `+resourceCatalogCols,
 			scanResourceDef, nil,
 			def.ID, def.ResourceKey, def.MatchType, def.DisplayName, def.DisplayNameZh, def.ShortName,
 			def.Category, def.Vendor, def.Unit, def.ValueFormat, def.DisplayMode, def.ColorTone,
-			def.QuotaKey, labels, def.Description, def.SortOrder, def.Builtin, def.Enabled,
+			def.QuotaKey, tx.Dialect().EncodeStringSlice(def.NodeLabelKeys), def.Description, def.SortOrder, def.Builtin, def.Enabled, now,
 		)
 		if err != nil {
-			return model.ExtendedResourceDefinition{}, mapResourceCatalogPGError(err)
+			return model.ExtendedResourceDefinition{}, mapResourceCatalogErr(err)
 		}
 		if auditDetails != nil {
 			_ = insertAuditExec(ctx, tx, "settings.resources.create", created.ResourceKey, auditDetails)
@@ -130,11 +124,8 @@ func (r *ResourceCatalogRepository) Update(ctx context.Context, def model.Extend
 	if r == nil || r.pool == nil {
 		return model.ExtendedResourceDefinition{}, errNilPool
 	}
-	return withTx(ctx, r.pool, func(tx pgx.Tx) (model.ExtendedResourceDefinition, error) {
-		labels := def.NodeLabelKeys
-		if labels == nil {
-			labels = []string{}
-		}
+	return withTx(ctx, r.pool, func(tx *database.Tx) (model.ExtendedResourceDefinition, error) {
+		now := dbTime(tx, time.Now().UTC())
 		updated, err := queryOne(ctx, tx, `
 			UPDATE extended_resource_definitions
 			SET resource_key = $2,
@@ -154,23 +145,23 @@ func (r *ResourceCatalogRepository) Update(ctx context.Context, def model.Extend
 				sort_order = $16,
 				enabled = $17,
 				version = version + 1,
-				updated_at = now()
+				updated_at = $19
 			WHERE id = $1 AND version = $18
 			RETURNING `+resourceCatalogCols,
 			scanResourceDef, ErrResourceCatalogNotFound,
 			def.ID, def.ResourceKey, def.MatchType, def.DisplayName, def.DisplayNameZh, def.ShortName,
 			def.Category, def.Vendor, def.Unit, def.ValueFormat, def.DisplayMode, def.ColorTone,
-			def.QuotaKey, labels, def.Description, def.SortOrder, def.Enabled, expectedVersion,
+			def.QuotaKey, tx.Dialect().EncodeStringSlice(def.NodeLabelKeys), def.Description, def.SortOrder, def.Enabled, expectedVersion, now,
 		)
 		if err != nil {
 			if errors.Is(err, ErrResourceCatalogNotFound) {
 				var exists bool
-				if chkErr := tx.QueryRow(ctx, "SELECT EXISTS(SELECT 1 FROM extended_resource_definitions WHERE id = $1)", def.ID).Scan(&exists); chkErr == nil && exists {
+				if chkErr := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM extended_resource_definitions WHERE id = $1)", def.ID).Scan(&exists); chkErr == nil && exists {
 					return model.ExtendedResourceDefinition{}, ErrResourceCatalogConflict
 				}
 				return model.ExtendedResourceDefinition{}, ErrResourceCatalogNotFound
 			}
-			return model.ExtendedResourceDefinition{}, mapResourceCatalogPGError(err)
+			return model.ExtendedResourceDefinition{}, mapResourceCatalogErr(err)
 		}
 		if auditDetails != nil {
 			_ = insertAuditExec(ctx, tx, "settings.resources.update", updated.ResourceKey, auditDetails)
@@ -184,10 +175,10 @@ func (r *ResourceCatalogRepository) Delete(ctx context.Context, id string, audit
 	if r == nil || r.pool == nil {
 		return errNilPool
 	}
-	_, err := withTx(ctx, r.pool, func(tx pgx.Tx) (struct{}, error) {
+	_, err := withTx(ctx, r.pool, func(tx *database.Tx) (struct{}, error) {
 		var resourceKey string
-		if err := tx.QueryRow(ctx, "DELETE FROM extended_resource_definitions WHERE id = $1 AND builtin = false RETURNING resource_key", id).Scan(&resourceKey); err != nil {
-			if errors.Is(err, pgx.ErrNoRows) {
+		if err := tx.QueryRowContext(ctx, "DELETE FROM extended_resource_definitions WHERE id = $1 AND builtin = false RETURNING resource_key", id).Scan(&resourceKey); err != nil {
+			if database.IsNotFound(err) {
 				return struct{}{}, ErrResourceCatalogNotFound
 			}
 			return struct{}{}, err
@@ -205,22 +196,19 @@ func (r *ResourceCatalogRepository) UpsertBuiltins(ctx context.Context, defs []m
 	if r == nil || r.pool == nil {
 		return 0, errNilPool
 	}
-	return withTx(ctx, r.pool, func(tx pgx.Tx) (int, error) {
+	return withTx(ctx, r.pool, func(tx *database.Tx) (int, error) {
 		restored := 0
+		now := dbTime(tx, time.Now().UTC())
 		for _, d := range defs {
-			labels := d.NodeLabelKeys
-			if labels == nil {
-				labels = []string{}
-			}
-			tag, err := tx.Exec(ctx, `
+			res, err := tx.ExecContext(ctx, `
 				INSERT INTO extended_resource_definitions (
 					id, resource_key, match_type, display_name, display_name_zh, short_name,
 					category, vendor, unit, value_format, display_mode, color_tone,
-					quota_key, node_label_keys, description, sort_order, builtin, enabled, version
+					quota_key, node_label_keys, description, sort_order, builtin, enabled, version, created_at, updated_at
 				) VALUES (
 					$1, $2, $3, $4, $5, $6,
 					$7, $8, $9, $10, $11, $12,
-					$13, $14, $15, $16, true, true, 1
+					$13, $14, $15, $16, true, true, 1, $17, $17
 				)
 				ON CONFLICT (id) DO UPDATE SET
 					resource_key = EXCLUDED.resource_key,
@@ -241,15 +229,15 @@ func (r *ResourceCatalogRepository) UpsertBuiltins(ctx context.Context, defs []m
 					builtin = true,
 					enabled = true,
 					version = extended_resource_definitions.version + 1,
-					updated_at = now()`,
+					updated_at = $17`,
 				d.ID, d.ResourceKey, d.MatchType, d.DisplayName, d.DisplayNameZh, d.ShortName,
 				d.Category, d.Vendor, d.Unit, d.ValueFormat, d.DisplayMode, d.ColorTone,
-				d.QuotaKey, labels, d.Description, d.SortOrder,
+				d.QuotaKey, tx.Dialect().EncodeStringSlice(d.NodeLabelKeys), d.Description, d.SortOrder, now,
 			)
 			if err != nil {
-				return 0, mapResourceCatalogPGError(err)
+				return 0, mapResourceCatalogErr(err)
 			}
-			if tag.RowsAffected() > 0 {
+			if affected, err := res.RowsAffected(); err == nil && affected > 0 {
 				restored++
 			}
 		}

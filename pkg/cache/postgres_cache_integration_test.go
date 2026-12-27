@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"aero-kube/internal/config"
 	"aero-kube/internal/database"
 
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -149,19 +150,25 @@ func setupPostgresCacheIntegration(t *testing.T) (context.Context, *PostgresCach
 		t.Skip("set AERO_KUBE_POSTGRES_CACHE_TEST_DSN to run Postgres cache integration test")
 	}
 
-	migrationsDir := filepath.Join("..", "..", "db", "migrations")
-	if err := database.RunMigrations(migrationsDir, dsn); err != nil {
+	migrationsDir := filepath.Join("..", "..", "db", "migrations", "postgres")
+	if err := database.RunMigrations(config.DatabaseConfig{Driver: "postgres", DSN: dsn, MigrationsDir: migrationsDir}); err != nil {
 		t.Fatalf("run migrations: %v", err)
 	}
 
 	ctx := t.Context()
+	db, err := database.Open(ctx, config.DatabaseConfig{Driver: "postgres", DSN: dsn})
+	if err != nil {
+		t.Fatalf("open postgres db: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
 	pool, err := pgxpool.New(ctx, dsn)
 	if err != nil {
 		t.Fatalf("open postgres pool: %v", err)
 	}
 	t.Cleanup(pool.Close)
 
-	return ctx, NewPostgresCache(pool), pool
+	return ctx, NewPostgresCache(SQLDBTX(db.SQLDB())), pool
 }
 
 func countCacheEntries(ctx context.Context, t *testing.T, pool *pgxpool.Pool, key string) int64 {

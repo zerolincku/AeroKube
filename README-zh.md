@@ -9,7 +9,7 @@
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![React](https://img.shields.io/badge/React-19.3-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-Multi--Cluster-326CE5?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18%20%2B%20PGMQ-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![MCP](https://img.shields.io/badge/MCP-78%20Tools-7C3AED)](./docs/ai-agent架构与接口设计.md)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](./LICENSE)
 
@@ -43,7 +43,7 @@
 
 ### 企业级安全治理与 Precision 控制台
 - **服务端实时鉴权与数据域隔离**：不透明会话令牌、集群/命名空间级读写白名单、`nodes.ssh` / `pods.exec` 高危权限独立守卫、连续登录失败锁定保护与完整操作审计日志。
-- **现代双主题控制台**：Pearl 浅色与 Obsidian 暗色双主题、顶部全局集群/命名空间作用域栏、中英双语切换、`Cmd/Ctrl + K` 全局搜索、全量服务端跨页排序与异步任务中心。
+- **现代双主题控制台**：Pearl 浅色与 Obsidian 暗色双主题、顶部全局集群/命名空间作用域栏、中英双语切换、`Cmd/Ctrl + K` 全局搜索与全量服务端跨页排序。
 
 ## 界面预览
 
@@ -69,15 +69,28 @@
 flowchart LR
     UI["Web 控制台\nReact 19 · Tailwind 4"] --> API["AeroKube 控制面\nGo 1.27 · Gin · RBAC"]
     API --> AI["进程内 AI 运维助手\nGoogle ADK-Go · 78 MCP Tools"]
-    API --> PG["PostgreSQL 18 + PGMQ\n元数据 · 会话 · 审计 · 异步任务"]
-    API --> OPT["可选缓存与消息队列\nPG 内置 或 Redis / RabbitMQ"]
+    API --> DB["SQLite（默认，零依赖）\n或 PostgreSQL 18"]
+    API --> OPT["可选缓存\nMemory（默认）/ PG / Redis"]
     API --> K8S["多集群 Kubernetes\nClient-Go · WebSSH · Pod Exec"]
     AI --> API
 ```
 
 ## 快速开始
 
-### 方式一：Docker Compose 一键体验
+### 方式一：单二进制零依赖启动（SQLite + 内存缓存）
+
+```bash
+# 构建内嵌前端与数据库迁移的单二进制（纯 Go，CGO_ENABLED=0）
+CGO_ENABLED=0 make build-embed-ui
+
+# 无需配置文件直接初始化管理员（自动创建 ./data/aero-kube.db）
+APP_BOOTSTRAP_PASSWORD='your-strong-password' ./bin/server bootstrap-admin -username admin
+
+# 启动控制面（默认监听 :8080，也可通过 -c config.yaml 指定配置）
+./bin/server start
+```
+
+### 方式二：Docker Compose 一键体验（PostgreSQL）
 
 ```bash
 # 启动 PostgreSQL + 控制面服务 + Web 控制台
@@ -86,14 +99,14 @@ make web-up
 
 服务就绪后初始化管理员账号，访问 **http://127.0.0.1:8088**。
 
-### 方式二：本地源码开发
+### 方式三：本地源码开发
 
-**环境要求**：Go `1.27+`、Node.js `>= 20.19.0`、`pnpm 10.18+`、Docker 与 Docker Compose。
+**环境要求**：Go `1.27+`、Node.js `>= 20.19.0`、`pnpm 10.18+`（Docker 可选，仅切换 PostgreSQL 18 / Redis 模式时需要）。
 
 ```bash
-# 1. 初始化配置并启动 PostgreSQL 18（含 PGMQ）
+# 1. （可选）初始化配置，默认使用 SQLite ./data/aero-kube.db 与 memory 缓存
 cp configs/config.yaml.example config.yaml
-make dev-db
+# 如需切换 PostgreSQL 18，先执行 make dev-db 并配置 database.driver=postgres / dsn
 
 # 2. 初始化首个平台管理员（密码长度 12-72 字节）
 read -r -s APP_BOOTSTRAP_PASSWORD
@@ -109,43 +122,34 @@ make web-install
 make web-dev
 ```
 
-### 方式三：单二进制内嵌发布
-
-将前端静态资源直接内嵌至 Go 控制面二进制，实现零前端容器依赖的单文件部署：
-
-```bash
-make build-embed-ui
-./bin/server start -c config.yaml
-```
-
 ## 技术栈
 
 | 分层 | 核心技术 |
 | :--- | :--- |
-| **后端控制面** | Go 1.27、Gin、`k8s.io/client-go`、`pgx/v5`、`sqlc`、`golang-migrate`、`go-arch-lint` |
-| **存储与异步编排** | PostgreSQL 18 + PGMQ（内置缓存、任务队列、Outbox 与分布式锁），可选无缝切换 Redis / RabbitMQ |
+| **后端控制面** | Go 1.27、Gin、`k8s.io/client-go`、`database/sql` + 薄方言（`Dialect`）、`golang-migrate`（`go:embed`）、`go-arch-lint` |
+| **存储与缓存** | 默认 SQLite（`modernc.org/sqlite`，WAL 读写分池 + `memory` 缓存与进程内租约锁）；可选切换 PostgreSQL 18（`pgx/v5/stdlib`）与 Redis |
 | **前端控制台** | React 19.3、TypeScript 6、Vite 8（React Compiler）、Tailwind CSS 4、Radix UI、Zustand、xterm.js、i18next |
 | **AI 与协议扩展** | Google ADK-Go、OpenAI 兼容协议模型适配、Streamable HTTP MCP Server |
 
 ## 常用开发与验证命令
 
 ```bash
-make build            # 编译控制面二进制 bin/server
+make build            # 编译控制面二进制 bin/server（支持 CGO_ENABLED=0）
 make build-embed-ui   # 编译前端并内嵌为单二进制 bin/server
-make test             # 运行架构分层检查 (go-arch-lint) + Go 单元测试
+make test             # 运行架构分层检查 (go-arch-lint) + Go 测试（含真实 SQLite 仓储与 E2E）
 make verify           # 严格后端门禁（arch-lint、race、vet、golangci-lint、govulncheck）
 make web-verify       # 完整前端质量门禁（ESLint + Vitest + TypeScript & Vite 构建）
-make sqlc             # 根据 db/queries/*.sql 重新生成类型安全代码
+make new-migration name=xxx DRIVER=sqlite   # 新增迁移文件（双驱动需同步维护 sqlite/ 与 postgres/）
 ```
 
 ## 目录结构
 
 ```text
-cmd/server/     控制面入口（start / bootstrap-admin / reset-password / version）
+cmd/server/     控制面入口（start / bootstrap-admin / version）
 configs/        配置模板（config.yaml.example）
-db/             PostgreSQL 迁移文件（migrations）与 sqlc 查询定义（queries）
-internal/       控制面核心代码（app / config / database / handler / middleware / model / repository / service / webui / worker）
-pkg/            可复用基础设施包（cache / lock / outbox / queue / crypto / kubeclient / llm / sshclient）
+db/migrations/  内嵌数据库迁移脚本（sqlite/ 与 postgres/，通过 embed.go 内嵌）
+internal/       控制面核心代码（app / config / database / handler / middleware / model / repository / service / webui）
+pkg/            可复用基础设施包（cache / lock / crypto / kubeclient / llm / sshclient）
 web/            AeroKube React 控制台前端工程
 docs/           架构设计、运维规范手册与界面截图
 http/           可直接执行的 HTTP 联调请求集合

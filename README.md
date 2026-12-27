@@ -9,7 +9,7 @@
 [![Go](https://img.shields.io/badge/Go-1.27+-00ADD8?logo=go&logoColor=white)](https://go.dev/)
 [![React](https://img.shields.io/badge/React-19.3-61DAFB?logo=react&logoColor=black)](https://react.dev/)
 [![Kubernetes](https://img.shields.io/badge/Kubernetes-Multi--Cluster-326CE5?logo=kubernetes&logoColor=white)](https://kubernetes.io/)
-[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18%20%2B%20PGMQ-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-4169E1?logo=postgresql&logoColor=white)](https://www.postgresql.org/)
 [![MCP](https://img.shields.io/badge/MCP-78%20Tools-7C3AED)](./docs/ai-agent架构与接口设计.md)
 [![License: AGPL v3](https://img.shields.io/badge/License-AGPL%20v3-blue.svg)](./LICENSE)
 
@@ -43,7 +43,7 @@ English | [简体中文](./README-zh.md)
 
 ### Enterprise Security & Precision Console
 - **Server-Verified RBAC & Data Scopes**: Opaque Bearer sessions, per-cluster and per-namespace read/write whitelists, isolated `nodes.ssh` / `pods.exec` guards, login lockout protection, and immutable audit logs.
-- **Precision Dual-Theme UI**: Pearl (Light) & Obsidian (Dark) themes, top-nav global cluster/namespace scope bar, `en` / `zh-CN` bilingual support, `Cmd/Ctrl + K` command palette, global server-side sorting, and an Async Task Center for long-running operations.
+- **Precision Dual-Theme UI**: Pearl (Light) & Obsidian (Dark) themes, top-nav global cluster/namespace scope bar, `en` / `zh-CN` bilingual support, `Cmd/Ctrl + K` command palette, and global server-side sorting.
 
 ## Screenshots
 
@@ -69,15 +69,28 @@ English | [简体中文](./README-zh.md)
 flowchart LR
     UI["Web Console\nReact 19 · Tailwind 4"] --> API["AeroKube Control Plane\nGo 1.27 · Gin · RBAC"]
     API --> AI["In-Process AI Ops Agent\nGoogle ADK-Go · 78 MCP Tools"]
-    API --> PG["PostgreSQL 18 + PGMQ\nMetadata · Sessions · Audits · Tasks"]
-    API --> OPT["Optional Cache / Queue\nPG Built-in or Redis / RabbitMQ"]
+    API --> DB["SQLite (default, zero deps)\nor PostgreSQL 18"]
+    API --> OPT["Optional Cache\nMemory (default) / PG / Redis"]
     API --> K8S["Multi-Cluster Kubernetes\nClient-Go · WebSSH · Pod Exec"]
     AI --> API
 ```
 
 ## Quick Start
 
-### Option 1: Docker Compose (All-in-One Preview)
+### Option 1: Zero-Dependency Single Binary (SQLite + Memory Cache)
+
+```bash
+# Build single binary with embedded UI & database migrations (pure Go, CGO_ENABLED=0)
+CGO_ENABLED=0 make build-embed-ui
+
+# Bootstrap administrator (auto-creates ./data/aero-kube.db without a config file)
+APP_BOOTSTRAP_PASSWORD='your-strong-password' ./bin/server bootstrap-admin -username admin
+
+# Start server (:8080 by default, or pass -c config.yaml)
+./bin/server start
+```
+
+### Option 2: Docker Compose (PostgreSQL + Control Plane + Web Console)
 
 ```bash
 # Build and start PostgreSQL + Control Plane + Web Console
@@ -86,14 +99,14 @@ make web-up
 
 Once healthy, bootstrap an administrator account and open **http://127.0.0.1:8088**.
 
-### Option 2: Local Development
+### Option 3: Local Development
 
-**Prerequisites**: Go `1.27+`, Node.js `>= 20.19.0`, `pnpm 10.18+`, Docker & Docker Compose.
+**Prerequisites**: Go `1.27+`, Node.js `>= 20.19.0`, `pnpm 10.18+` (Docker optional, only needed for PostgreSQL 18 / Redis mode).
 
 ```bash
-# 1. Prepare config and start PostgreSQL 18 (with PGMQ)
+# 1. Optional: copy config (defaults to SQLite ./data/aero-kube.db + memory cache)
 cp configs/config.yaml.example config.yaml
-make dev-db
+# To use PostgreSQL 18 instead, run `make dev-db` and set database.driver=postgres / dsn
 
 # 2. Bootstrap the initial administrator (password: 12-72 bytes)
 read -r -s APP_BOOTSTRAP_PASSWORD
@@ -109,33 +122,24 @@ make web-install
 make web-dev
 ```
 
-### Option 3: Single-Binary Production Build
-
-Embed the compiled frontend directly into the Go binary for zero-dependency deployment:
-
-```bash
-make build-embed-ui
-./bin/server start -c config.yaml
-```
-
 ## Tech Stack
 
 | Layer | Technologies |
 | :--- | :--- |
-| **Control Plane** | Go 1.27, Gin, `k8s.io/client-go`, `pgx/v5`, `sqlc`, `golang-migrate`, `go-arch-lint` |
-| **Storage & Async** | PostgreSQL 18 + PGMQ (default cache, task queue, outbox, advisory/lease locks), optional Redis & RabbitMQ |
+| **Control Plane** | Go 1.27, Gin, `k8s.io/client-go`, `database/sql` + thin `Dialect`, `golang-migrate` (`go:embed`), `go-arch-lint` |
+| **Storage & Cache** | Default SQLite (`modernc.org/sqlite`, WAL read/write split, `memory` cache, in-process lease lock); optional PostgreSQL 18 (`pgx/v5/stdlib`) & Redis |
 | **Web Console** | React 19.3, TypeScript 6, Vite 8 (React Compiler), Tailwind CSS 4, Radix UI, Zustand, xterm.js, i18next |
 | **AI & Integration** | Google ADK-Go, OpenAI-compatible LLM providers, Streamable HTTP MCP Server |
 
 ## Development Commands
 
 ```bash
-make build            # Build control-plane binary (bin/server)
+make build            # Build control-plane binary (bin/server; supports CGO_ENABLED=0)
 make build-embed-ui   # Build frontend and embed into bin/server
-make test             # Run go-arch-lint + Go unit tests
+make test             # Run go-arch-lint + Go tests (incl. real SQLite repo & E2E tests)
 make verify           # Full backend gate (arch-lint, race, vet, golangci-lint, govulncheck)
 make web-verify       # Full frontend gate (ESLint + Vitest + TypeScript & Vite build)
-make sqlc             # Regenerate sqlc database code
+make new-migration name=xxx DRIVER=sqlite   # Create migration pair (keep sqlite/ & postgres/ in sync)
 ```
 
 ## Documentation

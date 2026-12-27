@@ -11,18 +11,17 @@
 
 ## 开发手册
 
-- 后端、数据库、sqlc、迁移、RBAC、KubeAgent、消息队列/缓存/锁、构建发布：见 [后端开发规范与手册](docs/ai/后端开发规范与手册.md)。
+- 后端、数据库（SQLite / PostgreSQL）、迁移、RBAC、KubeAgent、缓存/锁、构建发布：见 [后端开发规范与手册](docs/ai/后端开发规范与手册.md)。
 - 前端、UI、路由、API 客户端、RBAC 权限状态、i18n：见 [前端开发规范与手册](docs/ai/前端开发规范与手册.md)。
 - 模板底层架构参考文档：
   - [RBAC 接口与运维](docs/RBAC接口与运维.md)
   - [快速开发新业务模块指南](docs/快速开发新业务模块指南.md)
   - [架构分层约束](docs/架构分层约束.md)
   - [缓存设计](docs/缓存设计.md)
-  - [消息队列设计](docs/消息队列设计.md)
 
 ## 适用规则
 
 - 修改 `cmd/`、`internal/`、`pkg/`、`db/`、`http/`、根配置或后端文档时，必须遵守后端手册。
 - 修改 `web/` 时，必须遵守前端手册；如涉及接口契约，也必须同时遵守后端手册。
 - 新增或修改 API 时，必须同步后端实现、前端 `web/src/api/modules/*` typed API、相关页面、`README.md` / `README-zh.md` 和 `http/*.http` 示例。
-- 新增数据库迁移时，必须使用 `make new-migration name=xxx` 确保 `db/migrations/` 下 up/down 文件成对、命名连续，同步更新 `sqlc.yaml` 并执行 `make sqlc`。
+- 新增数据库迁移时，必须使用 `make new-migration name=xxx DRIVER=sqlite|postgres` 确保 `db/migrations/<driver>/` 下 up/down 文件成对、命名连续（双驱动改动需同步维护两套脚本并由 `db/migrations/embed.go` 内嵌）。

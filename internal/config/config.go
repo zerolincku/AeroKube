@@ -17,7 +17,6 @@ type Config struct {
 	Server   ServerConfig   `mapstructure:"server"`
 	Database DatabaseConfig `mapstructure:"database"`
 	Cache    CacheConfig    `mapstructure:"cache"`
-	Queue    QueueConfig    `mapstructure:"queue"`
 	Lock     LockConfig     `mapstructure:"lock"`
 	Log      LogConfig      `mapstructure:"log"`
 	Auth     AuthConfig     `mapstructure:"auth"`
@@ -55,8 +54,9 @@ type ServerConfig struct {
 	TrustedProxies    []string      `mapstructure:"trusted_proxies"`
 }
 
-// DatabaseConfig 保存 PostgreSQL 连接和迁移配置。
+// DatabaseConfig 保存数据库（SQLite 或 PostgreSQL）连接和迁移配置。
 type DatabaseConfig struct {
+	Driver                 string        `mapstructure:"driver"`
 	DSN                    string        `mapstructure:"dsn"`
 	MigrationsDir          string        `mapstructure:"migrations_dir"`
 	MaxOpenConns           int32         `mapstructure:"max_open_conns"`
@@ -67,19 +67,39 @@ type DatabaseConfig struct {
 	BackgroundMinOpenConns int32         `mapstructure:"background_min_open_conns"`
 }
 
+func looksLikePostgresDSN(dsn string) bool {
+	lower := strings.ToLower(strings.TrimSpace(dsn))
+	return strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") ||
+		(strings.Contains(lower, "host=") && strings.Contains(lower, "dbname="))
+}
+
+func looksLikeSQLiteDSN(dsn string) bool {
+	lower := strings.ToLower(strings.TrimSpace(dsn))
+	return strings.HasPrefix(lower, "sqlite://") || strings.HasPrefix(lower, "file:") || lower == ":memory:"
+}
+
+// EffectiveDriver 返回规范化后的数据库驱动名（sqlite / postgres）；driver 留空时按 dsn 自动识别。
+func (c DatabaseConfig) EffectiveDriver() string {
+	switch strings.ToLower(strings.TrimSpace(c.Driver)) {
+	case "postgres", "postgresql", "pg":
+		return "postgres"
+	case "sqlite", "sqlite3":
+		return "sqlite"
+	case "":
+		if looksLikePostgresDSN(c.DSN) {
+			return "postgres"
+		}
+		return "sqlite"
+	default:
+		return strings.ToLower(strings.TrimSpace(c.Driver))
+	}
+}
+
 // CacheConfig 保存缓存 provider 配置。
 type CacheConfig struct {
 	Provider        string        `mapstructure:"provider"`
 	CleanupInterval time.Duration `mapstructure:"cleanup_interval"`
 	Redis           RedisConfig   `mapstructure:"redis"`
-}
-
-// QueueConfig 保存消息队列 provider 配置。
-type QueueConfig struct {
-	Provider          string         `mapstructure:"provider"`
-	DefaultQueue      string         `mapstructure:"default_queue"`
-	VisibilityTimeout time.Duration  `mapstructure:"visibility_timeout"`
-	RabbitMQ          RabbitMQConfig `mapstructure:"rabbitmq"`
 }
 
 // RedisConfig 保存 Redis 缓存连接配置。
@@ -89,12 +109,6 @@ type RedisConfig struct {
 	Password  string `mapstructure:"password"`
 	DB        int    `mapstructure:"db"`
 	KeyPrefix string `mapstructure:"key_prefix"`
-}
-
-// RabbitMQConfig 保存 RabbitMQ 连接和 exchange 配置。
-type RabbitMQConfig struct {
-	URL      string `mapstructure:"url"`
-	Exchange string `mapstructure:"exchange"`
 }
 
 // LockConfig 保存分布式锁默认配置。
@@ -110,14 +124,12 @@ type LogConfig struct {
 var defaultConfigValues = map[string]any{
 	"server.addr": ":8080", "server.mode": "debug", "server.read_header_timeout": "5s",
 	"server.shutdown_timeout": "10s", "server.trusted_proxies": []string{},
-	"database.dsn": "", "database.migrations_dir": "db/migrations",
+	"database.driver": "", "database.dsn": "./data/aero-kube.db", "database.migrations_dir": "",
 	"database.max_open_conns": 20, "database.min_open_conns": 2,
 	"database.background_max_open_conns": 10, "database.background_min_open_conns": 2,
 	"database.max_conn_lifetime": "1h", "database.max_conn_idle_time": "30m",
-	"cache.provider": "pg", "cache.cleanup_interval": "1m",
+	"cache.provider": "memory", "cache.cleanup_interval": "1m",
 	"cache.redis.addr": "localhost:56379", "cache.redis.db": 0, "cache.redis.key_prefix": "aero-kube:",
-	"queue.provider": "pg", "queue.default_queue": "default", "queue.visibility_timeout": "30s",
-	"queue.rabbitmq.url": "amqp://guest:guest@localhost:55672/", "queue.rabbitmq.exchange": "app.events",
 	"lock.default_ttl": "30s", "log.level": "info", "auth.session_ttl": "12h", "auth.max_sessions": 10,
 	"cluster.encryption_key": "", "cluster.sync_interval": "30s", "cluster.request_timeout": "10s",
 	"cluster.idle_cluster_ttl": "30m", "cluster.max_cached_clusters": 64,
@@ -125,7 +137,10 @@ var defaultConfigValues = map[string]any{
 }
 
 var envBindings = [][2]string{
+	{"database.driver", "APP_DATABASE_DRIVER"},
 	{"database.dsn", "APP_DATABASE_DSN"},
+	{"database.migrations_dir", "APP_DATABASE_MIGRATIONS_DIR"},
+	{"cache.provider", "APP_CACHE_PROVIDER"},
 	{"cluster.encryption_key", "APP_CLUSTER_ENCRYPTION_KEY"},
 	{"ai.encryption_key", "APP_AI_ENCRYPTION_KEY"},
 	{"ai.shared_secret", "APP_AI_SHARED_SECRET"},
@@ -174,7 +189,9 @@ func Load(configPaths ...string) (*Config, error) {
 	if err := v.Unmarshal(&cfg); err != nil {
 		return nil, fmt.Errorf("unmarshal config failed: %w", err)
 	}
+	cfg.Database.Driver = v.GetString("database.driver")
 	cfg.Database.DSN = v.GetString("database.dsn")
+	cfg.Database.MigrationsDir = v.GetString("database.migrations_dir")
 	cfg.Database.BackgroundMaxOpenConns = int32(v.GetInt("database.background_max_open_conns"))
 	cfg.Database.BackgroundMinOpenConns = int32(v.GetInt("database.background_min_open_conns"))
 	cfg.Cache.Provider = v.GetString("cache.provider")
@@ -183,10 +200,6 @@ func Load(configPaths ...string) (*Config, error) {
 		Addr: v.GetString("cache.redis.addr"), Username: v.GetString("cache.redis.username"),
 		Password: v.GetString("cache.redis.password"), DB: v.GetInt("cache.redis.db"), KeyPrefix: v.GetString("cache.redis.key_prefix"),
 	}
-	cfg.Queue.Provider = v.GetString("queue.provider")
-	cfg.Queue.DefaultQueue = v.GetString("queue.default_queue")
-	cfg.Queue.VisibilityTimeout = v.GetDuration("queue.visibility_timeout")
-	cfg.Queue.RabbitMQ = RabbitMQConfig{URL: v.GetString("queue.rabbitmq.url"), Exchange: v.GetString("queue.rabbitmq.exchange")}
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
@@ -195,6 +208,7 @@ func Load(configPaths ...string) (*Config, error) {
 
 // Validate 校验配置是否满足应用启动要求。
 func (c Config) Validate() error {
+	driver := c.Database.EffectiveDriver()
 	checks := []struct {
 		bad bool
 		msg string
@@ -205,8 +219,10 @@ func (c Config) Validate() error {
 		{!slices.Contains([]string{"debug", "release", "test"}, c.Server.Mode), "server.mode is invalid: " + c.Server.Mode},
 		{c.Server.ReadHeaderTimeout <= 0, "server.read_header_timeout must be greater than 0"},
 		{c.Server.ShutdownTimeout <= 0, "server.shutdown_timeout must be greater than 0"},
+		{!slices.Contains([]string{"sqlite", "postgres"}, driver), "database.driver is invalid: " + driver},
 		{strings.TrimSpace(c.Database.DSN) == "", "database.dsn is required"},
-		{strings.TrimSpace(c.Database.MigrationsDir) == "", "database.migrations_dir is required"},
+		{driver == "sqlite" && looksLikePostgresDSN(c.Database.DSN), "database.driver=sqlite conflicts with postgres dsn"},
+		{driver == "postgres" && looksLikeSQLiteDSN(c.Database.DSN), "database.driver=postgres conflicts with sqlite dsn"},
 		{c.Database.MaxOpenConns <= 0, "database.max_open_conns must be greater than 0"},
 		{c.Database.MinOpenConns < 0 || c.Database.MinOpenConns > c.Database.MaxOpenConns, "database.min_open_conns must be between 0 and max_open_conns"},
 		{c.Database.BackgroundMaxOpenConns <= 0, "database.background_max_open_conns must be greater than 0"},
@@ -214,12 +230,9 @@ func (c Config) Validate() error {
 		{c.Database.MaxConnLifetime <= 0, "database.max_conn_lifetime must be greater than 0"},
 		{c.Database.MaxConnIdleTime <= 0, "database.max_conn_idle_time must be greater than 0"},
 		{c.Cache.CleanupInterval <= 0, "cache.cleanup_interval must be greater than 0"},
-		{!slices.Contains([]string{"pg", "redis"}, c.Cache.Provider), "cache.provider is invalid: " + c.Cache.Provider},
+		{!slices.Contains([]string{"memory", "pg", "redis"}, c.Cache.Provider), "cache.provider is invalid: " + c.Cache.Provider},
+		{c.Cache.Provider == "pg" && driver != "postgres", "cache.provider=pg requires postgres database driver"},
 		{c.Cache.Provider == "redis" && strings.TrimSpace(c.Cache.Redis.Addr) == "", "cache.redis.addr is required when cache.provider=redis"},
-		{!slices.Contains([]string{"pg", "rabbitmq"}, c.Queue.Provider), "queue.provider is invalid: " + c.Queue.Provider},
-		{strings.TrimSpace(c.Queue.DefaultQueue) == "", "queue.default_queue is required"},
-		{c.Queue.VisibilityTimeout <= 0, "queue.visibility_timeout must be greater than 0"},
-		{c.Queue.Provider == "rabbitmq" && strings.TrimSpace(c.Queue.RabbitMQ.URL) == "", "queue.rabbitmq.url is required when queue.provider=rabbitmq"},
 		{c.Lock.DefaultTTL <= 0, "lock.default_ttl must be greater than 0"},
 		{c.Cluster.SyncInterval < 0, "cluster.sync_interval must not be negative"},
 		{c.Cluster.RequestTimeout < 0, "cluster.request_timeout must not be negative"},

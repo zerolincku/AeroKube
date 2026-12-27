@@ -4,6 +4,7 @@ package cache
 import (
 	"cmp"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -14,9 +15,6 @@ import (
 
 	"aero-kube/internal/config"
 
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
 
@@ -47,16 +45,21 @@ type Runtime struct {
 }
 
 // NewRuntime 根据配置创建缓存运行时。
-func NewRuntime(ctx context.Context, cfg config.CacheConfig, pool *pgxpool.Pool) (*Runtime, error) {
+func NewRuntime(ctx context.Context, cfg config.CacheConfig, db *sql.DB) (*Runtime, error) {
 	switch cfg.Provider {
-	case "pg":
-		if pool == nil {
-			return nil, fmt.Errorf("postgres cache pool is required")
-		}
-		store := NewPostgresCache(pool)
+	case "memory":
+		store := NewMemoryCache()
 		cCtx, cancel := context.WithCancel(ctx)
 		done := store.StartCleanup(cCtx, cfg.CleanupInterval)
-		return &Runtime{Store: store, stop: func() { cancel(); <-done }, ping: pool.Ping}, nil
+		return &Runtime{Store: store, stop: func() { cancel(); <-done }}, nil
+	case "pg":
+		if db == nil {
+			return nil, fmt.Errorf("postgres cache pool is required")
+		}
+		store := NewPostgresCache(SQLDBTX(db))
+		cCtx, cancel := context.WithCancel(ctx)
+		done := store.StartCleanup(cCtx, cfg.CleanupInterval)
+		return &Runtime{Store: store, stop: func() { cancel(); <-done }, ping: db.PingContext}, nil
 	case "redis":
 		cl := redis.NewClient(&redis.Options{Addr: cfg.Redis.Addr, Username: cfg.Redis.Username, Password: cfg.Redis.Password, DB: cfg.Redis.DB})
 		if err := cl.Ping(ctx).Err(); err != nil {
@@ -293,12 +296,29 @@ func (m *MemoryCache) StartCleanup(ctx context.Context, interval time.Duration) 
 	return startTickerLoop(ctx, interval, func(now time.Time) bool { m.CleanupExpired(now); return true })
 }
 
-// DBTX 定义 pgx 执行查询的最小接口。
-type DBTX interface {
-	Exec(ctx context.Context, sql string, arguments ...any) (pgconn.CommandTag, error)
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+// Row 抽象单行扫描接口。
+type Row interface {
+	Scan(dest ...any) error
 }
+
+// DBTX 定义 database/sql 执行查询的最小接口。
+type DBTX interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) Row
+}
+
+type sqlDBTXAdapter struct{ db *sql.DB }
+
+func (a sqlDBTXAdapter) ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error) {
+	return a.db.ExecContext(ctx, query, args...)
+}
+
+func (a sqlDBTXAdapter) QueryRowContext(ctx context.Context, query string, args ...any) Row {
+	return a.db.QueryRowContext(ctx, query, args...)
+}
+
+// SQLDBTX 将 *sql.DB 适配为 DBTX 接口。
+func SQLDBTX(db *sql.DB) DBTX { return sqlDBTXAdapter{db: db} }
 
 // PostgresCache 使用 PostgreSQL 表保存缓存数据。
 type PostgresCache struct {
@@ -312,9 +332,9 @@ type PostgresCache struct {
 func NewPostgresCache(db DBTX) *PostgresCache {
 	c := &PostgresCache{db: db}
 	c.baseCache = baseCache{
-		miss: pgx.ErrNoRows,
+		miss: sql.ErrNoRows,
 		set: func(ctx context.Context, k string, b []byte, ttl time.Duration) error {
-			_, err := db.Exec(ctx, sqlPGSet, k, b, durationMillisecondsCeil(ttl))
+			_, err := db.ExecContext(ctx, sqlPGSet, k, b, durationMillisecondsCeil(ttl))
 			return err
 		},
 		get: func(ctx context.Context, k string, take bool) ([]byte, error) {
@@ -323,13 +343,13 @@ func NewPostgresCache(db DBTX) *PostgresCache {
 				q = sqlPGTake
 			}
 			var b []byte
-			err := db.QueryRow(ctx, q, k).Scan(&b)
+			err := db.QueryRowContext(ctx, q, k).Scan(&b)
 			return b, err
 		},
-		del: func(ctx context.Context, k string) error { _, err := db.Exec(ctx, sqlPGDel, k); return err },
+		del: func(ctx context.Context, k string) error { _, err := db.ExecContext(ctx, sqlPGDel, k); return err },
 		incr: func(ctx context.Context, k string, ttl time.Duration) (int64, time.Duration, error) {
 			var n, ms int64
-			if err := db.QueryRow(ctx, sqlPGIncr, k, durationMillisecondsCeil(ttl)).Scan(&n, &ms); err != nil {
+			if err := db.QueryRowContext(ctx, sqlPGIncr, k, durationMillisecondsCeil(ttl)).Scan(&n, &ms); err != nil {
 				return 0, 0, err
 			}
 			return n, remTTL(ms, ttl), nil
@@ -345,12 +365,12 @@ func (c *PostgresCache) StartCleanup(ctx context.Context, interval time.Duration
 	}
 	c.cleanupOnce.Do(func() {
 		c.cleanupDone = startTickerLoop(ctx, interval, func(time.Time) bool {
-			if res, err := c.db.Exec(ctx, sqlPGClean); err != nil {
+			if res, err := c.db.ExecContext(ctx, sqlPGClean); err != nil {
 				if ctx.Err() != nil {
 					return false
 				}
 				slog.Warn("cleanup expired cache entries failed", "err", err)
-			} else if n := res.RowsAffected(); n > 0 {
+			} else if n, err := res.RowsAffected(); err == nil && n > 0 {
 				slog.Debug("cleanup expired cache entries", "deleted", n)
 			}
 			return true

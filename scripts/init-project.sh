@@ -71,13 +71,7 @@ echo "==> 更新 docker-compose.yml..."
 safe_sed "s|go-template|${NEW_APP_DASH}|g" docker-compose.yml
 safe_sed "s|go_template|${NEW_APP_SNAKE}|g" docker-compose.yml
 
-# 5. 替换 Dockerfile_pg_pgmq 及 Postgres 初始化脚本 (防止容器启动 FATAL 崩溃)
-echo "==> 更新 Docker 及数据库初始化脚本..."
-safe_sed "s|go_template|${NEW_APP_SNAKE}|g" docker/postgres/initdb/001_enable_pgmq.sql
-safe_sed "s|go-template|${NEW_APP_DASH}|g" Dockerfile_pg_pgmq
-safe_sed "s|go_template|${NEW_APP_SNAKE}|g" Dockerfile_pg_pgmq
-
-# 6. 替换 configs/ 配置文件
+# 5. 替换 configs/ 配置文件
 echo "==> 更新配置文件模板与本地配置..."
 safe_sed "s|go_template|${NEW_APP_SNAKE}|g" configs/config.yaml.example
 safe_sed "s|go-template:|${NEW_APP_DASH}:|g" configs/config.yaml.example

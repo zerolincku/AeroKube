@@ -1,13 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useInRouterContext, useNavigate } from 'react-router-dom';
 import { CheckCircle2, FileCode2, FileDiff, Play, ShieldCheck, Upload } from 'lucide-react';
 import { toast } from 'sonner';
 import { k8sResourcesApi, type ApplyYAMLResult } from '@/api/modules/k8sResources';
 import { namespacesApi } from '@/api/modules/namespaces';
-import { tasksApi } from '@/api/modules/tasks';
 import { ALL_NAMESPACES } from '@/hooks/use-cluster-namespace-context';
-import { ROUTE_PATHS } from '@/config/paths';
 import { parseYaml } from '@/lib/k8s-yaml';
 import { buildDisplayDiffRows, computeLineDiff } from '@/lib/line-diff';
 import { cn } from '@/lib/utils';
@@ -77,8 +74,6 @@ export function ApplyYamlDialog({
   open, clusterId, defaultNamespace, onOpenChange, onApplied,
 }: { open: boolean; clusterId: string; defaultNamespace?: string; onOpenChange: (open: boolean) => void; onApplied?: () => void }) {
   const { t } = useTranslation();
-  const inRouter = useInRouterContext();
-  const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [yamlText, setYamlText] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -88,7 +83,6 @@ export function ApplyYamlDialog({
   const [diffLabel, setDiffLabel] = useState('');
   const [diffIsNew, setDiffIsNew] = useState(false);
   const [changesOnly, setChangesOnly] = useState(true);
-  const [runAsync, setRunAsync] = useState(false);
   const [dragging, setDragging] = useState(false);
   const [result, setResult] = useState<ApplyYAMLResult | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
@@ -146,36 +140,6 @@ export function ApplyYamlDialog({
     if (!clusterId || !yamlText.trim()) return;
     setSubmitting(true); setErrorMsg('');
     try {
-      if (!dryRun && runAsync) {
-        const task = await tasksApi.submitApplyYAML({
-          cluster_id: clusterId,
-          yaml: yamlText,
-          default_namespace: effectiveNS,
-          dry_run: false,
-        });
-        toast.success(
-          t('k8sResources.applyYaml.asyncSubmitted', {
-            defaultValue: 'Apply YAML task submitted ({{taskId}})',
-            taskId: task.task_id,
-          }),
-          {
-            action: {
-              label: t('k8sResources.applyYaml.viewTask', { defaultValue: 'View in Task Center' }),
-              onClick: () => {
-                if (inRouter) navigate(ROUTE_PATHS.TASKS);
-                else window.location.hash = `#${ROUTE_PATHS.TASKS}`;
-              },
-            },
-          },
-        );
-        onApplied?.();
-        onOpenChange(false);
-        setYamlText('');
-        setResult(null);
-        setDiffOpen(false);
-        return;
-      }
-
       const res = await k8sResourcesApi.applyClusterYAML(clusterId, { yaml: yamlText, default_namespace: effectiveNS, dry_run: dryRun });
       setResult(res);
       toast.success(t(dryRun ? 'k8sResources.applyYaml.dryRunSuccess' : 'k8sResources.applyYaml.applySuccess', { count: res.items.length }));
@@ -324,31 +288,20 @@ export function ApplyYamlDialog({
           )}
         </div>
 
-        <DialogFooter className="shrink-0 flex-wrap items-center justify-between gap-2 border-t pt-3 sm:justify-between">
-          <label className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={runAsync}
-              onChange={(e) => setRunAsync(e.target.checked)}
-              className="h-4 w-4 accent-primary"
-            />
-            <span>{t('k8sResources.applyYaml.runAsyncLabel', { defaultValue: 'Run asynchronously in Task Center' })}</span>
-          </label>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button variant="outline" disabled={submitting || diffLoading} onClick={() => onOpenChange(false)}>{t('common.actions.cancel')}</Button>
-            <Button type="button" variant="outline" disabled={submitting || diffLoading || !yamlText.trim()} onClick={() => void handleDiffPreview()}>
-              <FileDiff className="mr-1.5 h-4 w-4" />
-              {diffLoading
-                ? t('k8sResources.applyYaml.diffLoading', { defaultValue: 'Comparing...' })
-                : t('k8sResources.applyYaml.diffBtn', { defaultValue: 'Diff Preview' })}
-            </Button>
-            <Button type="button" variant="secondary" disabled={submitting || diffLoading || !yamlText.trim()} onClick={() => void runApply(true)}>
-              <ShieldCheck className="mr-1.5 h-4 w-4" />{t('k8sResources.applyYaml.dryRunBtn')}
-            </Button>
-            <Button type="button" disabled={submitting || diffLoading || !yamlText.trim()} onClick={() => void runApply(false)}>
-              <Play className="mr-1.5 h-4 w-4" />{t('k8sResources.applyYaml.applyBtn')}
-            </Button>
-          </div>
+        <DialogFooter className="shrink-0 flex-wrap items-center justify-end gap-2 border-t pt-3">
+          <Button variant="outline" disabled={submitting || diffLoading} onClick={() => onOpenChange(false)}>{t('common.actions.cancel')}</Button>
+          <Button type="button" variant="outline" disabled={submitting || diffLoading || !yamlText.trim()} onClick={() => void handleDiffPreview()}>
+            <FileDiff className="mr-1.5 h-4 w-4" />
+            {diffLoading
+              ? t('k8sResources.applyYaml.diffLoading', { defaultValue: 'Comparing...' })
+              : t('k8sResources.applyYaml.diffBtn', { defaultValue: 'Diff Preview' })}
+          </Button>
+          <Button type="button" variant="secondary" disabled={submitting || diffLoading || !yamlText.trim()} onClick={() => void runApply(true)}>
+            <ShieldCheck className="mr-1.5 h-4 w-4" />{t('k8sResources.applyYaml.dryRunBtn')}
+          </Button>
+          <Button type="button" disabled={submitting || diffLoading || !yamlText.trim()} onClick={() => void runApply(false)}>
+            <Play className="mr-1.5 h-4 w-4" />{t('k8sResources.applyYaml.applyBtn')}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

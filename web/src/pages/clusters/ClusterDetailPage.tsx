@@ -3,13 +3,12 @@ import { Link, useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity, AlertTriangle, ArrowLeft, Ban, Box, Boxes, CheckCircle2, Cpu, Eye, FileCode2,
-  FolderGit2, HardDrive, ListChecks, LogOut, RefreshCw, Server, ShieldAlert, Sparkles, SquareTerminal, Tags, XCircle,
+  FolderGit2, HardDrive, LogOut, RefreshCw, Server, ShieldAlert, Sparkles, SquareTerminal, Tags, XCircle,
 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   clustersApi, type Cluster, type ClusterDiagnostics, type ClusterNode,
 } from '@/api/modules/clusters';
-import { tasksApi } from '@/api/modules/tasks';
 import { k8sResourcesApi, type K8sEventItem, type NodeMetricsSnapshot } from '@/api/modules/k8sResources';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
@@ -67,7 +66,6 @@ export default function ClusterDetailPage() {
 
   const [activeTab, setActiveTab] = useState('overview');
   const [syncing, setSyncing] = useState(false);
-  const [asyncSyncing, setAsyncSyncing] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
   const [credOpen, setCredOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
@@ -173,27 +171,6 @@ export default function ClusterDetailPage() {
     } catch (err) {
       toast.error(err instanceof Error ? err.message : String(err));
     } finally { setSyncing(false); }
-  };
-
-  const handleAsyncSync = async () => {
-    if (!cluster) return;
-    setAsyncSyncing(true);
-    try {
-      const task = await tasksApi.submitClusterSync(cluster.id);
-      toast.success(
-        t('clusters.toast.asyncSyncSubmitted', { defaultValue: 'Async cluster sync task submitted ({{taskId}})', taskId: task.task_id }),
-        {
-          action: {
-            label: t('k8sResources.applyYaml.viewTask', { defaultValue: 'View in Task Center' }),
-            onClick: () => navigate(ROUTE_PATHS.TASKS),
-          },
-        },
-      );
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    } finally {
-      setAsyncSyncing(false);
-    }
   };
 
   const handleToggleCordon = async (node: ClusterNode) => {
@@ -514,14 +491,9 @@ export default function ClusterDetailPage() {
             </Button>
           )}
           {cluster.enabled && (
-            <>
-              <Button variant="outline" size="sm" onClick={() => void handleSync()} disabled={syncing}>
-                <RefreshCw className={`mr-1.5 h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />{t('clusters.syncBtn')}
-              </Button>
-              <Button variant="outline" size="sm" onClick={() => void handleAsyncSync()} disabled={asyncSyncing}>
-                <ListChecks className="mr-1.5 h-4 w-4" />{t('clusters.actions.asyncSync', { defaultValue: 'Async Sync' })}
-              </Button>
-            </>
+            <Button variant="outline" size="sm" onClick={() => void handleSync()} disabled={syncing}>
+              <RefreshCw className={`mr-1.5 h-4 w-4 ${syncing ? 'animate-spin' : ''}`} />{t('clusters.syncBtn')}
+            </Button>
           )}
           <ClusterActionMenu
             cluster={cluster} canWrite={canWrite} canReadNamespaces={canReadNamespaces} triggerVariant="button"
@@ -800,7 +772,6 @@ export default function ClusterDetailPage() {
         node={drainTarget}
         onOpenChange={(o) => { if (!o) setDrainTarget(null); }}
         onCompleted={() => void refetch()}
-        onNavigateToTasks={() => navigate(ROUTE_PATHS.TASKS)}
       />
       <NodeMetaDialog
         open={Boolean(metaTarget)}

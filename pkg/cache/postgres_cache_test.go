@@ -2,14 +2,12 @@ package cache
 
 import (
 	"context"
+	"database/sql"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
-
-	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 )
 
 func TestPostgresCacheSetUsesDatabaseClock(t *testing.T) {
@@ -118,21 +116,22 @@ type recordingCacheDB struct {
 	query     string
 	args      []any
 	execCalls atomic.Int32
-	row       pgx.Row
+	row       Row
 }
 
-func (db *recordingCacheDB) Exec(_ context.Context, query string, arguments ...any) (pgconn.CommandTag, error) {
+type zeroResult struct{}
+
+func (zeroResult) LastInsertId() (int64, error) { return 0, nil }
+func (zeroResult) RowsAffected() (int64, error) { return 0, nil }
+
+func (db *recordingCacheDB) ExecContext(_ context.Context, query string, arguments ...any) (sql.Result, error) {
 	db.query = query
 	db.args = arguments
 	db.execCalls.Add(1)
-	return pgconn.NewCommandTag("DELETE 0"), nil
+	return zeroResult{}, nil
 }
 
-func (*recordingCacheDB) Query(context.Context, string, ...any) (pgx.Rows, error) {
-	return nil, nil
-}
-
-func (db *recordingCacheDB) QueryRow(_ context.Context, query string, args ...any) pgx.Row {
+func (db *recordingCacheDB) QueryRowContext(_ context.Context, query string, args ...any) Row {
 	db.query = query
 	db.args = args
 	if db.row != nil {
@@ -167,5 +166,5 @@ func (r mockIncrRow) Scan(dest ...any) error {
 type emptyRow struct{}
 
 func (emptyRow) Scan(...any) error {
-	return pgx.ErrNoRows
+	return sql.ErrNoRows
 }

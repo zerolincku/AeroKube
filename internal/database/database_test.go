@@ -1,36 +1,32 @@
 package database_test
 
 import (
-	"context"
 	"testing"
 
+	"aero-kube/internal/config"
 	"aero-kube/internal/database"
 )
 
 func TestRunMigrationsValidation(t *testing.T) {
-	err := database.RunMigrations("", "dsn")
-	if err == nil {
-		t.Fatal("expected error when migrations_dir is empty")
-	}
-
-	err = database.RunMigrations("db/migrations", "")
-	if err == nil {
+	if err := database.RunMigrations(config.DatabaseConfig{DSN: ""}); err == nil {
 		t.Fatal("expected error when dsn is empty")
 	}
-
-	err = database.RunMigrations("db/migrations", "invalid-dsn://")
-	if err == nil {
-		t.Fatal("expected error when dsn is invalid")
+	if err := database.RunMigrations(config.DatabaseConfig{Driver: "postgres", DSN: "invalid-dsn://"}); err == nil {
+		t.Fatal("expected error when postgres dsn is invalid")
+	}
+	if err := database.RunMigrationsOnDB(nil, ""); err == nil {
+		t.Fatal("expected error when db is nil")
 	}
 }
 
-func TestTransactorNilPool(t *testing.T) {
-	tx := database.NewPGTransactor(nil)
-	if tx == nil {
-		t.Fatal("expected transactor instance even if pool is nil")
+func TestOpenValidation(t *testing.T) {
+	if _, err := database.Open(t.Context(), config.DatabaseConfig{}); err == nil {
+		t.Fatal("expected error when dsn is empty")
 	}
-	err := tx.InTx(context.Background(), nil)
-	if err == nil {
-		t.Fatal("expected error when inTx is called on nil pool")
+	if _, err := database.Open(t.Context(), config.DatabaseConfig{Driver: "mysql", DSN: "foo"}); err == nil {
+		t.Fatal("expected error for unsupported driver")
+	}
+	if _, err := database.OpenBackground(t.Context(), config.DatabaseConfig{Driver: "sqlite", DSN: ":memory:"}); err == nil {
+		t.Fatal("expected error when opening background pool for sqlite")
 	}
 }

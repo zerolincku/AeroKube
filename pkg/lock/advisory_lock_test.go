@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 )
 
 func TestTxAdvisoryLockerRequiresKey(t *testing.T) {
@@ -29,11 +27,10 @@ func TestTxAdvisoryLockerRequiresTx(t *testing.T) {
 }
 
 type mockTx struct {
-	pgx.Tx
-	queryRowFunc func(ctx context.Context, sql string, args ...any) pgx.Row
+	queryRowFunc func(ctx context.Context, sql string, args ...any) Row
 }
 
-func (m *mockTx) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+func (m *mockTx) QueryRowContext(ctx context.Context, sql string, args ...any) Row {
 	return m.queryRowFunc(ctx, sql, args...)
 }
 
@@ -48,7 +45,7 @@ func (r *mockRow) Scan(_ ...any) error {
 func TestTxAdvisoryLockerQueryError(t *testing.T) {
 	mockErr := errors.New("db query error")
 	tx := &mockTx{
-		queryRowFunc: func(_ context.Context, _ string, _ ...any) pgx.Row {
+		queryRowFunc: func(_ context.Context, _ string, _ ...any) Row {
 			return &mockRow{scanErr: mockErr}
 		},
 	}

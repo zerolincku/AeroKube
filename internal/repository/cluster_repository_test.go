@@ -1,11 +1,11 @@
 package repository
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -19,9 +19,13 @@ func TestMapClusterErr(t *testing.T) {
 		want error
 	}{
 		{name: "nil"},
-		{name: "no rows", err: pgx.ErrNoRows, want: ErrClusterNotFound},
-		{name: "unique violation", err: &pgconn.PgError{Code: "23505"}, want: ErrClusterConflict},
-		{name: "check violation", err: fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23514", Message: "clusters_code_check"}), want: ErrClusterInvalid},
+		{name: "no rows", err: sql.ErrNoRows, want: ErrClusterNotFound},
+		{name: "pg unique violation", err: &pgconn.PgError{Code: "23505"}, want: ErrClusterConflict},
+		{name: "sqlite unique violation", err: fakeSQLiteErr(2067), want: ErrClusterConflict},
+		{name: "sqlite fk violation", err: fakeSQLiteErr(787), want: ErrClusterConflict},
+		{name: "pg check violation", err: fmt.Errorf("insert: %w", &pgconn.PgError{Code: "23514", Message: "clusters_code_check"}), want: ErrClusterInvalid},
+		{name: "sqlite check violation", err: fakeSQLiteErr(275), want: ErrClusterInvalid},
+		{name: "sqlite not null violation", err: fakeSQLiteErr(1299), want: ErrClusterInvalid},
 		{name: "invalid text representation", err: &pgconn.PgError{Code: "22P02", Message: "invalid input syntax for type uuid"}, want: ErrClusterInvalid},
 		{name: "string data right truncation", err: &pgconn.PgError{Code: "22001", Message: "value too long"}, want: ErrClusterInvalid},
 		{name: "unknown unchanged", err: unknown, want: unknown},

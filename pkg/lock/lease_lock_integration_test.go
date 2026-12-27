@@ -4,13 +4,14 @@ package lock
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestLeaseLockerIntegration(t *testing.T) {
@@ -20,20 +21,20 @@ func TestLeaseLockerIntegration(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	db, err := sql.Open("pgx", dsn)
 	if err != nil {
-		t.Fatalf("open postgres pool: %v", err)
+		t.Fatalf("open postgres db: %v", err)
 	}
-	t.Cleanup(pool.Close)
-	ensureLeaseLockSchema(ctx, t, pool)
+	t.Cleanup(func() { _ = db.Close() })
+	ensureLeaseLockSchema(ctx, t, db)
 
 	name := fmt.Sprintf("test_lease_lock_%d", time.Now().UnixNano())
 	expiredName := name + "_expired"
 	t.Cleanup(func() {
-		_, _ = pool.Exec(ctx, "DELETE FROM app_runtime.lock_leases WHERE name IN ($1, $2)", name, expiredName)
+		_, _ = db.ExecContext(ctx, "DELETE FROM app_runtime.lock_leases WHERE name IN ($1, $2)", name, expiredName)
 	})
 
-	ownerA := NewLeaseLocker(pool, "owner-a")
+	ownerA := NewLeaseLocker(db, "owner-a")
 	leaseA, locked, err := ownerA.TryLock(ctx, name, time.Second)
 	if err != nil {
 		t.Fatalf("owner-a acquire lease lock: %v", err)
@@ -42,7 +43,7 @@ func TestLeaseLockerIntegration(t *testing.T) {
 		t.Fatalf("owner-a failed to acquire lease lock")
 	}
 
-	ownerB := NewLeaseLocker(pool, "owner-b")
+	ownerB := NewLeaseLocker(db, "owner-b")
 	_, locked, err = ownerB.TryLock(ctx, name, time.Second)
 	if err != nil {
 		t.Fatalf("owner-b acquire held lease lock: %v", err)
@@ -51,7 +52,7 @@ func TestLeaseLockerIntegration(t *testing.T) {
 		t.Fatal("expected owner-b not to acquire held lease lock")
 	}
 
-	sameOwner := NewLeaseLocker(pool, "owner-a")
+	sameOwner := NewLeaseLocker(db, "owner-a")
 	_, locked, err = sameOwner.TryLock(ctx, name, time.Second)
 	if err != nil {
 		t.Fatalf("same owner acquire held lease lock: %v", err)
@@ -102,10 +103,10 @@ func TestLeaseLockerIntegration(t *testing.T) {
 	}
 }
 
-func ensureLeaseLockSchema(ctx context.Context, t *testing.T, pool *pgxpool.Pool) {
+func ensureLeaseLockSchema(ctx context.Context, t *testing.T, db *sql.DB) {
 	t.Helper()
 
-	if _, err := pool.Exec(ctx, `
+	if _, err := db.ExecContext(ctx, `
 CREATE SCHEMA IF NOT EXISTS app_runtime;
 CREATE SEQUENCE IF NOT EXISTS app_runtime.lock_fencing_token_seq;
 CREATE TABLE IF NOT EXISTS app_runtime.lock_leases (
@@ -130,13 +131,13 @@ func TestLeaseLockerCancelledContext(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	db, err := sql.Open("pgx", dsn)
 	if err != nil {
-		t.Fatalf("open pool: %v", err)
+		t.Fatalf("open db: %v", err)
 	}
-	defer pool.Close()
+	defer func() { _ = db.Close() }()
 
-	locker := NewLeaseLocker(pool, "owner")
+	locker := NewLeaseLocker(db, "owner")
 	cancelledCtx, cancel := context.WithCancel(ctx)
 	cancel()
 

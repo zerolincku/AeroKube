@@ -25,10 +25,10 @@ func TestRBACLegacyExampleRemovalIntegration(t *testing.T) {
 		}
 	}
 	var present bool
-	if err := fixture.pool.QueryRow(t.Context(), "SELECT to_regclass('todo_items') IS NOT NULL").Scan(&present); err != nil || present {
+	if err := fixture.pool.QueryRowContext(t.Context(), "SELECT to_regclass('todo_items') IS NOT NULL").Scan(&present); err != nil || present {
 		t.Fatalf("fresh schema contains legacy table: %v, %v", present, err)
 	}
-	_, err := fixture.pool.Exec(t.Context(), `
+	_, err := fixture.pool.ExecContext(t.Context(), `
 CREATE TABLE todo_items (id integer PRIMARY KEY);
 INSERT INTO todo_items VALUES (1);
 INSERT INTO rbac_permissions (code, name, builtin) VALUES
@@ -41,17 +41,17 @@ INSERT INTO outbox_events (topic, payload) VALUES ('todo.created', '{}'), ('busi
 	if err != nil {
 		t.Fatal(err)
 	}
-	migration, err := os.ReadFile("../../db/migrations/000010_remove_legacy_example.up.sql")
+	migration, err := os.ReadFile("../../db/migrations/postgres/000010_remove_legacy_example.up.sql")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := fixture.pool.Exec(t.Context(), string(migration)); err != nil {
+		if _, err := fixture.pool.ExecContext(t.Context(), string(migration)); err != nil {
 			t.Fatal(err)
 		}
 	}
 	var clean bool
-	err = fixture.pool.QueryRow(t.Context(), `SELECT
+	err = fixture.pool.QueryRowContext(t.Context(), `SELECT
 to_regclass('todo_items') IS NULL
 AND NOT EXISTS (SELECT 1 FROM rbac_permissions WHERE code IN ('todo.read', 'todo.write'))
 AND NOT EXISTS (SELECT 1 FROM outbox_events WHERE topic='todo.created')

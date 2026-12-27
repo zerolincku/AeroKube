@@ -26,8 +26,15 @@ server:
   trusted_proxies: []
 
 database:
-  dsn: "postgres://postgres:postgres@localhost:55432/aero_kube?sslmode=disable"
-  migrations_dir: "db/migrations"
+  # 可选: sqlite | postgres；留空时按 dsn 自动识别（postgres:// -> postgres，否则 sqlite）
+  driver: ""
+  # 单机轻量模式默认使用本地 SQLite 文件（自动创建父目录）；支持 :memory:、file:...、sqlite://...
+  dsn: "./data/aero-kube.db"
+  # 留空时默认使用二进制内嵌迁移（go:embed）；如需外部覆盖可指定目录（如 "db/migrations"）
+  migrations_dir: ""
+  # 生产多副本 PostgreSQL 示例：
+  # driver: "postgres"
+  # dsn: "postgres://postgres:postgres@localhost:55432/aero_kube?sslmode=disable"
   max_open_conns: 20
   min_open_conns: 2
   background_max_open_conns: 10
@@ -36,9 +43,10 @@ database:
   max_conn_idle_time: "30m"
 
 cache:
-  # pg: 使用 PostgreSQL app_runtime.cache_entries
-  # redis: 使用 Redis String + TTL
-  provider: "pg"
+  # memory: 单机进程内内存缓存（SQLite 模式推荐，零外部依赖）
+  # pg: 使用 PostgreSQL app_runtime.cache_entries（仅 postgres 驱动可用）
+  # redis: 使用 Redis String + TTL（多副本推荐）
+  provider: "memory"
   cleanup_interval: "1m"
   redis:
     addr: "localhost:56379"
@@ -46,16 +54,6 @@ cache:
     password: ""
     db: 0
     key_prefix: "aero-kube:"
-
-queue:
-  # pg: 使用 PGMQ，默认推荐
-  # rabbitmq: 使用 RabbitMQ queue/topic exchange
-  provider: "pg"
-  default_queue: "default"
-  visibility_timeout: "30s"
-  rabbitmq:
-    url: "amqp://guest:guest@localhost:55672/"
-    exchange: "app.events"
 
 lock:
   default_ttl: "30s"

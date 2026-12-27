@@ -25,6 +25,8 @@ import (
 	"testing"
 	"time"
 
+	"aero-kube/internal/config"
+	"aero-kube/internal/database"
 	"aero-kube/internal/model"
 	"aero-kube/internal/repository"
 	"aero-kube/internal/service"
@@ -427,11 +429,11 @@ func newClusterIntegrationFixture(t *testing.T) *rbacFixture {
 		t.Fatal(err)
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pgPool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	defer pgPool.Close()
 
 	migrations := []string{
 		"000001_initialize_extensions",
@@ -443,16 +445,23 @@ func newClusterIntegrationFixture(t *testing.T) *rbacFixture {
 		"000012_enhance_clusters_tls_and_code",
 	}
 	for _, file := range migrations {
-		sqlBytes, readErr := os.ReadFile("../../db/migrations/" + file + ".up.sql")
+		sqlBytes, readErr := os.ReadFile("../../db/migrations/postgres/" + file + ".up.sql")
 		if readErr != nil {
 			t.Fatal(readErr)
 		}
-		if _, execErr := pool.Exec(ctx, string(sqlBytes)); execErr != nil {
+		if _, execErr := pgPool.Exec(ctx, string(sqlBytes)); execErr != nil {
 			t.Fatalf("migration %s: %v", file, execErr)
 		}
 	}
 
-	rbac := service.NewRBACService(repository.NewRBACRepository(pool))
+	schemaDSN := appendPGSearchPath(dsn, schema+",public")
+	db, err := database.Open(ctx, config.DatabaseConfig{Driver: "postgres", DSN: schemaDSN, MaxOpenConns: 10, MinOpenConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	rbac := service.NewRBACService(repository.NewRBACRepository(db))
 	admin, err := rbac.Bootstrap(ctx, model.RBACUserInput{Username: "admin", Password: rbacTestPassword})
 	if err != nil {
 		t.Fatal(err)
@@ -463,11 +472,11 @@ func newClusterIntegrationFixture(t *testing.T) *rbacFixture {
 	appConfig.Cluster.SyncInterval = 30 * time.Second
 	appConfig.Cluster.RequestTimeout = 5 * time.Second
 
-	application := &App{cfg: appConfig, pool: pool}
+	application := &App{cfg: appConfig, db: db}
 	server := httptest.NewServer(application.Router())
 	t.Cleanup(server.Close)
 
-	fixture := &rbacFixture{server: server, pool: pool, service: rbac, admin: admin}
+	fixture := &rbacFixture{server: server, pool: db, service: rbac, admin: admin}
 	fixture.token = fixture.login(t, "admin", rbacTestPassword)
 	return fixture
 }
@@ -560,7 +569,7 @@ func TestClusterAndNativeNamespaceIntegration(t *testing.T) {
 	}
 
 	var cipherBytes []byte
-	if err := fixture.pool.QueryRow(t.Context(), "SELECT kubeconfig_encrypted FROM clusters WHERE id = $1", cluster.ID).Scan(&cipherBytes); err != nil {
+	if err := fixture.pool.QueryRowContext(t.Context(), "SELECT kubeconfig_encrypted FROM clusters WHERE id = $1", cluster.ID).Scan(&cipherBytes); err != nil {
 		t.Fatal(err)
 	}
 	if len(cipherBytes) == 0 || bytes.Contains(cipherBytes, []byte(rawToken)) {
@@ -640,7 +649,7 @@ func TestClusterAndNativeNamespaceIntegration(t *testing.T) {
 	clusterRequest(t, fixture, http.MethodDelete, "/clusters/"+cluster.ID, fixture.token, model.ClusterDeleteInput{Version: synced.Version}, http.StatusOK)
 
 	var auditCount int
-	if err := fixture.pool.QueryRow(
+	if err := fixture.pool.QueryRowContext(
 		t.Context(),
 		"SELECT count(*) FROM rbac_audit_logs WHERE action IN ('clusters.create', 'namespaces.create', 'namespaces.delete', 'clusters.delete')",
 	).Scan(&auditCount); err != nil {

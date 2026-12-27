@@ -764,7 +764,6 @@ export default function NodeListPage() {
         node={drainTarget}
         onOpenChange={(o) => { if (!o) setDrainTarget(null); }}
         onCompleted={() => { setDetailRefreshTick((v) => v + 1); void loadNodes(); }}
-        onNavigateToTasks={() => navigate(ROUTE_PATHS.TASKS)}
       />
 
       <NodeMetaDialog

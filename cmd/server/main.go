@@ -91,23 +91,26 @@ func run(args []string, stdout, stderr io.Writer) int {
 		_, _ = fmt.Fprintf(stderr, "init logger failed: %v\n", err)
 		return 1
 	}
-	pool, err := database.OpenPool(context.Background(), cfg.Database)
+	db, err := database.Open(context.Background(), cfg.Database)
 	if err != nil {
 		slog.Error("open database failed", "err", err)
 		return 1
 	}
-	defer pool.Close()
-	bgPool, err := database.OpenBackgroundPool(context.Background(), cfg.Database)
-	if err != nil {
-		slog.Error("open background database failed", "err", err)
-		return 1
+	defer func() { _ = db.Close() }()
+	var bgDB *database.DB
+	if db.Dialect().IsPostgres() {
+		bgDB, err = database.OpenBackground(context.Background(), cfg.Database)
+		if err != nil {
+			slog.Error("open background database failed", "err", err)
+			return 1
+		}
+		defer func() { _ = bgDB.Close() }()
 	}
-	defer bgPool.Close()
-	if err := database.RunMigrations(cfg.Database.MigrationsDir, cfg.Database.DSN); err != nil {
+	if err := database.RunMigrationsOnDB(db, cfg.Database.MigrationsDir); err != nil {
 		slog.Error("run migrations failed", "err", err)
 		return 1
 	}
-	application, err := app.New(context.Background(), cfg, pool, bgPool)
+	application, err := app.New(context.Background(), cfg, db, bgDB)
 	if err != nil {
 		slog.Error("wire application failed", "err", err)
 		return 1
@@ -117,7 +120,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	server := &http.Server{Addr: cfg.Server.Addr, Handler: application.Router(), ReadHeaderTimeout: cfg.Server.ReadHeaderTimeout}
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("server started", "addr", cfg.Server.Addr)
+		slog.Info("server started", "addr", cfg.Server.Addr, "driver", db.Driver())
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -169,17 +172,17 @@ func runBootstrap(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	pool, err := database.OpenPool(ctx, cfg.Database)
+	db, err := database.Open(ctx, cfg.Database)
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "open database: %v\n", err)
 		return 1
 	}
-	defer pool.Close()
-	if err := database.RunMigrations(cfg.Database.MigrationsDir, cfg.Database.DSN); err != nil {
+	defer func() { _ = db.Close() }()
+	if err := database.RunMigrationsOnDB(db, cfg.Database.MigrationsDir); err != nil {
 		_, _ = fmt.Fprintf(stderr, "migrate: %v\n", err)
 		return 1
 	}
-	user, err := service.NewRBACService(repository.NewRBACRepository(pool)).Bootstrap(ctx, model.RBACUserInput{Username: username, DisplayName: "Administrator", Password: password})
+	user, err := service.NewRBACService(repository.NewRBACRepository(db)).Bootstrap(ctx, model.RBACUserInput{Username: username, DisplayName: "Administrator", Password: password})
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "bootstrap: %v\n", err)
 		return 1

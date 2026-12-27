@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"aero-kube/internal/config"
+	"aero-kube/internal/database"
 	"aero-kube/internal/model"
 	"aero-kube/internal/repository"
 	"aero-kube/internal/service"
@@ -30,10 +32,23 @@ const rbacTestPassword = "Integration-password-2026!"
 
 type rbacFixture struct {
 	server  *httptest.Server
-	pool    *pgxpool.Pool
+	pool    *database.DB
 	service *service.RBACService
 	admin   model.RBACUser
 	token   string
+}
+
+func appendPGSearchPath(dsn, searchPath string) string {
+	trimmed := strings.TrimSpace(dsn)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "postgres://") || strings.HasPrefix(lower, "postgresql://") {
+		sep := "?"
+		if strings.Contains(trimmed, "?") {
+			sep = "&"
+		}
+		return trimmed + sep + "search_path=" + searchPath
+	}
+	return trimmed + " search_path=" + searchPath
 }
 
 func newRBACFixture(t *testing.T, options ...service.RBACOptions) *rbacFixture {
@@ -68,21 +83,27 @@ func newRBACFixture(t *testing.T, options ...service.RBACOptions) *rbacFixture {
 		t.Fatal(err)
 	}
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema + ",public"
-	pool, err := pgxpool.NewWithConfig(ctx, cfg)
+	pgPool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(pool.Close)
+	defer pgPool.Close()
 	for _, file := range []string{"000001_initialize_extensions", "000005_create_outbox_events", "000008_create_rbac", "000009_harden_rbac_lifecycle", "000010_remove_legacy_example"} {
-		migration, err := os.ReadFile("../../db/migrations/" + file + ".up.sql")
+		migration, err := os.ReadFile("../../db/migrations/postgres/" + file + ".up.sql")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := pool.Exec(ctx, string(migration)); err != nil {
+		if _, err := pgPool.Exec(ctx, string(migration)); err != nil {
 			t.Fatalf("migration %s: %v", file, err)
 		}
 	}
-	rbac := service.NewRBACService(repository.NewRBACRepository(pool), options...)
+	schemaDSN := appendPGSearchPath(dsn, schema+",public")
+	db, err := database.Open(ctx, config.DatabaseConfig{Driver: "postgres", DSN: schemaDSN, MaxOpenConns: 10, MinOpenConns: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	rbac := service.NewRBACService(repository.NewRBACRepository(db), options...)
 	admin, err := rbac.Bootstrap(ctx, model.RBACUserInput{Username: "admin", Password: rbacTestPassword})
 	if err != nil {
 		t.Fatal(err)
@@ -92,10 +113,10 @@ func newRBACFixture(t *testing.T, options ...service.RBACOptions) *rbacFixture {
 		appConfig.Auth.SessionTTL = options[0].SessionTTL
 		appConfig.Auth.MaxSessions = options[0].MaxSessions
 	}
-	application := &App{cfg: appConfig, pool: pool}
+	application := &App{cfg: appConfig, db: db}
 	server := httptest.NewServer(application.Router())
 	t.Cleanup(server.Close)
-	fixture := &rbacFixture{server: server, pool: pool, service: rbac, admin: admin}
+	fixture := &rbacFixture{server: server, pool: db, service: rbac, admin: admin}
 	fixture.token = fixture.login(t, "admin", rbacTestPassword)
 	return fixture
 }
@@ -213,7 +234,7 @@ func TestRBACLifecycleIntegration(t *testing.T) {
 	created := fixture.request(t, "POST", "/rbac/permissions", token, model.RBACEntryInput{Code: "integration.resource.read", Name: "Integration resource"}, 200)
 	permission := rbacDecode[model.RBACEntry](t, created)
 	var author string
-	if err := fixture.pool.QueryRow(t.Context(), "SELECT actor_id::text FROM rbac_audit_logs WHERE target_id=$1 AND action='permissions.create'", permission.Code).Scan(&author); err != nil {
+	if err := fixture.pool.QueryRowContext(t.Context(), "SELECT actor_id::text FROM rbac_audit_logs WHERE target_id=$1 AND action='permissions.create'", permission.Code).Scan(&author); err != nil {
 		t.Fatal(err)
 	}
 	if author != reader.ID {
@@ -309,16 +330,16 @@ func TestRBACSafetyIntegration(t *testing.T) {
 		fixture.request(t, "POST", "/auth/login", "", model.RBACLogin{Username: "missing", Password: fmt.Sprintf("incorrect-%d", attempt)}, 401)
 	}
 	fixture.request(t, "POST", "/auth/login", "", model.RBACLogin{Username: "missing", Password: rbacTestPassword}, 429)
-	if _, err := fixture.pool.Exec(ctx, "UPDATE rbac_login_attempts SET window_start=now()-interval '16 minutes' WHERE username='missing'"); err != nil {
+	if _, err := fixture.pool.ExecContext(ctx, "UPDATE rbac_login_attempts SET window_start=now()-interval '16 minutes' WHERE username='missing'"); err != nil {
 		t.Fatal(err)
 	}
 	fixture.request(t, "POST", "/auth/login", "", model.RBACLogin{Username: "missing", Password: rbacTestPassword}, 401)
-	if _, err := fixture.pool.Exec(ctx, "UPDATE rbac_sessions SET expires_at=now()-interval '1 second' WHERE user_id=$1", user.ID); err != nil {
+	if _, err := fixture.pool.ExecContext(ctx, "UPDATE rbac_sessions SET expires_at=now()-interval '1 second' WHERE user_id=$1", user.ID); err != nil {
 		t.Fatal(err)
 	}
 	fixture.request(t, "GET", "/auth/me", token, nil, 401)
 	var hash string
-	if err := fixture.pool.QueryRow(ctx, "SELECT token_hash FROM rbac_sessions WHERE user_id=$1", fixture.admin.ID).Scan(&hash); err != nil {
+	if err := fixture.pool.QueryRowContext(ctx, "SELECT token_hash FROM rbac_sessions WHERE user_id=$1", fixture.admin.ID).Scan(&hash); err != nil {
 		t.Fatal(err)
 	}
 	if hash == fixture.token || len(hash) != 64 {
@@ -411,16 +432,16 @@ func TestRBACMultiRoleAndMigrationIntegration(t *testing.T) {
 		t.Fatalf("filtered users=%+v", page)
 	}
 	for _, migrationFile := range []string{"000009_harden_rbac_lifecycle.down", "000008_create_rbac.down", "000008_create_rbac.up", "000009_harden_rbac_lifecycle.up"} {
-		migration, err := os.ReadFile("../../db/migrations/" + migrationFile + ".sql")
+		migration, err := os.ReadFile("../../db/migrations/postgres/" + migrationFile + ".sql")
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := fixture.pool.Exec(t.Context(), string(migration)); err != nil {
+		if _, err := fixture.pool.ExecContext(t.Context(), string(migration)); err != nil {
 			t.Fatalf("migration %s: %v", migrationFile, err)
 		}
 	}
 	var count int
-	if err := fixture.pool.QueryRow(t.Context(), "SELECT count(*) FROM rbac_permissions WHERE builtin").Scan(&count); err != nil || count != 7 {
+	if err := fixture.pool.QueryRowContext(t.Context(), "SELECT count(*) FROM rbac_permissions WHERE builtin").Scan(&count); err != nil || count != 7 {
 		t.Fatalf("reapplied migration permissions=%d err=%v", count, err)
 	}
 }

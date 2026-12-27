@@ -30,6 +30,18 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 )
 
+type stubProbeAuth struct {
+	perms map[string][]string
+}
+
+func (a stubProbeAuth) Authorize(ctx context.Context, permission string) error {
+	u, _ := model.UserFromContext(ctx)
+	if slices.Contains(a.perms[u.UserID], permission) {
+		return nil
+	}
+	return response.Forbidden("missing permission: " + permission)
+}
+
 func startMockSSAK8sServer(t *testing.T) (*httptest.Server, *[]string, *sync.Mutex) {
 	t.Helper()
 	var mu sync.Mutex
@@ -98,7 +110,7 @@ func TestChallenger_ApplyClusterYAML_RBACScopeMixedAndInvalid(t *testing.T) {
 		},
 	}
 
-	auth := stubTaskAuth{
+	auth := stubProbeAuth{
 		perms: map[string][]string{
 			"res-only": {"resources.write"},
 			"wk-only":  {"workloads.write"},
@@ -253,57 +265,6 @@ func TestChallenger_ApplyClusterYAML_RBACScopeMixedAndInvalid(t *testing.T) {
 		t.Fatalf("invalid YAML caused side effect: applied=%d audits=%v", appliedCount(), audits)
 	}
 	_ = rest.Config{}
-}
-
-func TestChallenger_TaskSubmitApplyYAML_BypassProbe(t *testing.T) {
-	clusterA := "22222222-2222-2222-2222-222222222222"
-	store := newMemTaskStore()
-	tq := &stubTaskQueue{}
-	exec := stubClusterExecutor{
-		scopeFunc: func(ctx context.Context) (UserDataScope, error) {
-			u, _ := model.UserFromContext(ctx)
-			if u.UserID == "ns-wk" {
-				return BuildUserDataScope(false, []model.RoleClusterScope{
-					{ClusterID: clusterA, Namespace: "dev", AccessLevel: "write"},
-				}), nil
-			}
-			return UserDataScope{Unrestricted: true}, nil
-		},
-	}
-	auth := stubTaskAuth{
-		perms: map[string][]string{
-			"res-only": {"resources.write"},
-			"ns-only":  {"namespaces.write"},
-			"ns-wk":    {"workloads.write"},
-		},
-	}
-	svc := NewTaskService(store, tq, DefaultAsyncTaskQueue, exec).WithAuthorizer(auth)
-
-	resCtx := model.WithUser(context.Background(), model.UserContext{UserID: "res-only", Username: "res-only"})
-	nsCtx := model.WithUser(context.Background(), model.UserContext{UserID: "ns-only", Username: "ns-only"})
-	nsWkCtx := model.WithUser(context.Background(), model.UserContext{UserID: "ns-wk", Username: "ns-wk"})
-
-	// namespaces.write-only can submit Namespace YAML, rejected on Service YAML
-	if _, err := svc.SubmitApplyYAML(nsCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: "apiVersion: v1\nkind: Namespace\nmetadata:\n  name: demo\n"}); err != nil {
-		t.Fatalf("namespaces.write-only Namespace submit failed: %v", err)
-	}
-	if _, err := svc.SubmitApplyYAML(nsCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: "apiVersion: v1\nkind: Service\nmetadata:\n  name: web\n  namespace: dev\n"}); err == nil {
-		t.Fatal("namespaces.write-only Service submit should be forbidden")
-	}
-
-	// Probe: mixed ConfigMap + invalid YAML + Secret submitted by resources.write-only user must fail fast
-	mixedBroken := "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm1\n---\nkind: [invalid\n---\napiVersion: v1\nkind: Secret\nmetadata:\n  name: sec1\n"
-	if _, err := svc.SubmitApplyYAML(resCtx, model.AsyncApplyYAMLRequest{ClusterID: clusterA, YAML: mixedBroken}); err == nil {
-		t.Fatalf("expected mixed ConfigMap+invalidYAML+Secret to fail fast (no bypass)")
-	}
-
-	// Probe: namespace-scoped user (dev only) submitting Deployment targeting kube-system must be rejected upfront
-	if _, err := svc.SubmitApplyYAML(nsWkCtx, model.AsyncApplyYAMLRequest{
-		ClusterID: clusterA,
-		YAML:      "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: evil\n  namespace: kube-system\n",
-	}); err == nil {
-		t.Fatalf("expected Deployment targeting kube-system to be rejected upfront for dev-only user")
-	}
 }
 
 func TestChallenger_DryRunNoMutationNoAudit(t *testing.T) {

@@ -3,7 +3,6 @@
 package app
 
 import (
-	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -56,7 +55,7 @@ func TestRBACReviewAccountLifecycleIntegration(t *testing.T) {
 	}
 	fixture.request(t, "PATCH", "/rbac/users/"+user.ID, fixture.token, map[string]any{"enabled": true, "version": 5}, 200)
 	fixture.request(t, "GET", "/auth/me", token, nil, 401)
-	if _, err := fixture.pool.Exec(t.Context(), "INSERT INTO rbac_login_attempts(username,failures) VALUES($1,5) ON CONFLICT(username) DO UPDATE SET failures=5,window_start=now()", user.Username); err != nil {
+	if _, err := fixture.pool.ExecContext(t.Context(), "INSERT INTO rbac_login_attempts(username,failures) VALUES($1,5) ON CONFLICT(username) DO UPDATE SET failures=5,window_start=now()", user.Username); err != nil {
 		t.Fatal(err)
 	}
 	fixture.request(t, "POST", "/auth/login", "", model.RBACLogin{Username: user.Username, Password: newPassword}, 429)
@@ -192,12 +191,12 @@ func TestRBACReviewRevokedContextIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tx, err := fixture.pool.Begin(t.Context())
+	tx, err := fixture.pool.BeginTx(t.Context(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = tx.Rollback(context.Background()) }()
-	if _, err := tx.Exec(t.Context(), "SELECT pg_advisory_xact_lock(781924036)"); err != nil {
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(t.Context(), "SELECT pg_advisory_xact_lock(781924036)"); err != nil {
 		t.Fatal(err)
 	}
 	completed := make(chan error, 1)
@@ -206,10 +205,10 @@ func TestRBACReviewRevokedContextIntegration(t *testing.T) {
 		completed <- err
 	}()
 	waitRBACLock(t, fixture, "SELECT count(*) FROM pg_locks WHERE NOT granted AND locktype='advisory' AND objid=781924036")
-	if _, err := tx.Exec(t.Context(), "UPDATE rbac_sessions SET expires_at=statement_timestamp() WHERE user_id=$1", fixture.admin.ID); err != nil {
+	if _, err := tx.ExecContext(t.Context(), "UPDATE rbac_sessions SET expires_at=statement_timestamp() WHERE user_id=$1", fixture.admin.ID); err != nil {
 		t.Fatal(err)
 	}
-	if err := tx.Commit(t.Context()); err != nil {
+	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
 	}
 	select {
@@ -228,7 +227,7 @@ func waitRBACLock(t *testing.T, fixture *rbacFixture, query string) {
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
 		var count int
-		if err := fixture.pool.QueryRow(t.Context(), query).Scan(&count); err != nil {
+		if err := fixture.pool.QueryRowContext(t.Context(), query).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		if count > 0 {
@@ -285,10 +284,10 @@ func TestRBACReviewLoginRevokeConcurrencyIntegration(t *testing.T) {
 
 func TestRBACReviewCleanupPlanIntegration(t *testing.T) {
 	fixture := newRBACFixture(t)
-	if _, err := fixture.pool.Exec(t.Context(), "INSERT INTO rbac_login_attempts(username) SELECT 'pending_'||sequence FROM generate_series(1,20000) sequence; ANALYZE rbac_login_attempts"); err != nil {
+	if _, err := fixture.pool.ExecContext(t.Context(), "INSERT INTO rbac_login_attempts(username) SELECT 'pending_'||sequence FROM generate_series(1,20000) sequence; ANALYZE rbac_login_attempts"); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := fixture.pool.Query(t.Context(), "EXPLAIN (ANALYZE,BUFFERS) SELECT username FROM rbac_login_attempts WHERE window_start<statement_timestamp()-interval '1 hour' ORDER BY window_start,username LIMIT 100 FOR UPDATE SKIP LOCKED")
+	rows, err := fixture.pool.QueryContext(t.Context(), "EXPLAIN (ANALYZE,BUFFERS) SELECT username FROM rbac_login_attempts WHERE window_start<statement_timestamp()-interval '1 hour' ORDER BY window_start,username LIMIT 100 FOR UPDATE SKIP LOCKED")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,7 +312,7 @@ func TestRBACReviewCleanupPlanIntegration(t *testing.T) {
 func TestRBACReviewLargePermissionSetIntegration(t *testing.T) {
 	fixture := newRBACFixture(t)
 	role := fixture.entry(t, "roles", "large_catalog")
-	rows, err := fixture.pool.Query(t.Context(), "INSERT INTO rbac_permissions(code,name) SELECT 'large.'||sequence,'Permission '||sequence FROM generate_series(1,1001) sequence RETURNING id::text")
+	rows, err := fixture.pool.QueryContext(t.Context(), "INSERT INTO rbac_permissions(code,name) SELECT 'large.'||sequence,'Permission '||sequence FROM generate_series(1,1001) sequence RETURNING id::text")
 	if err != nil {
 		t.Fatal(err)
 	}

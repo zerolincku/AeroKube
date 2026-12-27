@@ -31,7 +31,6 @@ import {
 import { k8sResourcesApi } from '@/api/modules/k8sResources';
 import { clustersApi } from '@/api/modules/clusters';
 import { namespacesApi } from '@/api/modules/namespaces';
-import { tasksApi } from '@/api/modules/tasks';
 import { useClusterNamespaceContext } from '@/hooks/use-cluster-namespace-context';
 
 describe('M5 format & ClusterKpiGrid', () => {
@@ -210,23 +209,13 @@ describe('M5 YamlEditorWithDiff & ApplyYamlDialog', () => {
     expect(await screen.findByText('Dry-run validated OK')).toBeInTheDocument();
   });
 
-  it('supports templates, file upload, dry-run badges with action/api_version, and async submit in ApplyYamlDialog', async () => {
+  it('supports templates, file upload, dry-run badges with action/api_version, and apply in ApplyYamlDialog', async () => {
     const user = userEvent.setup();
-    vi.spyOn(k8sResourcesApi, 'applyClusterYAML').mockResolvedValue({
+    const applySpy = vi.spyOn(k8sResourcesApi, 'applyClusterYAML').mockResolvedValue({
       dry_run: true,
       items: [
         { api_version: 'autoscaling/v2', kind: 'HorizontalPodAutoscaler', namespace: 'default', name: 'demo-hpa', action: 'created' },
       ],
-    });
-    const submitTaskSpy = vi.spyOn(tasksApi, 'submitApplyYAML').mockResolvedValue({
-      id: 'task-1',
-      task_id: 'task-1',
-      type: 'apply_yaml',
-      status: 'pending',
-      target: 'cluster-1',
-      progress: 0,
-      created_at: '2026-12-01T00:00:00Z',
-      updated_at: '2026-12-01T00:00:00Z',
     });
 
     render(
@@ -247,10 +236,13 @@ describe('M5 YamlEditorWithDiff & ApplyYamlDialog', () => {
       expect((screen.getByRole('textbox', { name: /Create \/ Apply Resources via YAML/i }) as HTMLTextAreaElement).value).toContain('uploaded-cm');
     });
 
-    await user.click(screen.getByRole('checkbox', { name: /Run asynchronously|k8sResources\.applyYaml\.runAsyncLabel/i }));
     await user.click(screen.getByRole('button', { name: /^Apply YAML$/i }));
     await waitFor(() => {
-      expect(submitTaskSpy).toHaveBeenCalledWith(expect.objectContaining({ cluster_id: 'cluster-1', default_namespace: 'default', dry_run: false }));
+      expect(applySpy).toHaveBeenCalledWith('cluster-1', expect.objectContaining({
+        yaml: expect.stringContaining('uploaded-cm'),
+        default_namespace: 'default',
+        dry_run: false,
+      }));
     });
   });
 });

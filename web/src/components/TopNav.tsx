@@ -62,7 +62,6 @@ const CLUSTER_ONLY_PREFIXES = [
   '/nodes',
   '/namespaces',
   '/rbac',
-  '/tasks',
   '/settings',
   '/account',
   '/pvs',

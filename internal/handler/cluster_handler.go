@@ -148,45 +148,12 @@ type ClusterPlatformService interface {
 	ExtendedResourcesHandlerService
 }
 
-// AsyncTaskService 定义异步任务中心的 HTTP 层依赖接口。
-type AsyncTaskService interface {
-	ListTasks(ctx context.Context, query model.AsyncTaskQuery) (model.RBACPage[model.AsyncTask], error)
-	GetTask(ctx context.Context, taskID string) (model.AsyncTask, error)
-	SubmitNodeDrain(ctx context.Context, req model.AsyncNodeDrainRequest) (model.AsyncTask, error)
-	SubmitApplyYAML(ctx context.Context, req model.AsyncApplyYAMLRequest) (model.AsyncTask, error)
-	SubmitClusterSync(ctx context.Context, req model.AsyncClusterSyncRequest) (model.AsyncTask, error)
-}
-
 // ClusterHandler 提供多集群管理、节点查询及集群原生命名空间接口。
 type ClusterHandler struct{ service ClusterPlatformService }
 
 // NewClusterHandler 创建集群与命名空间 HTTP 处理器。
 func NewClusterHandler(service ClusterPlatformService) *ClusterHandler {
 	return &ClusterHandler{service: service}
-}
-
-// TaskHandler 提供异步运维任务中心的 REST 接口。
-type TaskHandler struct{ service AsyncTaskService }
-
-// NewTaskHandler 创建异步任务处理器。
-func NewTaskHandler(service AsyncTaskService) *TaskHandler { return &TaskHandler{service: service} }
-
-// Register 在 /api/v1 下注册异步任务中心路由。
-func (h *TaskHandler) Register(api *gin.RouterGroup, auth gin.HandlerFunc, perm PermissionGuard) {
-	if h == nil || h.service == nil {
-		return
-	}
-	tasks := api.Group("/tasks", auth)
-	tasks.GET("", perm("clusters.read"), queryHandler("查询参数非法", h.service.ListTasks))
-	tasks.GET("/:taskId", perm("clusters.read"), func(ctx *gin.Context) {
-		if id, ok := parseUUIDParam(ctx, "taskId", "任务 ID 格式非法"); ok {
-			res, err := h.service.GetTask(ctx.Request.Context(), id)
-			writeResult(ctx, http.StatusOK, res, err)
-		}
-	})
-	tasks.POST("/node-drain", perm("clusters.write"), jsonHandler(64<<10, http.StatusAccepted, h.service.SubmitNodeDrain))
-	tasks.POST("/apply-yaml", jsonHandler(1<<20, http.StatusAccepted, h.service.SubmitApplyYAML))
-	tasks.POST("/cluster-sync", perm("clusters.read"), jsonHandler(64<<10, http.StatusAccepted, h.service.SubmitClusterSync))
 }
 
 // Register 在 /api/v1 下注册受 RBAC 保护的集群与命名空间路由。

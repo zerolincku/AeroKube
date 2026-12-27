@@ -12,7 +12,6 @@ import (
 
 	"aero-kube/internal/config"
 	"aero-kube/pkg/cache"
-	"aero-kube/pkg/queue"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,11 +38,6 @@ func newTestConfig() *config.Config {
 		Cache: config.CacheConfig{
 			Provider:        "pg",
 			CleanupInterval: time.Minute,
-		},
-		Queue: config.QueueConfig{
-			Provider:          "pg",
-			DefaultQueue:      "default",
-			VisibilityTimeout: 30 * time.Second,
 		},
 		Lock: config.LockConfig{DefaultTTL: 30 * time.Second},
 		Log:  config.LogConfig{Level: "info"},
@@ -86,9 +80,6 @@ func TestRouterRealRoutes_Readyz_AllUp(t *testing.T) {
 		cacheRuntime: cache.NewRuntimeWithPinger(nil, func(context.Context) error {
 			return nil
 		}),
-		queueRuntime: queue.NewRuntimeWithPinger(nil, nil, func(context.Context) error {
-			return nil
-		}),
 	}
 	r := app.Router()
 
@@ -110,7 +101,7 @@ func TestRouterRealRoutes_Readyz_AllUp(t *testing.T) {
 	if res.Status != "ready" {
 		t.Fatalf("readyz status = %s, want ready", res.Status)
 	}
-	if res.Components["database"] != "up" || res.Components["cache"] != "up" || res.Components["queue"] != "up" {
+	if res.Components["database"] != "up" || res.Components["cache"] != "up" {
 		t.Fatalf("expected all components up, got %#v", res.Components)
 	}
 }
@@ -124,9 +115,6 @@ func TestRouterRealRoutes_Readyz_ComponentDown(t *testing.T) {
 			return errors.New("connection refused")
 		},
 		cacheRuntime: cache.NewRuntimeWithPinger(nil, func(context.Context) error {
-			return nil
-		}),
-		queueRuntime: queue.NewRuntimeWithPinger(nil, nil, func(context.Context) error {
 			return nil
 		}),
 	}
@@ -272,15 +260,12 @@ func TestCheckReadiness(t *testing.T) {
 			cacheRuntime: cache.NewRuntimeWithPinger(nil, func(context.Context) error {
 				return nil
 			}),
-			queueRuntime: queue.NewRuntimeWithPinger(nil, nil, func(context.Context) error {
-				return nil
-			}),
 		}
 		ready, comps := app.CheckReadiness(ctx)
 		if !ready {
 			t.Fatal("expected ready to be true")
 		}
-		if comps["database"] != "up" || comps["background_database"] != "up" || comps["cache"] != "up" || comps["queue"] != "up" {
+		if comps["database"] != "up" || comps["background_database"] != "up" || comps["cache"] != "up" {
 			t.Fatalf("unexpected components: %#v", comps)
 		}
 	})
@@ -325,22 +310,6 @@ func TestCheckReadiness(t *testing.T) {
 		}
 		if comps["cache"] != "down: redis timeout" {
 			t.Fatalf("cache status = %s", comps["cache"])
-		}
-	})
-
-	t.Run("queue failure", func(t *testing.T) {
-		app := &App{
-			dbPinger: func(context.Context) error { return nil },
-			queueRuntime: queue.NewRuntimeWithPinger(nil, nil, func(context.Context) error {
-				return errors.New("rabbitmq closed")
-			}),
-		}
-		ready, comps := app.CheckReadiness(ctx)
-		if ready {
-			t.Fatal("expected ready to be false")
-		}
-		if comps["queue"] != "down: rabbitmq closed" {
-			t.Fatalf("queue status = %s", comps["queue"])
 		}
 	})
 }

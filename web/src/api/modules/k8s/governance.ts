@@ -1,4 +1,4 @@
-import { apiClient, SKIP_ERR } from '@/api/client';
+import { apiClient, LONG_OP_TIMEOUT, SKIP_ERR } from '@/api/client';
 import type { Page } from '@/api/modules/rbac';
 import { clusterCrud, enc, nsBase, nsCrud, type ListParams } from './types';
 import type {
@@ -81,7 +81,7 @@ export const helmReleasesApi = {
     return res.items ?? [];
   },
   rollbackHelmRelease: (cid: string, ns: string, releaseName: string, input: HelmReleaseRollbackInput) =>
-    apiClient.post<HelmReleaseDetail>(`${helmUrl(cid, ns, releaseName)}/rollback`, input, SKIP_ERR),
+    apiClient.post<HelmReleaseDetail>(`${helmUrl(cid, ns, releaseName)}/rollback`, input, { ...SKIP_ERR, timeout: LONG_OP_TIMEOUT }),
   uninstallHelmRelease: (cid: string, ns: string, releaseName: string) =>
-    apiClient.delete<{ deleted: boolean }>(helmUrl(cid, ns, releaseName), SKIP_ERR),
+    apiClient.delete<{ deleted: boolean }>(helmUrl(cid, ns, releaseName), { ...SKIP_ERR, timeout: LONG_OP_TIMEOUT }),
 };

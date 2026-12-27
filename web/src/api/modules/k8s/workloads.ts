@@ -1,4 +1,4 @@
-import { apiClient, SKIP_ERR } from '@/api/client';
+import { apiClient, LONG_OP_TIMEOUT, SKIP_ERR, TRANSFER_TIMEOUT } from '@/api/client';
 import type { Page } from '@/api/modules/rbac';
 import type { RemoteFileListResult, RemoteFileUploadResult } from '@/api/modules/clusters';
 import {
@@ -71,7 +71,7 @@ export const workloadsApi = {
   deleteWorkload: (cid: string, ns: string, kind: WorkloadKind, name: string) =>
     apiClient.delete<{ deleted: boolean }>(wlUrl(cid, ns, kind, name), SKIP_ERR),
   applyClusterYAML: (cid: string, input: { yaml: string; default_namespace?: string; dry_run: boolean }) =>
-    apiClient.post<ApplyYAMLResult>(`/clusters/${cid}/apply-yaml`, input, SKIP_ERR),
+    apiClient.post<ApplyYAMLResult>(`/clusters/${cid}/apply-yaml`, input, { ...SKIP_ERR, timeout: LONG_OP_TIMEOUT }),
 
   // R3.4 Workload server-side associations & quick ops
   listWorkloadPods: (cid: string, ns: string, kind: WorkloadKind, name: string, params: PodListQueryParams = {}) =>
@@ -112,7 +112,7 @@ export const workloadsApi = {
   getPodLogs: (cid: string, ns: string, name: string, params: PodLogsQueryParams = {}) =>
     apiClient.get<PodLogsResult>(`${podUrl(cid, ns, name)}/logs`, { params }),
   downloadPodLogs: (cid: string, ns: string, name: string, params: PodLogsQueryParams = {}) =>
-    apiClient.get<Blob>(`${podUrl(cid, ns, name)}/logs/download`, { params, responseType: 'blob', ...SKIP_ERR }),
+    apiClient.get<Blob>(`${podUrl(cid, ns, name)}/logs/download`, { params, responseType: 'blob', timeout: TRANSFER_TIMEOUT, ...SKIP_ERR }),
   listEvents: (cid: string, ns: string, params: EventListQueryParams = {}) =>
     apiClient.get<Page<K8sEventItem>>(`${nsBase(cid, ns)}/events`, { params }),
   getNodeMetrics: (cid: string) => apiClient.get<NodeMetricsSnapshot>(`/clusters/${cid}/metrics/nodes`, SKIP_ERR),
@@ -124,7 +124,7 @@ export const workloadsApi = {
   uploadPodFile: (cid: string, ns: string, name: string, container: string, destDir: string, file: File, onProgress?: (p: number) => void) =>
     apiClient.upload<RemoteFileUploadResult>(`${podUrl(cid, ns, name)}/files/upload`, { container, path: destDir }, file, onProgress),
   downloadPodFile: (cid: string, ns: string, name: string, container: string, path: string) =>
-    apiClient.get<Blob>(`${podUrl(cid, ns, name)}/files/download`, { params: { container: container || undefined, path }, responseType: 'blob', ...SKIP_ERR }),
+    apiClient.get<Blob>(`${podUrl(cid, ns, name)}/files/download`, { params: { container: container || undefined, path }, responseType: 'blob', timeout: TRANSFER_TIMEOUT, ...SKIP_ERR }),
   mkdirPodFile: (cid: string, ns: string, name: string, container: string, path: string) =>
     apiClient.post<RemoteFileActionResult>(`${podUrl(cid, ns, name)}/files/mkdir`, { path, container: container || undefined }, SKIP_ERR),
   deletePodFile: (cid: string, ns: string, name: string, container: string, path: string) =>
@@ -141,7 +141,7 @@ export const workloadsApi = {
     return `/api/v1${podUrl(cid, ns, name)}/files/archive?${qs.toString()}`;
   },
   downloadPodArchive: (cid: string, ns: string, name: string, container: string, path: string) =>
-    apiClient.get<Blob>(`${podUrl(cid, ns, name)}/files/archive`, { params: { container: container || undefined, path }, responseType: 'blob', ...SKIP_ERR }),
+    apiClient.get<Blob>(`${podUrl(cid, ns, name)}/files/archive`, { params: { container: container || undefined, path }, responseType: 'blob', timeout: TRANSFER_TIMEOUT, ...SKIP_ERR }),
 
   // R4.3 HPA & PDB & R4.6 ReplicaSet
   listHPAs: hpa.list,

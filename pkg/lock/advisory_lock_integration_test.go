@@ -4,12 +4,13 @@ package lock
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"os"
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgxpool"
+	_ "github.com/jackc/pgx/v5/stdlib"
 )
 
 func TestTxAdvisoryLockerIntegration(t *testing.T) {
@@ -19,23 +20,23 @@ func TestTxAdvisoryLockerIntegration(t *testing.T) {
 	}
 
 	ctx := context.Background()
-	pool, err := pgxpool.New(ctx, dsn)
+	db, err := sql.Open("pgx", dsn)
 	if err != nil {
-		t.Fatalf("open postgres pool: %v", err)
+		t.Fatalf("open postgres db: %v", err)
 	}
-	t.Cleanup(pool.Close)
+	t.Cleanup(func() { _ = db.Close() })
 
 	key := fmt.Sprintf("test_tx_advisory_lock_%d", time.Now().UnixNano())
 
-	tx1, err := pool.Begin(ctx)
+	tx1, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("begin first tx: %v", err)
 	}
 	t.Cleanup(func() {
-		_ = tx1.Rollback(ctx)
+		_ = tx1.Rollback()
 	})
 
-	locker1 := NewTxAdvisoryLocker(tx1)
+	locker1 := NewTxAdvisoryLocker(SQLTxRowQuerier(tx1))
 	locked, err := locker1.TryLock(ctx, key)
 	if err != nil {
 		t.Fatalf("lock in first tx: %v", err)
@@ -44,15 +45,15 @@ func TestTxAdvisoryLockerIntegration(t *testing.T) {
 		t.Fatal("expected first tx to acquire advisory lock")
 	}
 
-	tx2, err := pool.Begin(ctx)
+	tx2, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("begin second tx: %v", err)
 	}
 	defer func() {
-		_ = tx2.Rollback(ctx)
+		_ = tx2.Rollback()
 	}()
 
-	locker2 := NewTxAdvisoryLocker(tx2)
+	locker2 := NewTxAdvisoryLocker(SQLTxRowQuerier(tx2))
 	locked, err = locker2.TryLock(ctx, key)
 	if err != nil {
 		t.Fatalf("lock in second tx: %v", err)
@@ -61,24 +62,24 @@ func TestTxAdvisoryLockerIntegration(t *testing.T) {
 		t.Fatal("expected second tx not to acquire advisory lock before first tx ends")
 	}
 
-	if err := tx1.Commit(ctx); err != nil {
+	if err := tx1.Commit(); err != nil {
 		t.Fatalf("commit first tx: %v", err)
 	}
 
-	tx3, err := pool.Begin(ctx)
+	tx3, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatalf("begin third tx: %v", err)
 	}
 	defer func() {
-		_ = tx3.Rollback(ctx)
+		_ = tx3.Rollback()
 	}()
 
-	locker3 := NewTxAdvisoryLocker(tx3)
+	locker3 := NewTxAdvisoryLocker(SQLTxRowQuerier(tx3))
 	locked, err = locker3.TryLock(ctx, key)
 	if err != nil {
 		t.Fatalf("lock in third tx after first tx committed: %v", err)
 	}
 	if !locked {
-		t.Fatal("expected third tx to acquire advisory lock after first tx committed")
+		t.Fatal("expected third tx to acquire advisory lock after commit")
 	}
 }

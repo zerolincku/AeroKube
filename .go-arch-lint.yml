@@ -23,16 +23,13 @@ components:
   mcpserver: { in: internal/mcpserver }
   metrics: { in: internal/metrics }
   middleware: { in: internal/middleware }
+  migrations: { in: db/migrations }
   model: { in: internal/model }
-  outbox: { in: pkg/outbox }
-  queue: { in: pkg/queue }
   repository: { in: internal/repository }
   response: { in: internal/response }
   service: { in: internal/service }
   sshclient: { in: pkg/sshclient }
-  sqlcgen: { in: internal/sqlcgen }
   webui: { in: internal/webui }
-  worker: { in: internal/worker }
   server: { in: cmd/server }
 
 deps:
@@ -48,7 +45,7 @@ deps:
   database:
     mayDependOn:
       - config
-      - sqlcgen
+      - migrations
   handler:
     mayDependOn:
       - model
@@ -73,18 +70,14 @@ deps:
       - metrics
       - model
       - response
+  migrations:
+    anyVendorDeps: true
   model:
     anyVendorDeps: true
-  outbox:
-    mayDependOn:
-      - queue
-  queue:
-    mayDependOn:
-      - config
   repository:
     mayDependOn:
+      - database
       - model
-      - sqlcgen
   response:
     anyVendorDeps: true
   service:
@@ -96,22 +89,14 @@ deps:
       - llm
       - lock
       - model
-      - queue
       - repository
       - response
-      - sqlcgen
       - sshclient
   sshclient:
-    anyVendorDeps: true
-  sqlcgen:
     anyVendorDeps: true
   webui:
     mayDependOn:
       - response
-  worker:
-    mayDependOn:
-      - model
-      - queue
   server:
     anyProjectDeps: true
     anyVendorDeps: true

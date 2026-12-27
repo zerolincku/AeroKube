@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"aero-kube/internal/config"
+	"aero-kube/internal/database"
 	"aero-kube/internal/handler"
 	"aero-kube/internal/mcpserver"
 	"aero-kube/internal/metrics"
@@ -19,26 +20,20 @@ import (
 	"aero-kube/internal/response"
 	"aero-kube/internal/service"
 	"aero-kube/internal/webui"
-	"aero-kube/internal/worker"
 	"aero-kube/pkg/cache"
 	"aero-kube/pkg/lock"
-	"aero-kube/pkg/outbox"
-	"aero-kube/pkg/queue"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // App 聚合应用配置、运行时资源和路由构建能力。
 type App struct {
 	cfg          *config.Config
-	pool         *pgxpool.Pool
-	bgPool       *pgxpool.Pool
+	db           *database.DB
+	bgDB         *database.DB
 	dbPinger     func(context.Context) error
 	bgDbPinger   func(context.Context) error
 	cacheRuntime *cache.Runtime
-	queueRuntime *queue.Runtime
-	publisher    *outbox.Publisher
 	appCtx       context.Context
 	ctxCancel    context.CancelFunc
 	closersMu    sync.Mutex
@@ -55,37 +50,31 @@ func (a *App) registerCloser(fn func()) {
 	a.closersMu.Unlock()
 }
 
-// New 创建应用实例并初始化缓存、消息队列和 outbox publisher。
-func New(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, bgPool ...*pgxpool.Pool) (*App, error) {
+// New 创建应用实例并初始化缓存运行时。
+func New(ctx context.Context, cfg *config.Config, db *database.DB, bgDB ...*database.DB) (*App, error) {
 	appCtx, cancel := context.WithCancel(ctx)
-	backgroundPool := pool
-	if len(bgPool) > 0 && bgPool[0] != nil {
-		backgroundPool = bgPool[0]
+	backgroundDB := db
+	if len(bgDB) > 0 && bgDB[0] != nil {
+		backgroundDB = bgDB[0]
 	}
-	cacheRuntime, err := cache.NewRuntime(appCtx, cfg.Cache, backgroundPool)
+	cacheRuntime, err := cache.NewRuntime(appCtx, cfg.Cache, backgroundDB.SQLDB())
 	if err != nil {
 		cancel()
 		return nil, err
 	}
-	queueRuntime, err := queue.NewRuntime(cfg.Queue, backgroundPool)
-	if err != nil {
-		cacheRuntime.Close()
-		cancel()
-		return nil, err
+	if db != nil {
+		if err := metrics.RegisterPoolCollector("main", db); err != nil {
+			slog.Warn("failed to register main pool metrics collector", "err", err)
+		}
 	}
-	publisher := outbox.NewPublisher(backgroundPool, queueRuntime.Topics)
-	publisher.Start(appCtx)
-	if err := metrics.RegisterPoolCollector("main", pool); err != nil {
-		slog.Warn("failed to register main pool metrics collector", "err", err)
-	}
-	if backgroundPool != pool {
-		if err := metrics.RegisterPoolCollector("background", backgroundPool); err != nil {
+	if backgroundDB != nil && backgroundDB != db {
+		if err := metrics.RegisterPoolCollector("background", backgroundDB); err != nil {
 			slog.Warn("failed to register background pool metrics collector", "err", err)
 		}
 	}
 	return &App{
-		cfg: cfg, pool: pool, bgPool: backgroundPool, cacheRuntime: cacheRuntime,
-		queueRuntime: queueRuntime, publisher: publisher, appCtx: appCtx, ctxCancel: cancel,
+		cfg: cfg, db: db, bgDB: backgroundDB, cacheRuntime: cacheRuntime,
+		appCtx: appCtx, ctxCancel: cancel,
 	}, nil
 }
 
@@ -105,19 +94,13 @@ func (a *App) Close() {
 		for _, fn := range closers {
 			fn()
 		}
-		if a.publisher != nil {
-			a.publisher.Close()
-		}
-		if a.queueRuntime != nil {
-			a.queueRuntime.Close()
-		}
 		if a.cacheRuntime != nil {
 			a.cacheRuntime.Close()
 		}
 	})
 }
 
-// CheckReadiness 综合检查数据库、缓存、队列等依赖就绪状态。
+// CheckReadiness 综合检查数据库、缓存等依赖就绪状态。
 func (a *App) CheckReadiness(ctx context.Context) (bool, map[string]string) {
 	components := make(map[string]string)
 	if a == nil {
@@ -135,20 +118,17 @@ func (a *App) CheckReadiness(ctx context.Context) (bool, map[string]string) {
 		}
 	}
 	pingDB := a.dbPinger
-	if pingDB == nil && a.pool != nil {
-		pingDB = a.pool.Ping
+	if pingDB == nil && a.db != nil {
+		pingDB = a.db.Ping
 	}
 	probe("database", pingDB)
 	pingBgDB := a.bgDbPinger
-	if pingBgDB == nil && a.bgPool != nil && a.bgPool != a.pool {
-		pingBgDB = a.bgPool.Ping
+	if pingBgDB == nil && a.bgDB != nil && a.bgDB != a.db {
+		pingBgDB = a.bgDB.Ping
 	}
 	probe("background_database", pingBgDB)
 	if a.cacheRuntime != nil {
 		probe("cache", a.cacheRuntime.Ping)
-	}
-	if a.queueRuntime != nil {
-		probe("queue", a.queueRuntime.Ping)
 	}
 	return allReady, components
 }
@@ -208,54 +188,41 @@ func (a *App) registerRoutes(r *gin.Engine) {
 			aiKey = strings.TrimSpace(a.cfg.Cluster.EncryptionKey)
 		}
 	}
-	if lp := a.bgPool; lp != nil {
-		clusterOpts.Locker = lock.NewLeaseLocker(lp, "")
-	} else if a.pool != nil {
-		clusterOpts.Locker = lock.NewLeaseLocker(a.pool, "")
+	if lp := a.bgDB; lp != nil && lp.Dialect().IsPostgres() {
+		clusterOpts.Locker = lock.NewLeaseLocker(lp.SQLDB(), "")
+	} else if a.db != nil && a.db.Dialect().IsPostgres() {
+		clusterOpts.Locker = lock.NewLeaseLocker(a.db.SQLDB(), "")
+	} else {
+		clusterOpts.Locker = lock.NewMemoryLeaseLocker("")
 	}
 
-	rbacService := service.NewRBACService(repository.NewRBACRepository(a.pool), policy)
+	rbacService := service.NewRBACService(repository.NewRBACRepository(a.db), policy)
 	clusterOpts.Authorizer = rbacService
-	clusterService, err := service.NewClusterService(repository.NewClusterRepository(a.pool), clusterOpts)
+	clusterService, err := service.NewClusterService(repository.NewClusterRepository(a.db), clusterOpts)
 	if err != nil {
 		panic(err)
 	}
 	if clusterService != nil {
 		a.registerCloser(clusterService.Close)
-		if a.appCtx != nil && a.pool != nil {
+		if a.appCtx != nil && a.db != nil {
 			clusterService.StartReconciler(a.appCtx)
 		}
 	}
 
-	var taskQueue queue.TaskQueue
-	if a.queueRuntime != nil {
-		taskQueue = a.queueRuntime.Tasks
-	}
-	taskService := service.NewTaskService(repository.NewTaskRepository(a.pool), taskQueue, service.DefaultAsyncTaskQueue, clusterService).WithAuthorizer(rbacService)
-	if taskQueue != nil && a.appCtx != nil && a.pool != nil {
-		if tw, err := worker.NewTaskWorker(taskQueue, taskService.QueueName(), taskService); err != nil {
-			slog.Warn("failed to initialize async task worker", "err", err)
-		} else if err := tw.Start(a.appCtx); err != nil {
-			slog.Warn("failed to start async task worker", "err", err)
-		} else {
-			a.registerCloser(tw.Close)
-		}
-	}
-
 	mcpServer := mcpserver.New(rbacService, clusterService)
-	aiService, err := service.NewAIService(repository.NewAIRepository(a.pool), mcpServer, service.AIOptions{
+	aiService, err := service.NewAIService(repository.NewAIRepository(a.db), mcpServer, service.AIOptions{
 		EncryptionKey: aiKey, RequireEncryptionKey: releaseMode, Authorizer: rbacService,
 	})
 	if err != nil {
 		panic(err)
 	}
 	a.registerCloser(aiService.Close)
-	if a.appCtx != nil && a.pool != nil {
+	if a.appCtx != nil && a.db != nil {
 		aiService.RecoverOrphanedRuns(a.appCtx)
 	}
 	var resourceCatalogStore service.ResourceCatalogStore
-	if a.pool != nil {
-		resourceCatalogStore = repository.NewResourceCatalogRepository(a.pool)
+	if a.db != nil {
+		resourceCatalogStore = repository.NewResourceCatalogRepository(a.db)
 	}
 	resourceCatalogService := service.NewResourceCatalogService(resourceCatalogStore)
 
@@ -275,7 +242,11 @@ func (a *App) registerRoutes(r *gin.Engine) {
 	if a.cacheRuntime != nil {
 		wsTicketCache = a.cacheRuntime.Store
 		if a.cacheRuntime.Store != nil {
-			if a.cfg != nil && strings.EqualFold(strings.TrimSpace(a.cfg.Cache.Provider), "redis") {
+			provider := ""
+			if a.cfg != nil {
+				provider = strings.ToLower(strings.TrimSpace(a.cfg.Cache.Provider))
+			}
+			if provider == "redis" || provider == "memory" {
 				rateLimitStore = a.cacheRuntime.Store
 			} else {
 				memLimiter := cache.NewMemoryCache()
@@ -306,7 +277,6 @@ func (a *App) registerRoutes(r *gin.Engine) {
 	standardAPI.POST("/auth/ws-ticket", auth, middleware.IssueWSTicketHandler(wsTickets))
 	handler.NewRBACHandler(rbacService).Register(standardAPI, auth)
 	handler.NewClusterHandler(clusterService).Register(standardAPI, auth, perm)
-	handler.NewTaskHandler(taskService).Register(standardAPI, auth, perm)
 	handler.NewAIHandler(aiService).Register(standardAPI, auth, perm)
 	handler.NewResourceCatalogHandler(resourceCatalogService).Register(standardAPI, auth, perm)
 	mcpServer.Register(api, auth, middleware.AISignature(aiSecret, model.ExecutionSourceMCP))

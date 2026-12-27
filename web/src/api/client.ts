@@ -14,6 +14,8 @@ const request = async <T>(config: AxiosRequestConfig): Promise<T> => {
 };
 
 export const SKIP_ERR = { skipGlobalError: true } as const;
+export const LONG_OP_TIMEOUT = 60_000;
+export const TRANSFER_TIMEOUT = 5 * 60_000;
 
 export const apiClient = {
   get: <T>(url: string, config?: AxiosRequestConfig) => request<T>({ ...config, method: 'get', url }),
@@ -35,6 +37,7 @@ export const apiClient = {
       url,
       data: form,
       ...SKIP_ERR,
+      timeout: TRANSFER_TIMEOUT,
       headers: { 'Content-Type': 'multipart/form-data' },
       onUploadProgress: (evt) => {
         if (onProgress && evt.total) onProgress(Math.min(100, Math.round((evt.loaded * 100) / evt.total)));

@@ -1,10 +1,9 @@
 import { useCallback, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { ListChecks, Plus, RefreshCw, Server } from 'lucide-react';
+import { Plus, RefreshCw, Server } from 'lucide-react';
 import { toast } from 'sonner';
 import { clustersApi, type Cluster, type ClusterOverviewSummary } from '@/api/modules/clusters';
-import { tasksApi } from '@/api/modules/tasks';
 import { can } from '@/api/modules/rbac';
 import { useStore } from '@/store/useStore';
 import { invalidateClusterContextCache } from '@/hooks/use-cluster-namespace-context';
@@ -100,22 +99,6 @@ export default function ClusterListPage() {
       toast.error(err instanceof Error ? err.message : String(err));
     }
   };
-  const handleAsyncSyncCluster = async (c: Cluster) => {
-    try {
-      const task = await tasksApi.submitClusterSync(c.id);
-      toast.success(
-        t('clusters.toast.asyncSyncSubmitted', { defaultValue: 'Async cluster sync task submitted ({{taskId}})', taskId: task.task_id }),
-        {
-          action: {
-            label: t('k8sResources.applyYaml.viewTask', { defaultValue: 'View in Task Center' }),
-            onClick: () => navigate(ROUTE_PATHS.TASKS),
-          },
-        },
-      );
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
   const runClusterOp = async (op: () => Promise<unknown>, toastKey: string) => {
     try {
       await op();
@@ -174,19 +157,6 @@ export default function ClusterListPage() {
       header: t('clusters.columns.actions'), headClassName: 'w-[9%] pr-4 text-right', cellClassName: 'pr-4 text-right',
       render: (c) => (
         <div className="inline-flex items-center justify-end gap-1">
-          {c.enabled && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              className="h-8 w-8"
-              title={t('clusters.actions.asyncSync', { defaultValue: 'Async Sync in Task Center' })}
-              aria-label={t('clusters.actions.asyncSync', { defaultValue: 'Async Sync in Task Center' })}
-              onClick={() => void handleAsyncSyncCluster(c)}
-            >
-              <ListChecks className="h-4 w-4" />
-            </Button>
-          )}
           <ClusterActionMenu
             cluster={c} canWrite={canWrite} canReadNamespaces={canReadNamespaces}
             onViewDetail={(x) => navigate(`${ROUTE_PATHS.CLUSTERS}/${x.id}`)}

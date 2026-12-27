@@ -78,7 +78,7 @@ func TestRBACAuditSnapshotsIntegration(t *testing.T) {
 			t.Fatalf("search matched JSON keys or treated literal as wildcard: %s", search)
 		}
 	}
-	_, err := fixture.pool.Exec(t.Context(), `INSERT INTO rbac_audit_logs(action,target_id,details) VALUES
+	_, err := fixture.pool.ExecContext(t.Context(), `INSERT INTO rbac_audit_logs(action,target_id,details) VALUES
 		('roles.update','legacy','{"before":{"resource":{"name":"Historic legacy name","code":"legacy.code"},"permissions":[{"name":"Legacy nested permission"}]}}'),
 		('roles.update','legacy','{"after":{"name":"After-only legacy name"},"description":"Unsearchable text"}')`)
 	if err != nil {

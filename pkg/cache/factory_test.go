@@ -2,21 +2,35 @@ package cache
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 
 	"aero-kube/internal/config"
 
 	"github.com/alicebob/miniredis/v2"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
+
+func TestNewRuntimeMemory(t *testing.T) {
+	rt, err := NewRuntime(t.Context(), config.CacheConfig{Provider: "memory"}, nil)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if rt == nil || rt.Store == nil {
+		t.Fatal("expected non-nil runtime and memory store")
+	}
+	if err := rt.Ping(t.Context()); err != nil {
+		t.Fatalf("unexpected ping error: %v", err)
+	}
+	rt.Close()
+}
 
 func TestNewRuntimePG(t *testing.T) {
 	ctx := t.Context()
 	cfg := config.CacheConfig{
 		Provider: "pg",
 	}
-	rt, err := NewRuntime(ctx, cfg, &pgxpool.Pool{})
+	rt, err := NewRuntime(ctx, cfg, &sql.DB{})
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}

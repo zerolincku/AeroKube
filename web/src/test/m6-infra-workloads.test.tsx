@@ -21,7 +21,7 @@ import { WorkloadTopologyGraph } from '@/components/resource-actions/WorkloadTop
 import { filterExecutableContainers } from '@/components/resource-actions/TerminalChrome';
 import { clustersApi, type Cluster, type ClusterNode } from '@/api/modules/clusters';
 import { namespacesApi } from '@/api/modules/namespaces';
-import { tasksApi } from '@/api/modules/tasks';
+import { apiClient } from '@/api/client';
 import { k8sResourcesApi } from '@/api/modules/k8sResources';
 import { useStore } from '@/store/useStore';
 import { identity } from './rbac-fixtures';
@@ -142,7 +142,7 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
     });
   });
 
-  it('R1.3b, R2.1 & R2.7: ClusterImportSheet degraded precheck, ClusterListPage sync status check & async sync', async () => {
+  it('R1.3b, R2.1 & R2.7: ClusterImportSheet degraded precheck & ClusterListPage sync status check', async () => {
     const user = userEvent.setup();
     const errToastSpy = vi.spyOn(toast, 'error').mockImplementation(() => '');
     const warnToastSpy = vi.spyOn(toast, 'warning').mockImplementation(() => '');
@@ -150,10 +150,6 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
     vi.spyOn(clustersApi, 'sync')
       .mockResolvedValueOnce({ ...sampleCluster, status: 'unreachable', status_message: 'timeout dial' })
       .mockResolvedValueOnce({ ...sampleCluster, status: 'degraded', status_message: '1 node NotReady' });
-    const asyncSpy = vi.spyOn(tasksApi, 'submitClusterSync').mockResolvedValue({
-      id: 't1', task_id: 'task-sync-1', type: 'cluster_sync', status: 'pending', target: 'c1', progress: 0,
-      created_at: '2026-12-01T08:00:00Z', updated_at: '2026-12-01T08:00:00Z',
-    });
 
     const { unmount } = render(
       <MemoryRouter initialEntries={['/clusters']}>
@@ -164,10 +160,6 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
     );
 
     expect(await screen.findByText('Prod 01')).toBeInTheDocument();
-
-    // Async sync button
-    await user.click(screen.getByRole('button', { name: /Async Sync|clusters\.actions\.asyncSync/i }));
-    await waitFor(() => expect(asyncSpy).toHaveBeenCalledWith('c1'));
 
     // Sync unreachable -> toast.error
     await user.click(screen.getByRole('button', { name: /More actions/i }));
@@ -213,6 +205,20 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
     expect(screen.getByText(/Pods: 77|clusters\.form\.precheckPods/)).toBeInTheDocument();
   });
 
+  it('sets an extended HTTP timeout for clustersApi.drainNode based on timeout_seconds', async () => {
+    const postSpy = vi.spyOn(apiClient, 'post').mockResolvedValue({
+      node: 'node-01', cordoned: true, evicted_pods: [], skipped_pods: [], failed_pods: [],
+    });
+    await clustersApi.drainNode('c1', 'node-01', {
+      ignore_daemonsets: true, delete_emptydir_data: false, force: false, timeout_seconds: 300,
+    });
+    expect(postSpy).toHaveBeenCalledWith(
+      '/clusters/c1/nodes/node-01/drain',
+      expect.objectContaining({ timeout_seconds: 300 }),
+      expect.objectContaining({ skipGlobalError: true, timeout: 330000 }),
+    );
+  });
+
   it('R3.1 & R2.1: ClusterDetailPage renders diagnostics, cert warning, kubelet skew, connection_mode, proxy_url', async () => {
     vi.spyOn(clustersApi, 'get').mockResolvedValue(sampleCluster);
     vi.spyOn(clustersApi, 'listNodes').mockResolvedValue([sampleNode]);
@@ -251,7 +257,7 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
     expect(screen.getByText('http://proxy.internal:7890')).toBeInTheDocument();
   });
 
-  it('R1.2b, R1.5b, R2.2 & R3.2: NodeListPage SSH perm isolation, locked system labels/taints, drain preview/async & host key reset', async () => {
+  it('R1.2b, R1.5b, R2.2 & R3.2: NodeListPage SSH perm isolation, locked system labels/taints, drain preview/sync drain & host key reset', async () => {
     const user = userEvent.setup();
     // User with ONLY clusters.read + nodes.ssh (no clusters.write!)
     useStore.setState({
@@ -277,7 +283,7 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
     expect(screen.queryByRole('menuitem', { name: /Cordon/i })).not.toBeInTheDocument();
     unmount();
 
-    // Now test with clusters.write: locked system labels/taints & drain preview + async
+    // Now test with clusters.write: locked system labels/taints & drain preview + drain
     useStore.setState({
       identity: { ...identity, permissions: ['clusters.read', 'clusters.write', 'nodes.ssh'] },
     });
@@ -288,9 +294,8 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
       pods: [{ namespace: 'default', name: 'web-0', phase: 'Running', category: 'evictable', will_evict: true }],
       warnings: ['1 Pod uses emptyDir'],
     });
-    const asyncDrainSpy = vi.spyOn(tasksApi, 'submitNodeDrain').mockResolvedValue({
-      id: 't2', task_id: 'task-drain-1', type: 'node_drain', status: 'pending', target: 'node-01', progress: 0,
-      created_at: '2026-12-01T08:00:00Z', updated_at: '2026-12-01T08:00:00Z',
+    const drainSpy = vi.spyOn(clustersApi, 'drainNode').mockResolvedValue({
+      node: 'node-01', cordoned: true, evicted_pods: ['default/web-0'], skipped_pods: [], failed_pods: [],
     });
 
     const { unmount: unmount2 } = render(
@@ -312,16 +317,13 @@ describe('M6 Infra, Workloads, Pods, Events & Autoscaling', () => {
     expect(screen.getByDisplayValue('team')).toBeEnabled();
     await user.keyboard('{Escape}');
 
-    // Drain dialog shows preview + timeout_seconds + async submit
+    // Drain dialog shows preview + timeout_seconds + sync drain
     await user.click(screen.getByRole('button', { name: /More actions/i }));
     await user.click(await screen.findByRole('menuitem', { name: /Drain Node/i }));
     expect(await screen.findByText('1 Pod uses emptyDir')).toBeInTheDocument();
     expect(screen.getByLabelText(/Timeout/i)).toHaveValue(300);
-    await user.click(screen.getByLabelText(/Run asynchronously in Task Center|nodes\.drainDialog\.runAsyncLabel/i));
-    await user.click(screen.getByRole('button', { name: /Submit Async Drain|nodes\.drainDialog\.submitAsync/i }));
-    await waitFor(() => expect(asyncDrainSpy).toHaveBeenCalledWith(expect.objectContaining({
-      cluster_id: 'c1',
-      node_name: 'node-01',
+    await user.click(screen.getByRole('button', { name: /^Drain Node$/i }));
+    await waitFor(() => expect(drainSpy).toHaveBeenCalledWith('c1', 'node-01', expect.objectContaining({
       timeout_seconds: 300,
     })));
     unmount2();

@@ -2,12 +2,12 @@
 package metrics
 
 import (
+	"database/sql"
 	"strconv"
 	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
@@ -82,10 +82,10 @@ func extractPoolStats(p any) ([4]int32, bool) {
 	case PoolStatsReporter:
 		a, i, t, m := v.PoolStats()
 		return [4]int32{a, i, t, m}, true
-	case *pgxpool.Pool:
+	case *sql.DB:
 		if v != nil {
-			s := v.Stat()
-			return [4]int32{s.AcquiredConns(), s.IdleConns(), s.TotalConns(), s.MaxConns()}, true
+			s := v.Stats()
+			return [4]int32{int32(s.InUse), int32(s.Idle), int32(s.OpenConnections), int32(s.MaxOpenConnections)}, true
 		}
 	}
 	return [4]int32{}, false
@@ -105,7 +105,7 @@ func (c *poolsCollector) Collect(ch chan<- prometheus.Metric) {
 	}
 }
 
-// RegisterPoolCollector 注册 pgxpool 或兼容接口的连接池指标采集源。
+// RegisterPoolCollector 注册 *sql.DB 或兼容接口的连接池指标采集源。
 func RegisterPoolCollector(poolName string, pool any) error {
 	if pool == nil {
 		return nil

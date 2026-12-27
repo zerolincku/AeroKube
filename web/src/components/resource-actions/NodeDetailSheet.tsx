@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  AlertTriangle, Ban, CheckCircle2, Copy, ExternalLink, Info, ListChecks,
+  AlertTriangle, Ban, CheckCircle2, Copy, ExternalLink, Info,
   Lock, LogOut, Plus, RefreshCw, Search, ShieldAlert, Sparkles, SquareTerminal, Tags, Trash2,
 } from 'lucide-react';
 import { toast } from 'sonner';
@@ -9,7 +9,6 @@ import {
   clustersApi, type ClusterNode, type ClusterNodeDetail, type NodeCondition,
   type NodeDrainPreview, type NodeDrainResult, type NodeImage, type NodeTaint,
 } from '@/api/modules/clusters';
-import { tasksApi } from '@/api/modules/tasks';
 import {
   k8sResourcesApi, type K8sEventItem, type NodeUsageMetric, type PodItem, type PodMetricsSnapshot,
 } from '@/api/modules/k8sResources';
@@ -23,14 +22,12 @@ import {
   formatDateTime, progressVariantForPercent,
 } from '@/lib/format';
 import { cn } from '@/lib/utils';
-import { ROUTE_PATHS } from '@/config/paths';
 import { buildNodeDiagnoseLaunch } from '@/lib/ai-diagnose';
 import { NodeResourceUsageBar } from '@/components/clusters/cluster-ui';
 import { ExtendedResourceCompactCell, ExtendedResourceMatrix } from '@/components/clusters/ExtendedResourceWidgets';
 import { K8sAnnotationsSection, K8sLabelsSection, QuickActionButton } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { Checkbox } from '@/components/ui/checkbox';
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -71,7 +68,6 @@ export interface NodeDrainDialogProps {
   node: ClusterNode | null;
   onOpenChange: (open: boolean) => void;
   onCompleted?: () => void;
-  onNavigateToTasks?: () => void;
 }
 
 export function NodeDrainDialog(props: NodeDrainDialogProps) {
@@ -92,7 +88,6 @@ function NodeDrainDialogBody({
   node,
   onOpenChange,
   onCompleted,
-  onNavigateToTasks,
 }: Omit<NodeDrainDialogProps, 'open' | 'node'> & { node: ClusterNode }) {
   const { t } = useTranslation();
   const [ignoreDS, setIgnoreDS] = useState(true);
@@ -100,7 +95,6 @@ function NodeDrainDialogBody({
   const [force, setForce] = useState(false);
   const [grace, setGrace] = useState('30');
   const [timeoutSec, setTimeoutSec] = useState('300');
-  const [runAsync, setRunAsync] = useState(false);
   const [draining, setDraining] = useState(false);
   const [drainResult, setDrainResult] = useState<NodeDrainResult | null>(null);
   const [preview, setPreview] = useState<NodeDrainPreview | null>(null);
@@ -130,36 +124,6 @@ function NodeDrainDialogBody({
     const gracePeriodSeconds = Number.isNaN(gp) ? undefined : gp;
     const timeoutSeconds = Number.isNaN(ts) || ts <= 0 ? undefined : ts;
     try {
-      if (runAsync) {
-        const task = await tasksApi.submitNodeDrain({
-          cluster_id: clusterId,
-          node_name: node.name,
-          ignore_daemonsets: ignoreDS,
-          delete_emptydir_data: emptyDir,
-          force,
-          grace_period_seconds: gracePeriodSeconds,
-          timeout_seconds: timeoutSeconds,
-        });
-        toast.success(
-          t('nodes.drainDialog.asyncSubmitted', {
-            defaultValue: 'Async node drain submitted ({{taskId}})',
-            taskId: task.task_id,
-          }),
-          {
-            action: {
-              label: t('k8sResources.applyYaml.viewTask', { defaultValue: 'View in Task Center' }),
-              onClick: () => {
-                if (onNavigateToTasks) onNavigateToTasks();
-                else window.location.hash = `#${ROUTE_PATHS.TASKS}`;
-              },
-            },
-          },
-        );
-        onCompleted?.();
-        onOpenChange(false);
-        return;
-      }
-
       const res = await clustersApi.drainNode(clusterId, node.name, {
         ignore_daemonsets: ignoreDS,
         delete_emptydir_data: emptyDir,
@@ -284,12 +248,6 @@ function NodeDrainDialogBody({
             </div>
           </div>
 
-          <label className="flex cursor-pointer items-center gap-2 rounded-lg border bg-muted/20 px-3 py-2 text-xs">
-            <Checkbox checked={runAsync} onCheckedChange={(c) => setRunAsync(c === true)} />
-            <ListChecks className="h-3.5 w-3.5 text-primary" />
-            <span>{t('nodes.drainDialog.runAsyncLabel', { defaultValue: 'Run asynchronously in Task Center' })}</span>
-          </label>
-
           {drainResult && (
             <div className="space-y-2 rounded-lg border bg-muted/30 p-3 text-xs">
               <div className="font-medium">
@@ -336,9 +294,7 @@ function NodeDrainDialogBody({
         <DialogFooter>
           <Button variant="outline" disabled={draining} onClick={() => onOpenChange(false)}>{t('common.actions.cancel')}</Button>
           <Button variant="destructive" disabled={draining} onClick={() => void handleSubmit()}>
-            {runAsync
-              ? t('nodes.drainDialog.submitAsync', { defaultValue: 'Submit Async Drain' })
-              : t('nodes.actions.drain')}
+            {t('nodes.actions.drain')}
           </Button>
         </DialogFooter>
       </DialogContent>

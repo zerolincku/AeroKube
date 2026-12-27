@@ -16,7 +16,7 @@ import (
 	"aero-kube/internal/repository"
 	"aero-kube/internal/response"
 
-	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -83,8 +83,10 @@ func rbacVersion(actual, expected int64) error {
 }
 
 func rbacID(id string) error {
-	var value pgtype.UUID
-	if len(id) != 36 || value.Scan(id) != nil {
+	if len(id) != 36 {
+		return response.BadRequest("无效的 UUID", nil)
+	}
+	if _, err := uuid.Parse(id); err != nil {
 		return response.BadRequest("无效的 UUID", nil)
 	}
 	return nil

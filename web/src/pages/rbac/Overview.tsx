@@ -10,7 +10,6 @@ import { can, type Page, type Resource } from '@/api/modules/rbac';
 import { clustersApi, type Cluster, type ClusterListResult, type ClusterOverviewSummary } from '@/api/modules/clusters';
 import { k8sResourcesApi, type K8sEventItem, type PodItem } from '@/api/modules/k8sResources';
 import { namespacesApi } from '@/api/modules/namespaces';
-import { tasksApi, type AsyncTask } from '@/api/modules/tasks';
 import { useStore } from '@/store/useStore';
 import { useRemote } from '@/hooks/use-remote';
 import { ALL_NAMESPACES } from '@/hooks/use-cluster-namespace-context';
@@ -551,8 +550,6 @@ function MultiClusterOverview({
   error,
   onRetry,
   canWriteClusters,
-  tasks,
-  tasksLoading,
   onEnterCluster,
 }: {
   summary: ClusterOverviewSummary;
@@ -560,8 +557,6 @@ function MultiClusterOverview({
   error?: Error;
   onRetry: () => void;
   canWriteClusters: boolean;
-  tasks: AsyncTask[];
-  tasksLoading: boolean;
   onEnterCluster: (clusterId: string) => void;
 }) {
   const { t } = useTranslation();
@@ -571,111 +566,70 @@ function MultiClusterOverview({
     <div className="space-y-5">
       <ClusterKpiGrid summary={summary} />
 
-      <div className="grid gap-5 @4xl:grid-cols-12">
-        <Card className="@4xl:col-span-8">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 border-b pb-3.5">
-            <CardTitle className="text-base">{t('overview.clusterInventory')}</CardTitle>
-            <Button variant="ghost" size="sm" asChild className="h-8 text-xs">
-              <Link to={ROUTE_PATHS.CLUSTERS}>{t('overview.viewAllClusters')}<ArrowRight className="ml-1 h-3.5 w-3.5" /></Link>
-            </Button>
-          </CardHeader>
-          <CardContent className="p-0">
-            <ErrorNotice error={error} retry={onRetry} />
-            {!error && clusters.length === 0 ? (
-              <ClusterOnboardingCard
-                title={t('overview.noClustersTitle')}
-                description={t('overview.noClustersDesc')}
-                actionLabel={canWriteClusters ? t('overview.importCluster') : undefined}
-                onAction={canWriteClusters ? () => navigate(ROUTE_PATHS.CLUSTERS) : undefined}
-              />
-            ) : (
-              <div className="divide-y">
-                {clusters.map((cluster) => {
-                  const effectiveStatus = cluster.enabled ? cluster.status : 'disabled';
-                  const cpuPct = calcUsagePercent(cluster.cpu_requested_milli, cluster.cpu_allocatable_milli);
-                  const memPct = calcUsagePercent(cluster.memory_requested_bytes, cluster.memory_allocatable_bytes);
-                  return (
-                    <div key={cluster.id} className="flex flex-col gap-3 px-5 py-3.5 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="min-w-0 flex-1 space-y-1">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <Link to={`${ROUTE_PATHS.CLUSTERS}/${cluster.id}`} className="truncate text-sm font-semibold text-primary hover:text-primary/80 hover:underline">
-                            {cluster.name}
-                          </Link>
-                          <ClusterEnvBadge environment={cluster.environment} />
-                          <StatusBadge status={effectiveStatus} dot label={t(`clusters.status.${effectiveStatus}`)} />
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between space-y-0 border-b pb-3.5">
+          <CardTitle className="text-base">{t('overview.clusterInventory')}</CardTitle>
+          <Button variant="ghost" size="sm" asChild className="h-8 text-xs">
+            <Link to={ROUTE_PATHS.CLUSTERS}>{t('overview.viewAllClusters')}<ArrowRight className="ml-1 h-3.5 w-3.5" /></Link>
+          </Button>
+        </CardHeader>
+        <CardContent className="p-0">
+          <ErrorNotice error={error} retry={onRetry} />
+          {!error && clusters.length === 0 ? (
+            <ClusterOnboardingCard
+              title={t('overview.noClustersTitle')}
+              description={t('overview.noClustersDesc')}
+              actionLabel={canWriteClusters ? t('overview.importCluster') : undefined}
+              onAction={canWriteClusters ? () => navigate(ROUTE_PATHS.CLUSTERS) : undefined}
+            />
+          ) : (
+            <div className="divide-y">
+              {clusters.map((cluster) => {
+                const effectiveStatus = cluster.enabled ? cluster.status : 'disabled';
+                const cpuPct = calcUsagePercent(cluster.cpu_requested_milli, cluster.cpu_allocatable_milli);
+                const memPct = calcUsagePercent(cluster.memory_requested_bytes, cluster.memory_allocatable_bytes);
+                return (
+                  <div key={cluster.id} className="flex flex-col gap-3 px-5 py-3.5 transition-colors hover:bg-muted/25 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link to={`${ROUTE_PATHS.CLUSTERS}/${cluster.id}`} className="truncate text-sm font-semibold text-primary hover:text-primary/80 hover:underline">
+                          {cluster.name}
+                        </Link>
+                        <ClusterEnvBadge environment={cluster.environment} />
+                        <StatusBadge status={effectiveStatus} dot label={t(`clusters.status.${effectiveStatus}`)} />
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+                        <span className="font-mono">{cluster.code}</span>
+                        {cluster.kubernetes_version && <><span>·</span><span className="font-mono">{cluster.kubernetes_version}</span></>}
+                        <span>·</span>
+                        <span className="tabular-nums">{t('clusters.columns.nodes')}: {cluster.node_ready_count}/{cluster.node_count}</span>
+                        <span>·</span>
+                        <span className="tabular-nums">Pods: {cluster.pod_count}</span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-4">
+                      {[
+                        { label: 'CPU', pct: cpuPct },
+                        { label: 'MEM', pct: memPct },
+                      ].map(({ label, pct }) => (
+                        <div key={label} className="hidden w-24 space-y-1 md:block">
+                          <div className="flex justify-between text-[11px] text-muted-foreground tabular-nums"><span>{label}</span><span>{pct}%</span></div>
+                          <Progress value={pct} variant={progressVariantForPercent(pct)} className="h-1.5" />
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
-                          <span className="font-mono">{cluster.code}</span>
-                          {cluster.kubernetes_version && <><span>·</span><span className="font-mono">{cluster.kubernetes_version}</span></>}
-                          <span>·</span>
-                          <span className="tabular-nums">{t('clusters.columns.nodes')}: {cluster.node_ready_count}/{cluster.node_count}</span>
-                          <span>·</span>
-                          <span className="tabular-nums">Pods: {cluster.pod_count}</span>
-                        </div>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-4">
-                        {[
-                          { label: 'CPU', pct: cpuPct },
-                          { label: 'MEM', pct: memPct },
-                        ].map(({ label, pct }) => (
-                          <div key={label} className="hidden w-24 space-y-1 md:block">
-                            <div className="flex justify-between text-[11px] text-muted-foreground tabular-nums"><span>{label}</span><span>{pct}%</span></div>
-                            <Progress value={pct} variant={progressVariantForPercent(pct)} className="h-1.5" />
-                          </div>
-                        ))}
-                        {cluster.enabled && (
-                          <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => onEnterCluster(cluster.id)}>
-                            {t('overview.enterClusterView')}<ArrowRight className="ml-1 h-3.5 w-3.5" />
-                          </Button>
-                        )}
-                      </div>
+                      ))}
+                      {cluster.enabled && (
+                        <Button type="button" variant="outline" size="sm" className="h-8 text-xs" onClick={() => onEnterCluster(cluster.id)}>
+                          {t('overview.enterClusterView')}<ArrowRight className="ml-1 h-3.5 w-3.5" />
+                        </Button>
+                      )}
                     </div>
-                  );
-                })}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-
-        <Card className="@4xl:col-span-4">
-          <CardHeader className="flex flex-row items-center justify-between space-y-0 border-b pb-3.5">
-            <CardTitle className="text-base">{t('overview.recentTasks')}</CardTitle>
-            <Button variant="ghost" size="sm" asChild className="h-7 px-2 text-xs">
-              <Link to={ROUTE_PATHS.TASKS}>
-                {t('overview.viewTaskCenter')}<ArrowRight className="ml-1 h-3.5 w-3.5" />
-              </Link>
-            </Button>
-          </CardHeader>
-          <CardContent className="p-0">
-            {tasksLoading && tasks.length === 0 ? (
-              <div className="py-8 text-center text-xs text-muted-foreground">{t('rbac.loading')}</div>
-            ) : tasks.length === 0 ? (
-              <div className="px-4 py-8 text-center text-xs text-muted-foreground">{t('overview.noRecentTasks')}</div>
-            ) : (
-              <div className="divide-y">
-                {tasks.map((task) => (
-                  <Link key={task.id} to={ROUTE_PATHS.TASKS} className="block space-y-1.5 px-4 py-3 text-xs transition-colors hover:bg-muted/25">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate font-mono font-medium text-foreground">{task.type}</span>
-                      <StatusBadge status={task.status} label={t(`tasks.statuses.${task.status}`, { defaultValue: task.status })} />
-                    </div>
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                      <span className="truncate font-mono">{task.target || '—'}</span>
-                      <span className="shrink-0 tabular-nums">{formatDateTime(task.created_at)}</span>
-                    </div>
-                    {(task.status === 'running' || task.status === 'pending') && (
-                      <div className="flex items-center gap-2">
-                        <Progress value={task.progress} className="h-1 flex-1" />
-                        <span className="font-mono text-[10px] text-muted-foreground tabular-nums">{task.progress}%</span>
-                      </div>
-                    )}
-                  </Link>
-                ))}
-              </div>
-            )}
-          </CardContent>
-        </Card>
-      </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   );
 }
@@ -701,8 +655,6 @@ export default function Overview() {
   const [telemetry, setTelemetry] = useState<SingleClusterTelemetry | null>(null);
   const [telemetryLoading, setTelemetryLoading] = useState(false);
   const [namespaces, setNamespaces] = useState<string[]>([]);
-  const [tasks, setTasks] = useState<AsyncTask[]>([]);
-  const [tasksLoading, setTasksLoading] = useState(false);
   const [inspectPod, setInspectPod] = useState<{ name: string; namespace: string; tab: PodDetailTab } | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
   const [wizardOpen, setWizardOpen] = useState(false);
@@ -741,24 +693,6 @@ export default function Overview() {
     setScope(next);
     if (next !== ALL_CLUSTERS_SCOPE) setActiveClusterContext(next);
   }, [setActiveClusterContext]);
-
-  useEffect(() => {
-    if (!canReadClusters || effectiveScope !== ALL_CLUSTERS_SCOPE) return;
-    let active = true;
-    queueMicrotask(async () => {
-      if (!active) return;
-      setTasksLoading(true);
-      try {
-        const res = await tasksApi.list({ page: 1, page_size: 5 });
-        if (active) setTasks(res.items ?? []);
-      } catch {
-        if (active) setTasks([]);
-      } finally {
-        if (active) setTasksLoading(false);
-      }
-    });
-    return () => { active = false; };
-  }, [canReadClusters, effectiveScope, refreshTick]);
 
   useEffect(() => {
     if (!canReadClusters || !activeClusterId) {
@@ -942,8 +876,6 @@ export default function Overview() {
             error={clustersResult.error}
             onRetry={clustersResult.reload}
             canWriteClusters={canWriteClusters}
-            tasks={tasks}
-            tasksLoading={tasksLoading}
             onEnterCluster={handleScopeChange}
           />
         )
