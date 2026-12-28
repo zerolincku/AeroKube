@@ -138,6 +138,9 @@
         --ui-shadow-card: 0 1px 2px rgb(15 23 42 / 0.03);
         --ui-shadow-nav-active: none;
         --ui-shadow-overlay: 0 14px 36px rgb(15 23 42 / 0.12);
+        --scrollbar-size: 6px;
+        --scrollbar-thumb: hsl(var(--muted-foreground) / 0.26);
+        --scrollbar-thumb-hover: hsl(var(--muted-foreground) / 0.46);
     }
 
     .dark {
@@ -196,6 +199,8 @@
         --ui-shadow-card: inset 0 1px 0 rgb(255 255 255 / 0.05), 0 1px 2px rgb(0 0 0 / 0.35);
         --ui-shadow-nav-active: none;
         --ui-shadow-overlay: 0 16px 40px rgb(0 0 0 / 0.55);
+        --scrollbar-thumb: hsl(var(--muted-foreground) / 0.28);
+        --scrollbar-thumb-hover: hsl(var(--muted-foreground) / 0.5);
     }
 
     /* High-density mode for power-user cloud consoles */
@@ -214,6 +219,30 @@
 
     * {
         @apply border-border;
+    }
+
+    /* Unified slim scrollbars across the entire application (viewport, drawers, modals, tables, inputs, code blocks) */
+    *::-webkit-scrollbar {
+        width: var(--scrollbar-size);
+        height: var(--scrollbar-size);
+    }
+    *::-webkit-scrollbar-track,
+    *::-webkit-scrollbar-corner {
+        background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+        background-color: var(--scrollbar-thumb);
+        border-radius: 9999px;
+    }
+    *::-webkit-scrollbar-thumb:hover {
+        background-color: var(--scrollbar-thumb-hover);
+    }
+    /* Scope standard scrollbar properties to engines without ::-webkit-scrollbar so Chromium 121+ keeps the slim pill styling */
+    @supports not selector(::-webkit-scrollbar) {
+        * {
+            scrollbar-width: thin;
+            scrollbar-color: var(--scrollbar-thumb) transparent;
+        }
     }
 
     body {
@@ -287,35 +316,35 @@
     }
 
     /* Subtle, consistent scrollbars inside main area, modals, drawers, tables, and code blocks */
-    .aero-scroll {
-        scrollbar-width: thin;
-        scrollbar-color: hsl(var(--border)) transparent;
-    }
     .aero-scroll::-webkit-scrollbar {
-        width: 6px;
-        height: 6px;
+        width: var(--scrollbar-size);
+        height: var(--scrollbar-size);
     }
-    .aero-scroll::-webkit-scrollbar-track {
+    .aero-scroll::-webkit-scrollbar-track,
+    .aero-scroll::-webkit-scrollbar-corner {
         background: transparent;
     }
     .aero-scroll::-webkit-scrollbar-thumb {
-        background-color: hsl(var(--border));
+        background-color: var(--scrollbar-thumb);
         border-radius: 9999px;
     }
     .aero-scroll::-webkit-scrollbar-thumb:hover {
-        background-color: hsl(var(--muted-foreground) / 0.45);
+        background-color: var(--scrollbar-thumb-hover);
+    }
+    @supports not selector(::-webkit-scrollbar) {
+        .aero-scroll {
+            scrollbar-width: thin;
+            scrollbar-color: var(--scrollbar-thumb) transparent;
+        }
     }
 
-    /* Slim scrollbar for dark-surface terminals and log viewers (independent of light/dark UI theme) */
-    .aero-scroll-dark {
-        scrollbar-width: thin;
-        scrollbar-color: rgb(161 161 170 / 0.3) transparent;
-    }
+    /* Slim scrollbar for dark-surface terminals, YAML editors, diff views, and log viewers (independent of light/dark UI theme) */
     .aero-scroll-dark::-webkit-scrollbar {
         width: 5px;
         height: 5px;
     }
-    .aero-scroll-dark::-webkit-scrollbar-track {
+    .aero-scroll-dark::-webkit-scrollbar-track,
+    .aero-scroll-dark::-webkit-scrollbar-corner {
         background: transparent;
     }
     .aero-scroll-dark::-webkit-scrollbar-thumb {
@@ -324,6 +353,12 @@
     }
     .aero-scroll-dark::-webkit-scrollbar-thumb:hover {
         background-color: rgb(161 161 170 / 0.5);
+    }
+    @supports not selector(::-webkit-scrollbar) {
+        .aero-scroll-dark {
+            scrollbar-width: thin;
+            scrollbar-color: rgb(161 161 170 / 0.3) transparent;
+        }
     }
 
     /* Slim vertical scrollbar & clean sizing for xterm.js v6 terminals */
@@ -349,5 +384,15 @@
     .aero-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical:hover > .slider,
     .aero-xterm .xterm .xterm-scrollable-element > .scrollbar.vertical > .slider.active {
         width: 6px !important;
+    }
+}
+
+@layer utilities {
+    .no-scrollbar {
+        scrollbar-width: none;
+        -ms-overflow-style: none;
+    }
+    .no-scrollbar::-webkit-scrollbar {
+        display: none;
     }
 }

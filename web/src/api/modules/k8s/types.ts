@@ -399,11 +399,25 @@ export interface GatewayParentRefInfo {
   status_message?: string;
 }
 export interface HTTPRouteBackendInfo { kind: string; name: string; namespace: string; port: number; weight: number; }
+export interface HTTPRouteMatchInfo {
+  path_type?: string;
+  path: string;
+  method?: string;
+  headers?: string[];
+  query_params?: string[];
+}
+export interface HTTPRouteFilterInfo {
+  type: string;
+  detail?: string;
+}
 export interface HTTPRouteRuleInfo {
   matches: string[];
+  match_items?: HTTPRouteMatchInfo[];
   headers?: string[];
   query_params?: string[];
   filters?: string[];
+  filter_items?: HTTPRouteFilterInfo[];
+  timeouts?: string;
   backends: HTTPRouteBackendInfo[];
 }
 export interface HTTPRouteItem extends K8sNamespacedMeta {

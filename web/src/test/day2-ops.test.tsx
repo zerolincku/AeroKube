@@ -17,8 +17,8 @@ import { identity } from './rbac-fixtures';
 
 const sampleCluster: Cluster = {
   id: '11111111-1111-1111-1111-111111111111',
-  code: 'dev-113',
-  name: '113 Cluster',
+  code: 'demo-cluster',
+  name: 'Demo Cluster',
   description: '',
   environment: 'dev',
   region: 'local',
@@ -27,7 +27,7 @@ const sampleCluster: Cluster = {
   api_server_url: 'https://10.0.0.1:6443',
   proxy_url: '',
   insecure_skip_tls_verify: true,
-  cluster_uid: 'uid-113',
+  cluster_uid: 'uid-demo',
   enabled: true,
   status: 'ready',
   status_message: '',
@@ -265,11 +265,11 @@ describe('Day-2 Ops: Nodes, Storage/Ingress, and Pod deletion', () => {
         'k3s.io/node-args': JSON.stringify([
           'agent',
           '--node-ip',
-          '192.168.1.122',
+          '10.0.0.22',
           '--kubelet-arg',
           'eviction-hard=memory.available<200Mi,nodefs.available<1Gi,nodefs.inodesFree<5%',
           '--server',
-          'https://192.168.1.150:6443',
+          'https://10.0.0.50:6443',
         ]),
       },
       taints: [{ key: 'node-role.kubernetes.io/control-plane', effect: 'NoSchedule' }],

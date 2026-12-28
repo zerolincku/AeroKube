@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
-  Activity, AlertTriangle, Box, FileText, Globe, HardDrive, KeyRound, Layers,
+  Activity, AlertTriangle, Box, FileText, GitBranch, Globe, HardDrive, KeyRound, Layers,
   Maximize2, Network, Puzzle, RefreshCw, Scale, Search, Server, ShieldCheck, ZoomIn, ZoomOut,
 } from 'lucide-react';
 import { k8sResourcesApi, type TopologyNode, type WorkloadKind, type WorkloadTopology } from '@/api/modules/k8sResources';
@@ -13,6 +13,11 @@ import { TopologyNodeInspectorSheet } from './TopologyNodeInspectorSheet';
 interface WorkloadTopologyGraphProps {
   clusterId: string; namespace: string; kind?: WorkloadKind; workloadName?: string; podName?: string;
   customObject?: { crdName: string; version?: string; objectName: string };
+  customLoader?: () => Promise<WorkloadTopology>;
+  customLoaderKey?: string;
+  layerLabels?: Record<number, string>;
+  showEdgeLabelsAlways?: boolean;
+  onInspectCustomNode?: (node: TopologyNode) => boolean;
   onInspectPod?: (podName: string, namespace: string) => void;
 }
 
@@ -35,7 +40,12 @@ function kindIcon(kind: string) {
     case 'TCPRoute':
     case 'TLSRoute':
       return <Globe className="h-3.5 w-3.5 text-sky-500" />;
+    case 'RouteRule':
+      return <GitBranch className="h-3.5 w-3.5 text-amber-500" />;
+    case 'ReferenceGrant':
+      return <ShieldCheck className="h-3.5 w-3.5 text-teal-500" />;
     case 'Service':
+    case 'ServiceImport':
       return <Network className="h-3.5 w-3.5 text-indigo-500" />;
     case 'Deployment':
     case 'StatefulSet':
@@ -68,7 +78,10 @@ function kindIcon(kind: string) {
   }
 }
 
-export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName, podName, customObject, onInspectPod }: WorkloadTopologyGraphProps) {
+export function WorkloadTopologyGraph({
+  clusterId, namespace, kind, workloadName, podName, customObject,
+  customLoader, customLoaderKey, layerLabels, showEdgeLabelsAlways, onInspectCustomNode, onInspectPod,
+}: WorkloadTopologyGraphProps) {
   const { t } = useTranslation();
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const dragStateRef = useRef<{ active: boolean; moved: boolean; startX: number; startY: number; scrollLeft: number; scrollTop: number }>({
@@ -85,24 +98,30 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
   const [reloadSeq, setReloadSeq] = useState(0);
 
   const crdName = customObject?.crdName ?? '', crdVersion = customObject?.version ?? '', crdObjectName = customObject?.objectName ?? '';
+  const loaderRef = useRef(customLoader);
+  useEffect(() => { loaderRef.current = customLoader; }, [customLoader]);
 
   useEffect(() => {
-    if (!clusterId || (crdName ? !crdObjectName : podName ? !namespace : !namespace || !kind || !workloadName)) return;
+    const useCustom = Boolean(customLoaderKey);
+    if (!clusterId || (!useCustom && (crdName ? !crdObjectName : podName ? !namespace : !namespace || !kind || !workloadName))) return;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
       setLoading(true); setError('');
-      const req = crdName
-        ? k8sResourcesApi.getCustomObjectTopology(clusterId, crdName, crdObjectName, { namespace: namespace || undefined, version: crdVersion || undefined })
-        : podName ? k8sResourcesApi.getPodTopology(clusterId, namespace, podName)
-        : k8sResourcesApi.getWorkloadTopology(clusterId, namespace, kind!, workloadName!);
+      const req = useCustom && loaderRef.current
+        ? loaderRef.current()
+        : crdName
+          ? k8sResourcesApi.getCustomObjectTopology(clusterId, crdName, crdObjectName, { namespace: namespace || undefined, version: crdVersion || undefined })
+          : podName ? k8sResourcesApi.getPodTopology(clusterId, namespace, podName)
+          : k8sResourcesApi.getWorkloadTopology(clusterId, namespace, kind!, workloadName!);
       req.then((res) => { if (active) setTopology(res); })
         .catch((err) => { if (active) setError(err instanceof Error ? err.message : t('common.error')); })
         .finally(() => { if (active) setLoading(false); });
     });
     return () => { active = false; };
-  }, [clusterId, namespace, kind, workloadName, podName, crdName, crdVersion, crdObjectName, reloadSeq, t]);
+  }, [clusterId, namespace, kind, workloadName, podName, crdName, crdVersion, crdObjectName, customLoaderKey, reloadSeq, t]);
 
+  const colGap = showEdgeLabelsAlways ? 96 : COL_GAP;
   const layout = useMemo(() => {
     const positions = new Map<string, { x: number; y: number; node: TopologyNode }>();
     const layers: { layer: number; x: number; count: number }[] = [];
@@ -114,17 +133,17 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
     const maxCount = Math.max(...sorted.map((l) => (byLayer.get(l) ?? []).length), 1);
     const contentH = maxCount * NODE_H + Math.max(0, maxCount - 1) * ROW_GAP;
     const height = Math.max(240, contentH + PAD_Y * 2 + 12);
-    const width = Math.max(640, sorted.length * NODE_W + Math.max(0, sorted.length - 1) * COL_GAP + PAD_X * 2);
+    const width = Math.max(640, sorted.length * NODE_W + Math.max(0, sorted.length - 1) * colGap + PAD_X * 2);
 
     sorted.forEach((layer, colIdx) => {
       const nodes = byLayer.get(layer) ?? [];
-      const x = PAD_X + colIdx * (NODE_W + COL_GAP);
+      const x = PAD_X + colIdx * (NODE_W + colGap);
       const startY = PAD_Y + (contentH - (nodes.length * NODE_H + Math.max(0, nodes.length - 1) * ROW_GAP)) / 2;
       layers.push({ layer, x, count: nodes.length });
       nodes.forEach((node, rowIdx) => positions.set(node.id, { x, y: startY + rowIdx * (NODE_H + ROW_GAP), node }));
     });
     return { positions, layers, width, height };
-  }, [topology]);
+  }, [topology, colGap]);
 
   const searchMatchedIds = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
@@ -162,7 +181,7 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
   };
 
   const layerLabel = (layer: number) =>
-    t(`workloads.topology.layers.${layer < 0 ? 'owner' : LAYER_KEYS[layer] ?? 'dependency'}`);
+    layerLabels?.[layer] ?? t(`workloads.topology.layers.${layer < 0 ? 'owner' : LAYER_KEYS[layer] ?? 'dependency'}`);
 
   if (loading && !topology) return <div className="rounded-lg border py-12 text-center text-sm text-muted-foreground">{t('rbac.loading')}</div>;
   if (error) return <div className="rounded-lg border border-destructive/30 bg-destructive/10 p-4 text-xs text-destructive">{error}</div>;
@@ -272,7 +291,30 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
                       markerEnd={isActive ? 'url(#topo-arrow-active)' : 'url(#topo-arrow)'}
                       className={`transition-colors ${isActive ? 'stroke-primary' : hoveredId !== null ? 'stroke-muted-foreground/20' : 'stroke-muted-foreground/50'}`}
                     />
-                    {edge.label && isActive && <text x={(x1 + x2) / 2} y={(y1 + y2) / 2 - 5} textAnchor="middle" className="fill-primary font-mono text-[10px] font-medium">{edge.label}</text>}
+                    {edge.label && (isActive || (showEdgeLabelsAlways && hoveredId === null)) && (() => {
+                      const pillW = Math.min(Math.max(40, edge.label.length * 5.8 + 10), colGap - 8);
+                      return (
+                        <g>
+                          <rect
+                            x={(x1 + x2) / 2 - pillW / 2}
+                            y={(y1 + y2) / 2 - 11}
+                            width={pillW}
+                            height={15}
+                            rx={4}
+                            className={isActive ? 'fill-background stroke-primary/60' : 'fill-background/95 stroke-border'}
+                            strokeWidth={0.8}
+                          />
+                          <text
+                            x={(x1 + x2) / 2}
+                            y={(y1 + y2) / 2 - 0.5}
+                            textAnchor="middle"
+                            className={`font-mono text-[9.5px] font-medium ${isActive ? 'fill-primary' : 'fill-muted-foreground'}`}
+                          >
+                            {edge.label}
+                          </text>
+                        </g>
+                      );
+                    })()}
                   </g>
                 );
               })}
@@ -286,6 +328,7 @@ export function WorkloadTopologyGraph({ clusterId, namespace, kind, workloadName
                   onMouseEnter={() => setHoveredId(node.id)} onMouseLeave={() => setHoveredId(null)}
                   onClick={() => {
                     if (dragStateRef.current.moved) return;
+                    if (onInspectCustomNode?.(node)) return;
                     if (node.kind === 'Pod' && onInspectPod) onInspectPod(node.name, node.namespace || namespace);
                     else setInspectedNode(node);
                   }}

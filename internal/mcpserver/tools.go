@@ -727,7 +727,7 @@ func (s *Server) registerDefaultTools() {
 			return c.TestConnection(ctx, in)
 		})
 	regTool(s, "clusters.write", "create_cluster", "将一个新的 Kubernetes 集群通过 KubeConfig 纳管添加到 AeroKube 平台（建议先用 test_cluster_connection 预检）",
-		objSchema("*code:集群唯一编码（小写字母开头，仅含小写字母/数字/连字符，如 dev-150）", "*name:集群显示名称（如 150 集群）", "environment:环境标识: dev / test / staging / prod，默认 dev", "*kubeconfig:完整 KubeConfig YAML 文本", "description:可选说明备注", "region:可选地域/机房标识", "labels:object:可选集群标签键值对", "proxy_url:可选代理地址", "insecure_skip_tls_verify:bool:是否跳过 TLS 证书校验，默认 false"),
+		objSchema("*code:集群唯一编码（小写字母开头，仅含小写字母/数字/连字符，如 dev-cluster）", "*name:集群显示名称（如 开发集群）", "environment:环境标识: dev / test / staging / prod，默认 dev", "*kubeconfig:完整 KubeConfig YAML 文本", "description:可选说明备注", "region:可选地域/机房标识", "labels:object:可选集群标签键值对", "proxy_url:可选代理地址", "insecure_skip_tls_verify:bool:是否跳过 TLS 证书校验，默认 false"),
 		writeAnn("添加纳管集群"), func(ctx context.Context, in model.ClusterCreateInput) (any, error) {
 			if strings.TrimSpace(in.Environment) == "" {
 				in.Environment = "dev"

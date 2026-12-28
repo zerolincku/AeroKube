@@ -139,6 +139,14 @@ Authorization: Bearer {{token}}
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/httproutes?page=1&page_size=20
 Authorization: Bearer {{token}}
 
+### 29a. Get HTTPRoute traffic topology
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/httproutes/demo-route/topology
+Authorization: Bearer {{token}}
+
+### 29b. Get Gateway API global traffic topology
+GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/_all/gateway-api/topology
+Authorization: Bearer {{token}}
+
 ### 30. Get ConfigMap / Secret reverse references
 GET {{baseUrl}}/api/v1/clusters/{{clusterId}}/namespaces/default/configmaps/demo-config/references
 Authorization: Bearer {{token}}

@@ -252,4 +252,92 @@ describe('AiAssistantRoot streaming scroll behavior', () => {
     expect(useStore.getState().aiViewMode).toBe('drawer');
     expect(useStore.getState().aiSelectedMode).toBe('read_only');
   });
+
+  it('reconnects on clean EOF without terminal event and keeps stop button active after retries exhaust', async () => {
+    const streamMock = vi.mocked(await import('@/api/modules/ai').then((m) => m.streamAIRunEvents));
+    streamMock.mockClear();
+
+    const runtimeRunning = {
+      model_ready: true,
+      can_configure: false,
+      policy: {
+        id: 'default',
+        default_mode: 'read_only' as const,
+        max_allowed_mode: 'full' as const,
+        prod_max_mode: 'approval' as const,
+        require_approval_for_destructive: true,
+        max_steps_per_run: 20,
+        max_writes_per_run: 5,
+        approval_ttl_seconds: 600,
+      },
+      active_runs: [
+        {
+          id: 'run-1',
+          session_id: 'sess-1',
+          user_id: '1',
+          status: 'running' as const,
+          execution_mode: 'read_only' as const,
+          step_count: 1,
+          write_count: 0,
+          started_at: new Date().toISOString(),
+        },
+      ],
+      pending_approvals: [],
+    };
+    const runtimeSpy = vi.spyOn(aiApi, 'runtime').mockResolvedValue(runtimeRunning);
+    const cancelSpy = vi.spyOn(aiApi, 'cancelRun').mockResolvedValue({ cancelled: true });
+
+    let callCount = 0;
+    streamMock.mockImplementation(async (_runId, afterSeq, onEvent) => {
+      callCount += 1;
+      if (callCount === 1) {
+        onEvent({ seq: 1, event: 'text_delta', data: { delta: 'Checking clusters' } });
+        onEvent({ seq: 2, event: 'tool_call', data: { tool_call_id: 'tc-1', tool: 'list_clusters', title: 'List clusters' } });
+        // Simulate abrupt clean EOF without terminal event.
+        return;
+      }
+      if (callCount === 2) {
+        expect(afterSeq).toBe(2);
+        onEvent({ seq: 3, event: 'tool_result', data: { tool: 'list_clusters', ok: true, summary: '6 clusters' } });
+        onEvent({ seq: 4, event: 'text_delta', data: { delta: 'Final report' } });
+        // Return EOF again until retries exhaust to verify stop button remains visible.
+        return;
+      }
+      // Subsequent retries also hit EOF.
+    });
+
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      render(
+        <MemoryRouter>
+          <AiAssistantRoot />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() => {
+        expect(callCount).toBeGreaterThanOrEqual(1);
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15000);
+      });
+
+      await waitFor(() => {
+        expect(callCount).toBeGreaterThanOrEqual(2);
+      });
+
+      // The transition remark before tool_call should be tucked inside the tool trace card, not duplicated below.
+      expect(screen.getByText('Checking clusters')).toBeInTheDocument();
+      expect(screen.getByText('Final report')).toBeInTheDocument();
+
+      // Even after SSE retries exhaust, runtime still shows run-1 running, so Stop button must stay available.
+      const stopBtn = await screen.findByTitle(/停止执行|Stop/i);
+      fireEvent.click(stopBtn);
+      await waitFor(() => {
+        expect(cancelSpy).toHaveBeenCalledWith('run-1');
+      });
+      expect(runtimeSpy).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

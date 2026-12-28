@@ -1,0 +1,44 @@
+# Single-container AeroKube image with embedded Web UI and pure-Go SQLite.
+# Build for ARM64: docker buildx build --platform linux/arm64 -f Dockerfile.sqlite -t aero-kube:sqlite-arm64 --load .
+FROM --platform=$BUILDPLATFORM node:24-alpine AS web-build
+WORKDIR /src/web
+RUN corepack enable && corepack prepare pnpm@10.18.1 --activate
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+COPY web ./
+RUN pnpm build
+
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS go-build
+ARG TARGETOS=linux
+ARG TARGETARCH=arm64
+WORKDIR /src
+COPY go.mod go.sum ./
+RUN go mod download
+COPY cmd ./cmd
+COPY db ./db
+COPY internal ./internal
+COPY pkg ./pkg
+COPY --from=web-build /src/web/dist ./internal/webui/dist
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" \
+    go build -tags embed_ui -trimpath -ldflags="-s -w" -o /server ./cmd/server
+
+FROM alpine:3.22
+RUN apk add --no-cache ca-certificates tzdata && adduser -D -u 10001 app
+WORKDIR /app
+COPY --from=go-build /server /app/server
+COPY --chmod=0755 docker/sqlite-entrypoint.sh /app/entrypoint.sh
+RUN mkdir -p /app/data && chown app:app /app/data
+
+ENV APP_SERVER_ADDR=":8080" \
+    APP_SERVER_MODE="release" \
+    APP_DATABASE_DRIVER="sqlite" \
+    APP_DATABASE_DSN="/app/data/aero-kube.db" \
+    APP_CACHE_PROVIDER="memory"
+
+VOLUME ["/app/data"]
+USER app
+EXPOSE 8080
+HEALTHCHECK --interval=10s --timeout=3s --retries=10 --start-period=5s \
+  CMD wget -q -O - http://127.0.0.1:8080/readyz >/dev/null || exit 1
+ENTRYPOINT ["/app/entrypoint.sh"]
+CMD ["start"]

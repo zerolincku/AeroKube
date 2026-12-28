@@ -240,8 +240,9 @@ describe('Milestone M7: Network, Storage, Gateway, CRD, RBAC, Governance & Helm'
     );
     await waitFor(() => expect(listHttpSpy).toHaveBeenLastCalledWith('c1', 'prod', expect.objectContaining({ page: 1 })));
 
-    // Clicking Service backend link navigates with &namespace= and &search=
-    await user.click(await screen.findByRole('button', { name: /\/v1 → backend-svc:8080/i }));
+    // Compact rule summary badge is shown and clicking Service backend link navigates with &namespace= and &search=
+    expect(await screen.findByText(/1 rules · 1 svc/i)).toBeInTheDocument();
+    await user.click(await screen.findByRole('button', { name: /backend-svc:8080/i }));
     expect(screen.getByTestId('location-probe')).toHaveTextContent('/services?cluster=c1&namespace=prod&search=backend-svc');
   });
 

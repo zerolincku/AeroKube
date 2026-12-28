@@ -117,9 +117,16 @@ func (h *ClusterHandler) registerNamespaceResourceRoutes(clusters *gin.RouterGro
 	regNSResourceCRUD(clusters, perm, "pvcs", "resources.read", "resources.write", s.ListPVCs, s.GetPVC, s.ApplyPVCYAML, s.DeletePVC)
 
 	clusters.GET("/:clusterId/gateway-api/status", perm("resources.read"), clusterGetHandler(s.GetGatewayAPIStatus))
+	clusters.GET("/:clusterId/namespaces/:name/gateway-api/topology", perm("resources.read"), func(ctx *gin.Context) {
+		if cid, ns, ok := parseClusterAndNamespace(ctx); ok {
+			res, err := s.GetGatewayAPITopology(ctx.Request.Context(), cid, ns)
+			writeResult(ctx, http.StatusOK, res, err)
+		}
+	})
 	regClusterResourceCRUD(clusters, perm, "gatewayclasses", "resources.read", "resources.write", s.ListGatewayClasses, s.GetGatewayClass, s.ApplyGatewayClassYAML, s.DeleteGatewayClass)
 	regNSResourceCRUD(clusters, perm, "gateways", "resources.read", "resources.write", s.ListGateways, s.GetGateway, s.ApplyGatewayYAML, s.DeleteGateway)
 	regNSResourceCRUD(clusters, perm, "httproutes", "resources.read", "resources.write", s.ListHTTPRoutes, s.GetHTTPRoute, s.ApplyHTTPRouteYAML, s.DeleteHTTPRoute)
+	clusters.GET("/:clusterId/namespaces/:name/httproutes/:resourceName/topology", perm("resources.read"), nsResourceGetHandler("resourceName", s.GetHTTPRouteTopology))
 	regClusterResourceCRUD(clusters, perm, "storageclasses", "resources.read", "resources.write", s.ListStorageClasses, s.GetStorageClass, s.ApplyStorageClassYAML, s.DeleteStorageClass)
 
 	clusters.GET("/:clusterId/crds", perm("resources.read"), clusterQueryHandler("CRD 查询参数非法", s.ListCRDs))

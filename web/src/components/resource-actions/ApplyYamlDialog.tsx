@@ -246,7 +246,7 @@ export function ApplyYamlDialog({
                   </Button>
                 </div>
               </div>
-              <div className="max-h-60 overflow-auto rounded-md border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100">
+              <div className="aero-scroll-dark max-h-60 overflow-auto rounded-md border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100">
                 {diffResult.added === 0 && diffResult.removed === 0 ? (
                   <div className="p-4 text-center text-zinc-400">{t('yamlEditor.noChanges')}</div>
                 ) : (

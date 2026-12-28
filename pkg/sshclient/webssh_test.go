@@ -28,7 +28,7 @@ func TestValidateHostAndResolvedIP(t *testing.T) {
 	}
 
 	allowed := []string{
-		"192.168.1.113",
+		"10.0.0.10",
 		"10.0.12.5",
 		"worker-01.internal",
 	}
@@ -43,14 +43,14 @@ func TestValidateHostAndResolvedIP(t *testing.T) {
 			t.Fatalf("expected metadata IP %s to be rejected by validateResolvedIP", ipStr)
 		}
 	}
-	if err := validateResolvedIP(net.ParseIP("192.168.1.113"), "192.168.1.113"); err != nil {
+	if err := validateResolvedIP(net.ParseIP("10.0.0.10"), "10.0.0.10"); err != nil {
 		t.Fatalf("expected private LAN IP to pass validateResolvedIP, got: %v", err)
 	}
 }
 
 func TestConfigValidate(t *testing.T) {
 	valid := Config{
-		Host:     "192.168.1.113",
+		Host:     "10.0.0.10",
 		Port:     22,
 		Username: "root",
 		Password: "secret",

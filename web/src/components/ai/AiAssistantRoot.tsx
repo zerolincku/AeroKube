@@ -25,7 +25,10 @@ import { cn } from '@/lib/utils';
 import { AiApprovalCard } from './AiApprovalCard';
 import { AiMarkdown } from './AiMarkdown';
 
-type ToolTraceItem = { id: string; tool: string; title?: string; risk?: string; status: 'running' | 'done' | 'error'; summary?: string };
+type ToolTraceItem = {
+  id: string; tool: string; title?: string; risk?: string;
+  status: 'running' | 'done' | 'error'; summary?: string; text_before?: string;
+};
 
 const MODE_ORDER: Record<AIExecutionMode, number> = { read_only: 0, approval: 1, full: 2 };
 const MAX_SSE_RETRIES = 3;
@@ -91,6 +94,7 @@ function parsePersistedToolTraces(raw: unknown): ToolTraceItem[] {
     if (!item || typeof item !== 'object') return acc;
     const o = item as Record<string, unknown>;
     if (typeof o.tool !== 'string' || !o.tool) return acc;
+    const textBefore = typeof o.text_before === 'string' && o.text_before.trim() ? o.text_before.trim() : undefined;
     acc.push({
       id: typeof o.id === 'string' && o.id ? o.id : `persisted-${idx}`,
       tool: o.tool,
@@ -98,6 +102,7 @@ function parsePersistedToolTraces(raw: unknown): ToolTraceItem[] {
       risk: typeof o.risk === 'string' ? o.risk : undefined,
       status: o.status === 'error' ? 'error' : 'done',
       summary: typeof o.summary === 'string' ? o.summary : undefined,
+      text_before: textBefore,
     });
     return acc;
   }, []);
@@ -123,14 +128,21 @@ function ToolTracesBox({ traces, expanded, onToggle }: { traces: ToolTraceItem[]
       {isExpanded && (
         <div className="space-y-1.5 border-t px-3 py-2">
           {traces.map((tr) => (
-            <div key={tr.id} className="flex items-start justify-between gap-3 text-[11.5px]">
-              <div className="flex min-w-0 items-center gap-1.5">
-                {tr.status === 'running' ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
-                  : tr.status === 'done' ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
-                  : <XCircle className="h-3.5 w-3.5 shrink-0 text-destructive" />}
-                <span className="truncate font-mono text-foreground/90">{tr.title || tr.tool}</span>
+            <div key={tr.id} className="space-y-1">
+              {tr.text_before && (
+                <div className="border-l-2 border-primary/30 pl-2 text-[11.5px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-words">
+                  {tr.text_before}
+                </div>
+              )}
+              <div className="flex items-start justify-between gap-3 text-[11.5px]">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  {tr.status === 'running' ? <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                    : tr.status === 'done' ? <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600" />
+                    : <XCircle className="h-3.5 w-3.5 shrink-0 text-destructive" />}
+                  <span className="truncate font-mono text-foreground/90">{tr.title || tr.tool}</span>
+                </div>
+                {tr.summary && <span className="max-w-56 truncate text-muted-foreground" title={tr.summary}>{tr.summary}</span>}
               </div>
-              {tr.summary && <span className="max-w-56 truncate text-muted-foreground" title={tr.summary}>{tr.summary}</span>}
             </div>
           ))}
         </div>
@@ -185,6 +197,8 @@ export function AiAssistantRoot() {
   const isComposingRef = useRef(false);
   const compositionEndAtRef = useRef(0);
   const subscribedSessionIdRef = useRef<string | null>(null);
+  const autoAttachedRunIdRef = useRef<string | null>(null);
+  const pendingTurnTextRef = useRef('');
   const lastSeqRef = useRef(0);
   const reconnectTimerRef = useRef<number | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -266,7 +280,10 @@ export function AiAssistantRoot() {
     lastSeqRef.current = 0;
   }, [clearReconnectTimer]);
 
-  const resetStreamState = useCallback(() => { setActiveRunId(null); setIsStreaming(false); setStreamingText(''); setToolTraces([]); }, []);
+  const resetStreamState = useCallback(() => {
+    pendingTurnTextRef.current = '';
+    setActiveRunId(null); setIsStreaming(false); setStreamingText(''); setToolTraces([]);
+  }, []);
 
   const subscribeToRun = useCallback((runId: string, sessionId: string) => {
     clearReconnectTimer();
@@ -274,6 +291,8 @@ export function AiAssistantRoot() {
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     subscribedSessionIdRef.current = sessionId;
+    autoAttachedRunIdRef.current = runId;
+    pendingTurnTextRef.current = '';
     lastSeqRef.current = 0;
     setActiveRunId(runId); setIsStreaming(true); setStreamingText(''); setToolTraces([]); setToolsExpanded(true);
 
@@ -283,18 +302,33 @@ export function AiAssistantRoot() {
       let attempt = 0, terminal = false;
       const handleEvent = (ev: AIRunSSEEvent) => {
         if (ctrl.signal.aborted) return;
-        if (typeof ev.seq === 'number' && ev.seq > lastSeqRef.current) lastSeqRef.current = ev.seq;
+        if (typeof ev.seq === 'number' && ev.seq > 0) {
+          if (ev.seq <= lastSeqRef.current) return;
+          lastSeqRef.current = ev.seq;
+          attempt = 0;
+        }
         switch (ev.event) {
           case 'text_delta':
-            if (typeof ev.data.delta === 'string' && ev.data.delta) setStreamingText((prev) => prev + ev.data.delta);
+            if (typeof ev.data.delta === 'string' && ev.data.delta) {
+              pendingTurnTextRef.current += ev.data.delta;
+              setStreamingText((prev) => prev + ev.data.delta);
+            }
             break;
-          case 'tool_call':
+          case 'tool_call': {
+            // 将工具调用前的过渡旁白归入执行过程折叠卡片，避免与最终报告混排成零散段落。
+            const note = pendingTurnTextRef.current.replace(/\r\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+            if (note) {
+              pendingTurnTextRef.current = '';
+              setStreamingText('');
+            }
             setToolTraces((prev) => [...prev, {
               id: String(ev.data.tool_call_id || `${ev.seq}`), tool: String(ev.data.tool || ''),
               title: typeof ev.data.title === 'string' ? ev.data.title : undefined,
               risk: typeof ev.data.risk === 'string' ? ev.data.risk : undefined, status: 'running',
+              text_before: note || undefined,
             }]);
             break;
+          }
           case 'tool_result': {
             const toolName = String(ev.data.tool || ''), summary = typeof ev.data.summary === 'string' ? ev.data.summary : '';
             setToolTraces((prev) => {
@@ -325,6 +359,7 @@ export function AiAssistantRoot() {
           case 'run_failed':
           case 'run_cancelled':
             terminal = true;
+            pendingTurnTextRef.current = '';
             setIsStreaming(false);
             setActiveRunId(null);
             if (ev.event === 'run_completed') {
@@ -339,14 +374,44 @@ export function AiAssistantRoot() {
         }
       };
 
+      const settleIfRunEnded = async () => {
+        const rt = await refreshRuntime();
+        if (ctrl.signal.aborted || terminal) return true;
+        if (rt && !rt.active_runs?.some((r) => r.id === runId && r.status === 'running')) {
+          terminal = true;
+          pendingTurnTextRef.current = '';
+          setIsStreaming(false);
+          setActiveRunId(null);
+          setStreamingText('');
+          setToolTraces([]);
+          setToolsExpanded(false);
+          void loadSessionDetail(sessionId);
+          return true;
+        }
+        return false;
+      };
+
       while (!ctrl.signal.aborted && !terminal) {
         try {
           await streamAIRunEvents(runId, lastSeqRef.current, handleEvent, ctrl.signal);
-          if (!ctrl.signal.aborted && !terminal) setIsStreaming(false);
-          break;
+          if (ctrl.signal.aborted || terminal) break;
+          // 反向代理/服务端慢消费关闭导致的非终态 EOF：先核对任务状态，若仍在运行则按 lastSeq 自动重连。
+          if (await settleIfRunEnded()) break;
+          if (attempt >= MAX_SSE_RETRIES) {
+            setIsStreaming(false);
+            void loadSessionDetail(sessionId);
+            break;
+          }
+          attempt += 1;
+          await abortableDelay(SSE_RETRY_BASE_MS * Math.pow(2, attempt - 1), ctrl.signal, reconnectTimerRef);
         } catch (err) {
           if (ctrl.signal.aborted || terminal) break;
-          if ((err instanceof Error && /\((401|403|404)\)/.test(err.message)) || attempt >= MAX_SSE_RETRIES) { setIsStreaming(false); break; }
+          if ((err instanceof Error && /\((401|403|404)\)/.test(err.message)) || attempt >= MAX_SSE_RETRIES) {
+            setIsStreaming(false);
+            void refreshRuntime();
+            void loadSessionDetail(sessionId);
+            break;
+          }
           attempt += 1;
           await abortableDelay(SSE_RETRY_BASE_MS * Math.pow(2, attempt - 1), ctrl.signal, reconnectTimerRef);
         }
@@ -391,6 +456,17 @@ export function AiAssistantRoot() {
     void aiApi.getSession(activeSessionId).then((d) => { if (!cancelled) applySessionDetail(d); }).catch(() => {});
     return () => { cancelled = true; };
   }, [canUseAI, activeSessionId, applySessionDetail]);
+
+  useEffect(() => {
+    if (!canUseAI || !activeSessionId || isStreaming) return;
+    const running = runtime?.active_runs?.find((r) => r.session_id === activeSessionId && r.status === 'running');
+    if (!running || autoAttachedRunIdRef.current === running.id) return;
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) subscribeToRun(running.id, activeSessionId);
+    });
+    return () => { cancelled = true; };
+  }, [canUseAI, activeSessionId, isStreaming, runtime, subscribeToRun]);
 
   useEffect(() => {
     if (!canUseAI) return;
@@ -471,11 +547,16 @@ export function AiAssistantRoot() {
 
   const maxAllowedRank = MODE_ORDER[runtime?.policy?.max_allowed_mode ?? 'full'];
   const pendingApprovalCount = runtime?.pending_approvals?.length ?? 0;
+  const activeSessionRun = activeSessionId
+    ? runtime?.active_runs?.find((r) => r.session_id === activeSessionId && r.status === 'running') ?? null
+    : null;
+  const effectiveActiveRunId = activeRunId ?? activeSessionRun?.id ?? null;
   const hasBackgroundRunning = isStreaming || (runtime?.active_runs?.some((r) => r.status === 'running') ?? false);
-  const isActiveSessionRunning = isStreaming || (!!activeSessionId && (runtime?.active_runs?.some((r) => r.session_id === activeSessionId && r.status === 'running') ?? false));
+  const isActiveSessionRunning = isStreaming || activeSessionRun !== null;
   const pendingApprovals = approvals.filter((a) => a.status === 'pending');
 
   const handleNewSession = () => {
+    autoAttachedRunIdRef.current = null;
     stopStreamRefs(); resetStreamState(); resetAutoScroll();
     setMessages([]); setApprovals([]); setActiveSessionId(null);
   };
@@ -526,9 +607,15 @@ export function AiAssistantRoot() {
   };
 
   const handleStop = async () => {
-    if (!activeRunId) return;
-    try { await aiApi.cancelRun(activeRunId); stopStreamRefs(); setIsStreaming(false); setActiveRunId(null); }
-    catch (err) { toast.error(normalizeApiError(err).message); }
+    if (!effectiveActiveRunId) return;
+    try {
+      await aiApi.cancelRun(effectiveActiveRunId);
+      stopStreamRefs();
+      setIsStreaming(false);
+      setActiveRunId(null);
+      void refreshRuntime();
+      if (activeSessionId) void loadSessionDetail(activeSessionId);
+    } catch (err) { toast.error(normalizeApiError(err).message); }
   };
 
   const handleDecideApproval = async (approvalId: string, decision: 'approve' | 'reject', reason = '') => {
@@ -789,7 +876,7 @@ export function AiAssistantRoot() {
                     )}
                   </div>
 
-                  {isStreaming ? (
+                  {isActiveSessionRunning && effectiveActiveRunId ? (
                     <Button size="icon" variant="destructive" className="h-7 w-7 shrink-0 rounded-lg" title={t('ai.stop')} onClick={() => void handleStop()}><Square className="h-3.5 w-3.5 fill-current" /></Button>
                   ) : (
                     <Button size="icon" className="h-7 w-7 shrink-0 rounded-lg" disabled={!input.trim() || sending || isActiveSessionRunning} title={t('ai.send')} onClick={() => void handleSend()}><ArrowUp className="h-4 w-4" /></Button>

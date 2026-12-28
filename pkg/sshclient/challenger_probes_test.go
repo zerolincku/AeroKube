@@ -9,7 +9,7 @@ import (
 func TestChallenger_SSHPathTraversalQuotingAndSizeBoundary(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	cfg := Config{Host: "192.168.1.113", Port: 22, Username: "root", Password: "secret"}
+	cfg := Config{Host: "10.0.0.10", Port: 22, Username: "root", Password: "secret"}
 
 	// Traversal normalizes cleanly under /
 	if got := CleanRemotePath("../../etc/passwd"); got != "/etc/passwd" {

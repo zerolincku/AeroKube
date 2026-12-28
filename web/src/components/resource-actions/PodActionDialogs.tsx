@@ -233,7 +233,7 @@ function PodPortForwardDialogBody({
               {pfCopiedCmd ? <Check className="mr-1 h-3 w-3" /> : <Copy className="mr-1 h-3 w-3" />}{t('k8sResources.wizard.copy')}
             </Button>
           </div>
-          <pre className="overflow-x-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100">{kubectlPortForwardCmd}</pre>
+          <pre className="aero-scroll-dark overflow-x-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100">{kubectlPortForwardCmd}</pre>
           <div className="break-all font-mono text-[10px] text-muted-foreground">WS Tunnel: {pfWsPath}</div>
         </div>
 
@@ -277,7 +277,7 @@ function PodPortForwardDialogBody({
               </Badge>
               <span className="text-muted-foreground">{pfResponse.latency_ms} ms</span>
             </div>
-            <pre className="max-h-48 overflow-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100 whitespace-pre-wrap break-all">
+            <pre className="aero-scroll-dark max-h-48 overflow-auto rounded bg-zinc-950 p-2 font-mono text-[11px] text-zinc-100 whitespace-pre-wrap break-all">
               {pfResponse.body || '(empty body)'}
             </pre>
           </div>

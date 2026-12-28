@@ -139,6 +139,11 @@ func streamAISSE(c *gin.Context, runStatus string, afterSeq int, history []model
 		response.Error(c, response.Internal("不支持 SSE 流式输出", nil))
 		return
 	}
+	// 立即发出初始注释帧并刷新响应头，避免无历史事件的运行中任务在反向代理/浏览器侧长时间挂起等待首个心跳。
+	if _, err := fmt.Fprint(c.Writer, ": connected\n\n"); err != nil {
+		return
+	}
+	flusher.Flush()
 	writeEvent := func(ev model.AIRunEvent) bool {
 		if _, err := fmt.Fprintf(c.Writer, "id: %d\nevent: %s\ndata: %s\n\n", ev.Seq, ev.EventType, string(ev.Payload)); err != nil {
 			return false
@@ -156,7 +161,7 @@ func streamAISSE(c *gin.Context, runStatus string, afterSeq int, history []model
 	if isAITerminalRunStatus(runStatus) {
 		return
 	}
-	heartbeat := time.NewTicker(20 * time.Second)
+	heartbeat := time.NewTicker(15 * time.Second)
 	defer heartbeat.Stop()
 	for {
 		select {

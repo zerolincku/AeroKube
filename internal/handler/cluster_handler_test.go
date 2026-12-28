@@ -120,7 +120,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	clusterID := "bd80bd99-2ddf-4046-9011-ea58fdfa15d6"
 	svc := &stubClusterService{
 		listResult: model.ClusterListResult{
-			Items: []model.Cluster{{ID: clusterID, Code: "dev-113", Name: "Dev Cluster"}},
+			Items: []model.Cluster{{ID: clusterID, Code: "demo-cluster", Name: "Dev Cluster"}},
 			Total: 1,
 		},
 		nodeDetail: model.ClusterNodeDetail{
@@ -128,7 +128,7 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 				Name:             "k3s-master",
 				Roles:            []string{"control-plane"},
 				Status:           "Ready",
-				InternalIP:       "192.168.1.113",
+				InternalIP:       "10.0.0.10",
 				OSImage:          "Ubuntu 24.04 LTS",
 				OperatingSystem:  "linux",
 				KernelVersion:    "6.8.0",
@@ -169,8 +169,8 @@ func TestClusterHandlerCoreEndpoints(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/clusters?page=1&page_size=20", nil)
 	router.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "dev-113") {
-		t.Fatalf("expected 200 with dev-113, got %d: %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "demo-cluster") {
+		t.Fatalf("expected 200 with demo-cluster, got %d: %s", rec.Code, rec.Body.String())
 	}
 
 	// 3. Workload topology endpoint

@@ -275,7 +275,7 @@ export function RemoteFileManagerDialog({
               value={editingFile.content}
               readOnly={!onWriteFile || Boolean(editingFile.truncated)}
               onChange={(e) => setEditingFile((prev) => prev ? { ...prev, content: e.target.value } : prev)}
-              className="min-h-0 flex-1 resize-none rounded-lg border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none focus:ring-2 focus:ring-ring"
+              className="aero-scroll-dark min-h-0 flex-1 resize-none rounded-lg border bg-zinc-950 p-3 font-mono text-xs leading-relaxed text-zinc-100 focus:outline-none focus:ring-2 focus:ring-ring"
             />
           </div>
         ) : (

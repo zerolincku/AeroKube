@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Globe, Layers3, Network, Shield, Trash2 } from 'lucide-react';
+import { Globe, Layers3, List, Network, Shield, Trash2 } from 'lucide-react';
+import {
+  GatewayGlobalTopologyView,
+  HTTPRouteRulesCell,
+  HTTPRouteRulesView,
+  HTTPRouteTopologyDialog,
+} from './HTTPRouteDisplay';
 import { toast } from 'sonner';
 import { clustersApi } from '@/api/modules/clusters';
 import {
@@ -27,7 +33,7 @@ import { useDebouncedValue } from '@/hooks/use-debounced-value';
 import { ErrorNotice } from '@/components/rbac/shared';
 import {
   BatchActionBar, ConfirmDeleteDialog, EventsListPanel, K8sAnnotationsSection, K8sDataTable,
-  K8sLabelsSection, OverflowPillList, RowInspectDeleteActions, SearchInput, YamlDetailSheet,
+  K8sLabelsSection, OverflowPillList, QuickActionButton, RowInspectDeleteActions, SearchInput, YamlDetailSheet,
   type K8sColumn,
 } from '@/components/k8s/K8sPrimitives';
 import { Badge } from '@/components/ui/badge';
@@ -272,8 +278,12 @@ export function GatewayApiPanel({
   const [batchDeleting, setBatchDeleting] = useState(false);
 
   const [inspectTarget, setInspectTarget] = useState<InspectTarget | null>(null);
+  const [topologyTarget, setTopologyTarget] = useState<{ namespace: string; name: string; detail?: HTTPRouteDetail | null } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<InspectTarget | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [viewMode, setViewMode] = useState<'list' | 'topology'>('list');
+  const supportsGlobalTopology = tab !== 'referencegrants' && tab !== 'backendtlspolicies';
+  const showTopologyView = supportsGlobalTopology && viewMode === 'topology';
 
   const isClusterScoped = tab === 'gatewayclasses';
   const apiVersion = getCapabilityVersion(capabilities, tab);
@@ -366,6 +376,12 @@ export function GatewayApiPanel({
     <RowInspectDeleteActions
       compact inspectLabel={name} deleteLabel={t('k8sResources.actions.delete', { name })} canWrite={canWrite}
       onDiagnose={canUseAI && clusterId ? () => diagnoseGatewayResource(kind, name, ns) : undefined}
+      extraActions={kind === 'httproutes' && ns ? [{
+        key: 'topology',
+        label: t('workloads.detail.tabTopology'),
+        icon: <Network className="h-4 w-4 text-cyan-600 dark:text-cyan-400" />,
+        onClick: () => setTopologyTarget({ namespace: ns, name }),
+      }] : undefined}
       onInspect={() => setInspectTarget({ kind, name, namespace: ns })}
       onDelete={() => setDeleteTarget({ kind, name, namespace: ns })}
     />
@@ -417,24 +433,7 @@ export function GatewayApiPanel({
     },
     {
       header: t('k8sResources.ingressColumns.rules'), headClassName: 'w-[19%]',
-      render: (hr) => (
-        <OverflowPillList
-          items={hr.rules} max={2} empty="" title={t('k8sResources.ingressColumns.rules')} popoverWidth="w-96" layout="col"
-          renderItem={(rule, i) => {
-            const m = rule.matches[0] || '/', b = rule.backends[0], lbl = b ? `${b.name}${b.port ? `:${b.port}` : ''}` : '—';
-            return b?.kind === 'Service'
-              ? <button key={`${i}-${lbl}`} type="button" onClick={() => goService(b.namespace || hr.namespace, b.name)} className="max-w-full truncate rounded border bg-muted/40 px-1.5 py-0.5 font-mono text-[10px] text-primary hover:bg-muted" title={`${m} → ${lbl}`}>{m} → {lbl}</button>
-              : <TruncatedBadge key={`${i}-${lbl}`} variant="outline" text={`${m} → ${lbl}`} className="font-mono text-[10px] font-normal" />;
-          }}
-          renderPopoverItem={(rule, i) => {
-            const m = rule.matches.join(', ') || '/', b = rule.backends[0];
-            const lbl = rule.backends.length > 0 ? rule.backends.map((x) => `${x.name}${x.port ? `:${x.port}` : ''}${x.weight ? ` (w=${x.weight})` : ''}`).join(', ') : '—';
-            return b?.kind === 'Service'
-              ? <button key={`${i}-${lbl}`} type="button" onClick={() => goService(b.namespace || hr.namespace, b.name)} className="w-full cursor-pointer break-all rounded border bg-muted/40 px-2 py-1 text-left font-mono text-[11px] text-primary hover:bg-muted">{m} → {lbl}</button>
-              : <div key={`${i}-${lbl}`} className="w-full break-all rounded border bg-muted/30 px-2 py-1 font-mono text-[11px] text-foreground">{m} → {lbl}</div>;
-          }}
-        />
-      ),
+      render: (hr) => <HTTPRouteRulesCell rules={hr.rules} namespace={hr.namespace} onJumpService={goService} />,
     },
     { header: t('workloads.columns.status'), headClassName: 'w-[12%]', render: (hr) => <RouteStatusBadges accepted={hr.accepted} resolvedRefs={hr.resolved_refs} /> },
     { header: t('workloads.columns.createdAt'), headClassName: 'w-[7%]', sortKey: 'created_at', cellClassName: 'text-xs text-muted-foreground', render: (hr) => formatDateTime(hr.created_at) },
@@ -558,7 +557,13 @@ export function GatewayApiPanel({
     if (!inspectTarget) return null;
     const kindLabel = KIND_LABELS[inspectTarget.kind];
     return (
-      <GatewaySummaryWithEvents clusterId={clusterId} namespace={inspectTarget.namespace} kind={kindLabel} name={inspectTarget.name} yamlEditor={yamlEditor}>
+      <GatewaySummaryWithEvents
+        clusterId={clusterId}
+        namespace={inspectTarget.namespace}
+        kind={kindLabel}
+        name={inspectTarget.name}
+        yamlEditor={yamlEditor}
+      >
         {inspectTarget.kind === 'gatewayclasses' && (() => {
           const d = detail as GatewayClassDetail;
           return (
@@ -630,18 +635,7 @@ export function GatewayApiPanel({
                 <div className="text-xs font-semibold text-muted-foreground">{t('k8sResources.gatewayApi.columns.parentGateways')}</div>
                 <ParentRefsList parentRefs={d.parent_refs} />
               </div>
-              <div className="space-y-2">
-                <div className="text-xs font-semibold text-muted-foreground">{t('k8sResources.ingressColumns.rules')} ({d.rules.length})</div>
-                {d.rules.map((r, i) => (
-                  <div key={i} className="space-y-1.5 rounded-lg border p-3 text-xs">
-                    <div className="font-mono font-semibold">{r.matches.join(' | ') || '/'}</div>
-                    {r.headers && r.headers.length > 0 && <div className="font-mono text-[11px] text-muted-foreground">Headers: {r.headers.join(', ')}</div>}
-                    {r.query_params && r.query_params.length > 0 && <div className="font-mono text-[11px] text-muted-foreground">QueryParams: {r.query_params.join(', ')}</div>}
-                    {r.filters && r.filters.length > 0 && <div className="font-mono text-[11px] text-muted-foreground">Filters: {r.filters.join(', ')}</div>}
-                    <BackendsList backends={r.backends} routeNamespace={d.namespace} onJumpService={goService} />
-                  </div>
-                ))}
-              </div>
+              <HTTPRouteRulesView rules={d.rules} namespace={d.namespace} onJumpService={goService} />
               <K8sLabelsSection title={t('namespaces.columns.labels')} map={d.labels} />
               <K8sAnnotationsSection title={t('namespaces.detail.annotations')} map={d.annotations} />
             </div>
@@ -766,17 +760,50 @@ export function GatewayApiPanel({
       <ErrorNotice error={error} retry={() => void refetch()} />
       <Card className="overflow-hidden shadow-none">
         <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-border/80 bg-card px-4 py-3.5">
-          <SearchInput
-            value={search}
-            onChange={(v) => { setSearch(v); setPage(1); }}
-            placeholder={t(`k8sResources.gatewayApi.searchPlaceholder.${tab}`, { defaultValue: `Search ${KIND_LABELS[tab]}...` })}
-          />
-          {capabilities && apiVersion && (
-            <Badge variant="outline" className="font-mono text-[11px] font-normal text-muted-foreground">
-              gateway.networking.k8s.io/{apiVersion}
-            </Badge>
+          {!showTopologyView ? (
+            <SearchInput
+              value={search}
+              onChange={(v) => { setSearch(v); setPage(1); }}
+              placeholder={t(`k8sResources.gatewayApi.searchPlaceholder.${tab}`, { defaultValue: `Search ${KIND_LABELS[tab]}...` })}
+            />
+          ) : (
+            <span className="text-xs font-medium text-muted-foreground">
+              {t('k8sResources.gatewayApi.globalTopologyHint', { defaultValue: 'GatewayClass → Gateway → Route → Backend Service' })}
+            </span>
           )}
+          <div className="flex flex-wrap items-center gap-2">
+            {supportsGlobalTopology && (
+              <div className="inline-flex rounded-md border bg-muted/40 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setViewMode('list')}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${!showTopologyView ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <List className="h-3.5 w-3.5" />
+                  {t('k8sResources.gatewayApi.viewList', { defaultValue: 'List' })}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setViewMode('topology')}
+                  className={`inline-flex cursor-pointer items-center gap-1 rounded px-2 py-1 font-medium transition-colors ${showTopologyView ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'}`}
+                >
+                  <Network className="h-3.5 w-3.5" />
+                  {t('k8sResources.gatewayApi.viewTopology', { defaultValue: 'Topology' })}
+                </button>
+              </div>
+            )}
+            {capabilities && apiVersion && (
+              <Badge variant="outline" className="font-mono text-[11px] font-normal text-muted-foreground">
+                gateway.networking.k8s.io/{apiVersion}
+              </Badge>
+            )}
+          </div>
         </div>
+
+        {showTopologyView ? (
+          <GatewayGlobalTopologyView clusterId={clusterId} namespace={namespace} refreshNonce={refreshNonce} />
+        ) : (
+        <>
 
         {canWrite && selectedKeys.size > 0 && (
           <div className="border-b px-4 py-2.5">
@@ -799,6 +826,8 @@ export function GatewayApiPanel({
         {tab === 'backendtlspolicies' && <K8sDataTable columns={btpCols} items={items as BackendTLSPolicyItem[]} rowKey={rowKeyFn} loading={loading} selectable={canWrite} selectedKeys={selectedKeys} onSelectionChange={setSelectedKeys} sort={sort} onSortChange={(next) => { setSort(next); setPage(1); }} minWidth="min-w-[1000px] table-fixed" emptyIcon={emptyIcon} emptyTitle={t('k8sResources.emptyTitle')} emptyDescription={t('k8sResources.emptyDescription')} />}
 
         <ServerPaginationBar page={page} pageSize={pageSize} total={total} onPageChange={setPage} onPageSizeChange={(n) => { setPageSize(n); setPage(1); }} />
+        </>
+        )}
       </Card>
 
       <YamlDetailSheet<GatewayAnyDetail>
@@ -808,6 +837,19 @@ export function GatewayApiPanel({
         description={inspectTarget?.namespace ? `${t('workloads.columns.namespace')}: ${inspectTarget.namespace}` : t('k8sResources.gatewayApi.clusterScoped')}
         resourceLabel={inspectTarget?.name}
         canWrite={canWrite}
+        renderInspectActions={inspectTarget?.kind === 'httproutes' && inspectTarget.namespace ? (detail) => (
+          <QuickActionButton
+            tone="cyan"
+            onClick={() => setTopologyTarget({
+              namespace: inspectTarget.namespace!,
+              name: inspectTarget.name,
+              detail: detail as HTTPRouteDetail | null,
+            })}
+          >
+            <Network className="mr-1.5 h-3.5 w-3.5" />
+            {t('workloads.detail.tabTopology')}
+          </QuickActionButton>
+        ) : undefined}
         onDiagnose={canUseAI && clusterId && inspectTarget ? () => diagnoseGatewayResource(inspectTarget.kind, inspectTarget.name, inspectTarget.namespace) : undefined}
         load={() => loadByKind(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', inspectTarget?.namespace)}
         save={(nextYAML) => applyByKind(inspectTarget?.kind ?? tab, inspectTarget?.name ?? '', inspectTarget?.namespace, nextYAML)}
@@ -818,6 +860,16 @@ export function GatewayApiPanel({
         renderBody={renderDetailBody}
         onOpenChange={(o) => { if (!o) setInspectTarget(null); }}
         onSaved={() => void refetch()}
+      />
+
+      <HTTPRouteTopologyDialog
+        open={Boolean(topologyTarget)}
+        clusterId={clusterId}
+        namespace={topologyTarget?.namespace ?? ''}
+        name={topologyTarget?.name ?? ''}
+        initialDetail={topologyTarget?.detail}
+        onClose={() => setTopologyTarget(null)}
+        onJumpService={goService}
       />
 
       <ConfirmDeleteDialog

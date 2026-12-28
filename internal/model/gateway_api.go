@@ -89,12 +89,30 @@ type HTTPRouteBackendInfo struct {
 	Weight    int64  `json:"weight"`
 }
 
+// HTTPRouteMatchInfo 描述 HTTPRoute 单条 match 的结构化匹配条件。
+type HTTPRouteMatchInfo struct {
+	PathType    string   `json:"path_type,omitempty"`
+	Path        string   `json:"path"`
+	Method      string   `json:"method,omitempty"`
+	Headers     []string `json:"headers,omitempty"`
+	QueryParams []string `json:"query_params,omitempty"`
+}
+
+// HTTPRouteFilterInfo 描述 HTTPRoute 单条 filter 的结构化配置摘要。
+type HTTPRouteFilterInfo struct {
+	Type   string `json:"type"`
+	Detail string `json:"detail,omitempty"`
+}
+
 // HTTPRouteRuleInfo 描述 HTTPRoute 的单条路由转发规则。
 type HTTPRouteRuleInfo struct {
 	Matches     []string               `json:"matches"`
+	MatchItems  []HTTPRouteMatchInfo   `json:"match_items,omitempty"`
 	Headers     []string               `json:"headers,omitempty"`
 	QueryParams []string               `json:"query_params,omitempty"`
 	Filters     []string               `json:"filters,omitempty"`
+	FilterItems []HTTPRouteFilterInfo  `json:"filter_items,omitempty"`
+	Timeouts    string                 `json:"timeouts,omitempty"`
 	Backends    []HTTPRouteBackendInfo `json:"backends"`
 }
 

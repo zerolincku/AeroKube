@@ -2,11 +2,13 @@ package service
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"aero-kube/internal/model"
 	"aero-kube/internal/repository"
@@ -167,4 +169,99 @@ func TestAIServiceStartRunRejectsConcurrentSessionRun(t *testing.T) {
 		t.Fatal("expected independent session sess-2 reserveSession to succeed")
 	}
 	svc.releaseSession("sess-2")
+}
+
+type stubDeleteSessionStore struct {
+	AIStore
+	deletedSession string
+	appendedEvents []model.AIRunEvent
+}
+
+func (s *stubDeleteSessionStore) DeleteSession(_ context.Context, sessionID, _ string) error {
+	s.deletedSession = sessionID
+	return nil
+}
+
+func (s *stubDeleteSessionStore) AppendRunEvent(_ context.Context, runID string, seq int, eventType string, payload any) (model.AIRunEvent, error) {
+	raw, _ := json.Marshal(payload)
+	ev := model.AIRunEvent{RunID: runID, Seq: seq, EventType: eventType, Payload: raw}
+	s.appendedEvents = append(s.appendedEvents, ev)
+	return ev, nil
+}
+
+func TestAIServiceDeleteSessionCancelsActiveRun(t *testing.T) {
+	store := &stubDeleteSessionStore{}
+	svc, err := NewAIService(store, nil, AIOptions{})
+	if err != nil {
+		t.Fatalf("NewAIService: %v", err)
+	}
+
+	runCtx, runCancel := context.WithCancel(context.Background())
+	defer runCancel()
+	seq := &atomic.Int64{}
+	svc.mu.Lock()
+	svc.cancels["run-1"] = runCancel
+	svc.runSessions["run-1"] = "sess-1"
+	svc.seqs["run-1"] = seq
+	svc.activeSessions["sess-1"] = struct{}{}
+	svc.mu.Unlock()
+
+	ch, unsub := svc.SubscribeRunEvents("run-1")
+	defer unsub()
+
+	ctx := model.WithUser(context.Background(), model.UserContext{UserID: "u-1", Username: "alice"})
+	if err := svc.DeleteSession(ctx, "sess-1"); err != nil {
+		t.Fatalf("DeleteSession: %v", err)
+	}
+	if store.deletedSession != "sess-1" {
+		t.Fatalf("expected sess-1 deleted, got %q", store.deletedSession)
+	}
+	select {
+	case <-runCtx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("expected active run context to be cancelled on DeleteSession")
+	}
+	select {
+	case ev := <-ch:
+		if ev.EventType != "run_cancelled" {
+			t.Fatalf("expected run_cancelled event, got %q", ev.EventType)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected run_cancelled event broadcast on DeleteSession")
+	}
+	if !svc.reserveSession("sess-1") {
+		t.Fatal("expected activeSessions entry released after DeleteSession")
+	}
+	svc.releaseSession("sess-1")
+}
+
+func TestAIServiceBroadcastClosesSlowSubscriber(t *testing.T) {
+	svc, err := NewAIService(nil, nil, AIOptions{})
+	if err != nil {
+		t.Fatalf("NewAIService: %v", err)
+	}
+	ch, unsub := svc.SubscribeRunEvents("run-overflow")
+	for i := 1; i <= aiRunEventBufferSize; i++ {
+		svc.broadcast("run-overflow", model.AIRunEvent{RunID: "run-overflow", Seq: i, EventType: "text_delta"})
+	}
+	// Overflow must evict and close the slow subscriber so SSE clients reconnect via after_seq.
+	svc.broadcast("run-overflow", model.AIRunEvent{RunID: "run-overflow", Seq: aiRunEventBufferSize + 1, EventType: "text_delta"})
+	for i := 0; i < aiRunEventBufferSize; i++ {
+		if _, ok := <-ch; !ok {
+			t.Fatalf("channel closed early at item %d", i)
+		}
+	}
+	if _, ok := <-ch; ok {
+		t.Fatal("expected slow subscriber channel to be closed after overflow")
+	}
+	// Calling unsub after eviction must be a safe no-op.
+	unsub()
+}
+
+func TestCollapseAIBlankLines(t *testing.T) {
+	in := "line 1\r\n\r\n\r\n\r\nline 2\n\n\nline 3\n\nline 4"
+	want := "line 1\n\nline 2\n\nline 3\n\nline 4"
+	if got := collapseAIBlankLines(in); got != want {
+		t.Fatalf("collapseAIBlankLines = %q, want %q", got, want)
+	}
 }

@@ -107,6 +107,7 @@ type K8sResourceService interface {
 	ApplyCustomObjectYAML(ctx context.Context, clusterID, crdName, version, namespace, objectName string, input model.ResourceYAMLInput) (model.CustomObjectDetail, error)
 	DeleteCustomObject(ctx context.Context, clusterID, crdName, version, namespace, objectName string) error
 	GetGatewayAPIStatus(ctx context.Context, clusterID string) (model.GatewayAPICapabilities, error)
+	GetGatewayAPITopology(ctx context.Context, clusterID, namespace string) (model.WorkloadTopology, error)
 	ListGatewayClasses(ctx context.Context, clusterID string, query model.ResourceListQuery) (model.RBACPage[model.GatewayClassItem], error)
 	GetGatewayClass(ctx context.Context, clusterID, name string) (model.GatewayClassDetail, error)
 	ApplyGatewayClassYAML(ctx context.Context, clusterID, name string, input model.ResourceYAMLInput) (model.GatewayClassDetail, error)
@@ -117,6 +118,7 @@ type K8sResourceService interface {
 	DeleteGateway(ctx context.Context, clusterID, namespace, name string) error
 	ListHTTPRoutes(ctx context.Context, clusterID, namespace string, query model.ResourceListQuery) (model.RBACPage[model.HTTPRouteItem], error)
 	GetHTTPRoute(ctx context.Context, clusterID, namespace, name string) (model.HTTPRouteDetail, error)
+	GetHTTPRouteTopology(ctx context.Context, clusterID, namespace, name string) (model.WorkloadTopology, error)
 	ApplyHTTPRouteYAML(ctx context.Context, clusterID, namespace, name string, input model.ResourceYAMLInput) (model.HTTPRouteDetail, error)
 	DeleteHTTPRoute(ctx context.Context, clusterID, namespace, name string) error
 }

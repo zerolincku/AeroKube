@@ -271,7 +271,7 @@ function NodeWebSshModal({ clusterId, node, onClose }: { clusterId: string; node
                       </Button>
                     </div>
                   </div>
-                  <textarea id="ssh-key" value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} rows={4} spellCheck={false} placeholder={hasSavedMatchingSecret ? t('nodes.ssh.savedKeyPlaceholder') : '-----BEGIN OPENSSH PRIVATE KEY-----'} className="w-full resize-y rounded-md border border-zinc-700 bg-zinc-900 p-2.5 font-mono text-xs text-zinc-100 focus:outline-none focus:ring-2 focus:ring-ring" />
+                  <textarea id="ssh-key" value={privateKey} onChange={(e) => setPrivateKey(e.target.value)} rows={4} spellCheck={false} placeholder={hasSavedMatchingSecret ? t('nodes.ssh.savedKeyPlaceholder') : '-----BEGIN OPENSSH PRIVATE KEY-----'} className="aero-scroll-dark w-full resize-y rounded-md border border-zinc-700 bg-zinc-900 p-2.5 font-mono text-xs text-zinc-100 focus:outline-none focus:ring-2 focus:ring-ring" />
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="ssh-passphrase" className="text-xs text-zinc-300">{t('nodes.ssh.passphrase')}</Label>

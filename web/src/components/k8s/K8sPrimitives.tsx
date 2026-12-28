@@ -779,12 +779,19 @@ export function YamlDetailSheet<D extends { yaml: string }>({
 
 export function TopologyDialog({
   open, clusterId, namespace, titleSuffix, kind, workloadName, podName, customObject,
-  onClose, onInspectPod,
+  customLoader, customLoaderKey, layerLabels, showEdgeLabelsAlways, onInspectCustomNode,
+  onClose, onInspectPod, children,
 }: {
   open: boolean; clusterId: string; namespace?: string; titleSuffix: string;
   kind?: WorkloadKind; workloadName?: string; podName?: string;
   customObject?: { crdName: string; version?: string; objectName: string };
-  onClose: () => void; onInspectPod: (podName: string, podNs?: string) => void;
+  customLoader?: () => Promise<import('@/api/modules/k8sResources').WorkloadTopology>;
+  customLoaderKey?: string;
+  layerLabels?: Record<number, string>;
+  showEdgeLabelsAlways?: boolean;
+  onInspectCustomNode?: (node: import('@/api/modules/k8sResources').TopologyNode) => boolean;
+  onClose: () => void; onInspectPod?: (podName: string, podNs?: string) => void;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   useCloseOnAiOpen(open, onClose);
@@ -807,9 +814,15 @@ export function TopologyDialog({
             workloadName={workloadName}
             podName={podName}
             customObject={customObject}
+            customLoader={customLoader}
+            customLoaderKey={customLoaderKey}
+            layerLabels={layerLabels}
+            showEdgeLabelsAlways={showEdgeLabelsAlways}
+            onInspectCustomNode={onInspectCustomNode}
             onInspectPod={onInspectPod}
           />
         )}
+        {children}
       </DialogContent>
     </Dialog>
   );

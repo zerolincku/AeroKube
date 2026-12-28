@@ -99,7 +99,7 @@ func TestGetWorkloadTopologyFullChain(t *testing.T) {
 		Status: corev1.PodStatus{
 			Phase:  corev1.PodRunning,
 			PodIP:  "10.42.0.10",
-			HostIP: "192.168.1.113",
+			HostIP: "10.0.0.10",
 		},
 	}
 

@@ -43,6 +43,8 @@ interface ResourceCountStat {
   total: number;
   healthy: number;
   abnormal: number;
+  running?: number;
+  completed?: number;
 }
 
 interface SingleClusterTelemetry {
@@ -74,11 +76,21 @@ function summarizeWorkloads(items: Array<{ status: string }>, total: number): Re
 function summarizePods(items: PodItem[], total: number): ResourceCountStat {
   let healthy = 0;
   let abnormal = 0;
+  let running = 0;
+  let completed = 0;
   for (const p of items) {
-    if (isAbnormalPod(p)) abnormal++;
-    else healthy++;
+    const s = (p.status || '').toLowerCase();
+    if (s === 'succeeded' || s === 'completed') {
+      healthy++;
+      completed++;
+    } else if (s === 'running') {
+      healthy++;
+      running++;
+    } else {
+      abnormal++;
+    }
   }
-  return { total, healthy, abnormal };
+  return { total, healthy, abnormal, running, completed };
 }
 
 function pickAttentionPods(items: PodItem[]): PodItem[] {
@@ -210,8 +222,19 @@ function SingleClusterOverview({
 
   const podTotal = telemetry?.pods?.total ?? cluster.pod_count;
   const podHealthy = telemetry?.pods?.healthy ?? cluster.pod_count;
+  const podRunning = telemetry?.pods?.running ?? podHealthy;
+  const podCompleted = telemetry?.pods?.completed ?? 0;
   const podAbnormal = telemetry?.pods?.abnormal ?? 0;
   const podHealthyPct = podTotal > 0 ? Math.round((podHealthy / podTotal) * 100) : 100;
+  const podSubtext = podCompleted > 0
+    ? [
+        `${podRunning} ${t('workloads.status.running')}`,
+        `${podCompleted} ${t('workloads.status.completed')}`,
+        ...(podAbnormal > 0 ? [t('overview.abnormalTag', { count: podAbnormal })] : []),
+      ].join(' · ')
+    : podAbnormal > 0
+      ? `${podHealthy} ${t('workloads.status.running')} · ${t('overview.abnormalTag', { count: podAbnormal })}`
+      : t('overview.resourceRunningOf', { running: podHealthy, total: podTotal });
 
   const depTotal = telemetry?.deployments?.total;
   const depHealthy = telemetry?.deployments?.healthy ?? 0;
@@ -256,9 +279,7 @@ function SingleClusterOverview({
       key: 'pods',
       label: t('pods.nav'),
       value: loading && !telemetry ? String(cluster.pod_count) : String(podTotal),
-      subtext: podAbnormal > 0
-        ? `${podHealthy} ${t('workloads.status.running')} · ${t('overview.abnormalTag', { count: podAbnormal })}`
-        : t('overview.resourceRunningOf', { running: podHealthy, total: podTotal }),
+      subtext: podSubtext,
       subTone: podAbnormal > 0 ? 'warn' : 'ok',
       to: `${ROUTE_PATHS.PODS}${nsQuery}`,
       icon: Box,
@@ -604,7 +625,9 @@ function MultiClusterOverview({
                         <span>·</span>
                         <span className="tabular-nums">{t('clusters.columns.nodes')}: {cluster.node_ready_count}/{cluster.node_count}</span>
                         <span>·</span>
-                        <span className="tabular-nums">Pods: {cluster.pod_count}</span>
+                        <span className="tabular-nums" title={t('overview.activePodsHint', { defaultValue: 'Excludes Completed and Failed pods' })}>
+                          {t('overview.activePodsCount', { defaultValue: 'Active Pods: {{count}}', count: cluster.pod_count })}
+                        </span>
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-4">

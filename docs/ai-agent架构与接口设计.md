@@ -516,7 +516,7 @@ CREATE INDEX idx_ai_approvals_user_pending
 
 ### 8.4 审计日志页 AI 徽章（现有页面增强）
 
-在 [Audits.tsx](file:///Users/linchangkun/workspace/linck/go/aero-kube/web/src/pages/rbac/Audits.tsx) 中：
+在 [Audits.tsx](../web/src/pages/rbac/Audits.tsx) 中：
 - 筛选栏新增「执行来源」选择器（全部 / 人工操作 / AI 执行）；
 - 表格操作人列中，对 `execution_source === 'ai'` 的记录附加 `<AiSourceBadge />`（Sparkles 图标 + `AI` 紧凑徽章），详情弹窗中展示关联的 AI 执行模式、工具名、Session ID 与审批单 ID。
 

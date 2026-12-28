@@ -9,7 +9,7 @@ import (
 
 func TestSSHFileOpsValidation(t *testing.T) {
 	ctx := context.Background()
-	cfg := Config{Host: "192.168.1.113", Port: 22, Username: "root", Password: "secret"}
+	cfg := Config{Host: "10.0.0.10", Port: 22, Username: "root", Password: "secret"}
 
 	if _, err := Mkdir(ctx, cfg, ""); err == nil {
 		t.Fatal("expected Mkdir empty path to fail")

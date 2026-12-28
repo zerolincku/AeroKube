@@ -120,6 +120,8 @@ const btp = nsCrud<BackendTLSPolicyItem, BackendTLSPolicyDetail>('backendtlspoli
 export const gatewayApi = {
   getGatewayAPIStatus: (cid: string) =>
     apiClient.get<GatewayAPICapabilities>(`/clusters/${cid}/gateway-api/status`, SKIP_ERR),
+  getGatewayAPITopology: (cid: string, ns: string) =>
+    apiClient.get<WorkloadTopology>(`${nsBase(cid, ns)}/gateway-api/topology`, SKIP_ERR),
   listGatewayClasses: gc.list,
   getGatewayClass: gc.get,
   applyGatewayClassYAML: gc.applyYAML,
@@ -130,6 +132,8 @@ export const gatewayApi = {
   deleteGateway: gw.delete,
   listHTTPRoutes: hr.list,
   getHTTPRoute: hr.get,
+  getHTTPRouteTopology: (cid: string, ns: string, name: string) =>
+    apiClient.get<WorkloadTopology>(`${nsBase(cid, ns)}/httproutes/${enc(name)}/topology`, SKIP_ERR),
   applyHTTPRouteYAML: hr.applyYAML,
   deleteHTTPRoute: hr.delete,
   listGRPCRoutes: gr.list,

@@ -208,10 +208,18 @@ func (r *AIRepository) SetSessionRunStatus(ctx context.Context, sessionID, statu
 	return err
 }
 
-// DeleteSession 软删除指定会话。
+// DeleteSession 在事务内软删除指定会话，并同步取消其关联的运行中或待审批任务。
 func (r *AIRepository) DeleteSession(ctx context.Context, sessionID, userID string) error {
-	now := dbTime(r.pool, time.Now().UTC())
-	return execAffected(ctx, r.pool, `UPDATE ai_sessions SET deleted_at=$3, updated_at=$3 WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`, ErrAINotFound, sessionID, userID, now)
+	_, err := withTx(ctx, r.pool, func(tx *database.Tx) (struct{}, error) {
+		now := dbTime(tx, time.Now().UTC())
+		if err := execAffected(ctx, tx, `UPDATE ai_sessions SET deleted_at=$3, updated_at=$3 WHERE id=$1 AND user_id=$2 AND deleted_at IS NULL`, ErrAINotFound, sessionID, userID, now); err != nil {
+			return struct{}{}, err
+		}
+		_, err := tx.ExecContext(ctx, `UPDATE ai_runs SET status=$3, error_message='会话已删除，任务已取消', finished_at=$4 WHERE session_id=$1 AND user_id=$2 AND status IN ('running','waiting_approval')`,
+			sessionID, userID, model.AIRunStatusCancelled, now)
+		return struct{}{}, err
+	})
+	return err
 }
 
 // AppendMessage 向会话追加一条对话或工具消息。
@@ -299,9 +307,9 @@ func (r *AIRepository) FailOrphanedRunningRuns(ctx context.Context) (int64, erro
 	return int64(len(sids)), nil
 }
 
-// ListActiveRuns 查询用户当前处于运行中或待审批状态的任务。
+// ListActiveRuns 查询用户当前处于运行中或待审批状态的任务（排除已软删除会话）。
 func (r *AIRepository) ListActiveRuns(ctx context.Context, userID string) ([]model.AIRun, error) {
-	return queryRows(ctx, r.pool, "SELECT "+aiRunCols+" FROM ai_runs WHERE user_id=$1 AND status IN ('running','waiting_approval') ORDER BY started_at DESC", scanAIRun, userID)
+	return queryRows(ctx, r.pool, "SELECT "+aiRunCols+" FROM ai_runs WHERE user_id=$1 AND status IN ('running','waiting_approval') AND EXISTS (SELECT 1 FROM ai_sessions s WHERE s.id = ai_runs.session_id AND s.deleted_at IS NULL) ORDER BY started_at DESC", scanAIRun, userID)
 }
 
 // AppendRunEvent 持久化单条 Run 增量事件。

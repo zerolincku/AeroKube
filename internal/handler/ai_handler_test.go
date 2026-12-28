@@ -31,8 +31,50 @@ func (f *failingAIFlushWriter) Write(p []byte) (int, error) {
 
 func (f *failingAIFlushWriter) Flush() {}
 
+type notifyFlushWriter struct {
+	*httptest.ResponseRecorder
+	flushed chan struct{}
+}
+
+func (n *notifyFlushWriter) Flush() {
+	select {
+	case n.flushed <- struct{}{}:
+	default:
+	}
+}
+
 func TestStreamAISSEExitsOnWaitingApprovalAndWriteError(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+
+	t.Run("flushes initial connected frame immediately for empty running stream", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		nw := &notifyFlushWriter{ResponseRecorder: httptest.NewRecorder(), flushed: make(chan struct{}, 1)}
+		c, _ := gin.CreateTestContext(nw)
+		c.Request = httptest.NewRequestWithContext(ctx, http.MethodGet, "/runs/r1/events", nil)
+
+		ch := make(chan model.AIRunEvent, 1)
+		done := make(chan struct{})
+		go func() {
+			streamAISSE(c, model.AIRunStatusRunning, 0, nil, ch)
+			close(done)
+		}()
+
+		select {
+		case <-nw.flushed:
+		case <-time.After(time.Second):
+			t.Fatalf("expected immediate : connected frame flush")
+		}
+		if got := nw.Body.String(); !strings.HasPrefix(got, ": connected\n\n") {
+			t.Fatalf("expected : connected preface, got %q", got)
+		}
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Fatalf("streamAISSE did not exit after cancel")
+		}
+	})
 
 	t.Run("exits immediately when run is waiting_approval", func(t *testing.T) {
 		w := httptest.NewRecorder()

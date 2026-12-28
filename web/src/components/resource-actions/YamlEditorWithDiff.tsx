@@ -71,7 +71,7 @@ export function LineNumberedYamlEditor({
 
   if (readOnly) {
     return (
-      <div className={cn('overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100', fillHeight && 'h-full min-h-0 flex-1', className)} style={style}>
+      <div className={cn('aero-scroll-dark overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100', fillHeight && 'h-full min-h-0 flex-1', className)} style={style}>
         <div className="min-w-max py-3">
           {lines.map((line, i) => (
             <div key={i} className="flex px-3 hover:bg-zinc-900/60">
@@ -114,7 +114,7 @@ export function LineNumberedYamlEditor({
             onChange(`${value.slice(0, s)}  ${value.slice(ta.selectionEnd)}`);
             window.requestAnimationFrame(() => { ta.selectionStart = ta.selectionEnd = s + 2; });
           }}
-          className="relative z-10 h-full w-full resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-xs leading-6 text-transparent caret-zinc-100 selection:bg-sky-500/30 placeholder:text-zinc-500 focus:outline-none"
+          className="aero-scroll-dark relative z-10 h-full w-full resize-none overflow-auto bg-transparent px-3 py-3 font-mono text-xs leading-6 text-transparent caret-zinc-100 selection:bg-sky-500/30 placeholder:text-zinc-500 focus:outline-none"
         />
       </div>
     </div>
@@ -251,7 +251,7 @@ export function YamlEditorWithDiff({
             </DialogDescription>
           </DialogHeader>
 
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100">
+          <div className="aero-scroll-dark min-h-0 flex-1 overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100">
             {noDiff ? <div className="p-6 text-center text-zinc-400">{t('yamlEditor.noChanges')}</div> : (
               <div className="min-w-max py-2">
                 {displayRows.map((row, i) => row.kind === 'fold' ? (

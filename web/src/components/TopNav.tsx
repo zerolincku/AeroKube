@@ -206,8 +206,8 @@ export function TopNav() {
     <>
       <header className="sticky top-0 z-30 shrink-0 bg-[hsl(var(--ui-topbar)/0.95)] backdrop-blur-md">
         {/* Row 1: Brand + Cluster Context + Utility Controls */}
-        <div className="flex h-[52px] w-full items-center justify-between gap-3 border-b border-border/65 px-4 sm:px-5">
-          <div className="flex min-w-0 items-center gap-3">
+        <div className="flex h-[52px] w-full items-center justify-between gap-2 border-b border-border/65 px-4 sm:gap-3 sm:px-5">
+          <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden sm:gap-3">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
@@ -227,14 +227,14 @@ export function TopNav() {
 
             {canReadClusters && clusters.length > 0 && activeCluster && (
               <>
-                <span className="hidden h-5 w-px bg-border sm:inline-block" aria-hidden="true" />
-                <div className="inline-flex min-w-0 items-center gap-1 rounded-full border border-border/85 bg-card p-0.5">
+                <span className="hidden h-5 w-px shrink-0 bg-border sm:inline-block" aria-hidden="true" />
+                <div className="inline-flex min-w-0 max-w-full items-center gap-1 overflow-hidden rounded-full border border-border/85 bg-card p-0.5">
                   <DropdownMenu>
                     <DropdownMenuTrigger asChild>
                       <button
                         type="button"
                         aria-label={t('topNav.switchCluster')}
-                        className="inline-flex h-7 max-w-[132px] items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:bg-accent md:max-w-[180px]"
+                        className="inline-flex h-7 min-w-0 max-w-[160px] shrink items-center gap-1.5 rounded-full px-2.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:bg-accent focus-visible:outline-none md:max-w-[180px]"
                       >
                         <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', getClusterDotColor(activeCluster.status))} />
                         <span className="truncate font-mono">{activeCluster.code || activeCluster.name}</span>
@@ -277,13 +277,13 @@ export function TopNav() {
 
                   {showNamespaceSelector && (
                     <>
-                      <span className="hidden select-none text-xs text-muted-foreground/50 sm:inline" aria-hidden="true">/</span>
+                      <span className="hidden shrink-0 select-none text-xs text-muted-foreground/50 sm:inline" aria-hidden="true">/</span>
                       <DropdownMenu>
                         <DropdownMenuTrigger asChild>
                           <button
                             type="button"
                             aria-label={t('workloads.selectNamespace')}
-                            className="hidden h-7 max-w-[150px] items-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:bg-accent sm:inline-flex md:max-w-[180px]"
+                            className="hidden h-7 min-w-0 max-w-[140px] shrink items-center gap-1 rounded-full px-2.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:bg-accent focus-visible:outline-none sm:inline-flex md:max-w-[180px]"
                           >
                             <span className={cn('truncate', effectiveNamespace !== ALL_NAMESPACES && 'font-mono text-foreground')}>
                               {effectiveNamespace === ALL_NAMESPACES ? t('workloads.allNamespaces') : effectiveNamespace}
@@ -334,7 +334,7 @@ export function TopNav() {
               type="button"
               onClick={() => setIsSearchOpen(true)}
               aria-label={t('sidebar.quickSearch')}
-              className="inline-flex h-8 items-center gap-2 rounded-lg border border-border/85 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:w-36 lg:w-52"
+              className="inline-flex h-8 shrink-0 items-center gap-2 rounded-lg border border-border/85 bg-muted/40 px-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground md:w-32 lg:w-44 xl:w-52"
             >
               <Search className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden flex-1 truncate text-left md:inline">{t('topNav.search')}</span>

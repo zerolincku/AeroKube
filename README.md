@@ -31,7 +31,7 @@ English | [简体中文](./README-zh.md)
 - **Cluster Lifecycle & Diagnostics**: Direct KubeConfig onboarding with AES-256-GCM credential encryption, connectivity prechecks, APIServer health & TLS certificate expiry alerts, CoreDNS/MetricsServer/Gateway API/StorageClass checks, and a cross-namespace Events Center.
 - **Node Operations & Host Access**: Switch between high-density Table and Node Blade views; manage labels, annotations, and taints; run PDB-aware drain preflights; connect via Node WebSSH (with HostKey TOFU verification) and browse/transfer host files directly in the console.
 - **Workloads, Pods & Visual Creation**: Full CRUD, scaling, rolling restart, revision rollback, topology graph, visual creation wizard, and multi-document YAML apply with dry-run across Deployments, StatefulSets, DaemonSets, Jobs, CronJobs, ReplicaSets, HPAs, and PDBs. Live Pod logs, Web Terminal, ephemeral debug containers, port-forwarding, and container file operations built in.
-- **Full Resource Ecosystem**: Native support for Namespaces (ResourceQuotas, LimitRanges, PSA), Services, Ingresses, NetworkPolicies, **Gateway API** (`v1`/`v1beta1`), ConfigMaps, masked & audited Secrets, Storage & VolumeSnapshots, K8s RBAC, Admission Webhooks, **Helm Releases**, and **CRDs**.
+- **Full Resource Ecosystem**: Native support for Namespaces (ResourceQuotas, LimitRanges, PSA), Services, Ingresses, NetworkPolicies, **Gateway API** (`v1`/`v1beta1`, with traffic topology & grouped HTTPRoute rules), ConfigMaps, masked & audited Secrets, Storage & VolumeSnapshots, K8s RBAC, Admission Webhooks, **Helm Releases**, and **CRDs**.
 
 ### Heterogeneous GPU & Accelerator Observability
 - **48+ Built-in Resource Catalog**: Persisted extended resource catalog covering NVIDIA, AMD, Intel, Huawei Ascend, Cambricon, Enflame, Iluvatar, Moore Threads, Hygon, MetaX, HAMi vGPU, ACK/TKE shared GPU, TPU, Neuron, Gaudi, FPGA, RDMA/RoCE, SR-IOV, Multus, and Hugepages—fully customizable in System Settings.
@@ -90,7 +90,22 @@ APP_BOOTSTRAP_PASSWORD='your-strong-password' ./bin/server bootstrap-admin -user
 ./bin/server start
 ```
 
-### Option 2: Docker Compose (PostgreSQL + Control Plane + Web Console)
+### Option 2: Single-Container Docker (SQLite + Embedded UI)
+
+```bash
+# Build ARM64 single-container image (use linux/amd64 for x86_64)
+docker buildx build --platform linux/arm64 -f Dockerfile.sqlite -t aero-kube:sqlite-arm64 --load .
+
+# First run initializes SQLite DB, encryption key (.encryption_key), and admin account:
+# - If APP_BOOTSTRAP_PASSWORD is unset, a random password is generated and logged once
+# - Or pass -e APP_BOOTSTRAP_PASSWORD='<12-72 byte strong password>'
+docker run -d --name aero-kube \
+  -p 127.0.0.1:8088:8080 \
+  -v aero-kube-data:/app/data \
+  aero-kube:sqlite-arm64
+```
+
+### Option 3: Docker Compose (PostgreSQL + Control Plane + Web Console)
 
 ```bash
 # Build and start PostgreSQL + Control Plane + Web Console
@@ -99,7 +114,7 @@ make web-up
 
 Once healthy, bootstrap an administrator account and open **http://127.0.0.1:8088**.
 
-### Option 3: Local Development
+### Option 4: Local Development
 
 **Prerequisites**: Go `1.27+`, Node.js `>= 20.19.0`, `pnpm 10.18+` (Docker optional, only needed for PostgreSQL 18 / Redis mode).
 

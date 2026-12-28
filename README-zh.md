@@ -31,7 +31,7 @@
 - **集群纳管与健康诊断**：KubeConfig 直连导入（AES-256-GCM 凭证加密）与连通性预检，内置 APIServer 就绪检查、客户端证书到期预警、CoreDNS / MetricsServer / Gateway API / 默认存储类巡检，以及跨命名空间事件中心。
 - **节点运维与宿主机交互**：支持高信息密度表格与节点刀片卡片双视图，覆盖标签/注解/污点维护、PDB 感知排空预检、节点 WebSSH（HostKey TOFU 指纹校验）与宿主机文件在线浏览/传输。
 - **工作负载、Pod 诊断与可视化创建**：覆盖 Deployment、StatefulSet、DaemonSet、Job、CronJob、ReplicaSet、HPA 与 PDB 的扩缩容、滚动重启、历史回滚、资源拓扑图、表单创建向导与多文档 YAML Dry-Run/Apply；内置 Pod 实时日志流、Web 终端、临时调试容器、端口转发与容器文件操作。
-- **完整生态资源家族**：原生支持命名空间（配额、LimitRange、PSA 安全准入）、Service、Ingress、NetworkPolicy、**Gateway API**（`v1`/`v1beta1`）、ConfigMap、脱敏与审计解密 Secret、存储卷与快照（VolumeSnapshot）、K8s RBAC、准入 Webhook、**Helm Releases** 与 **CRD** 管理。
+- **完整生态资源家族**：原生支持命名空间（配额、LimitRange、PSA 安全准入）、Service、Ingress、NetworkPolicy、**Gateway API**（`v1`/`v1beta1`，支持流量拓扑与 HTTPRoute 规则分组展示）、ConfigMap、脱敏与审计解密 Secret、存储卷与快照（VolumeSnapshot）、K8s RBAC、准入 Webhook、**Helm Releases** 与 **CRD** 管理。
 
 ### 异构 GPU 与加速卡算力可视化
 - **48+ 内置扩展资源目录**：基于 PostgreSQL 持久化维护，开箱覆盖 NVIDIA、AMD、Intel、华为昇腾、寒武纪、燧原、天数、摩尔线程、海光、沐曦、HAMi vGPU、ACK/TKE 共享 GPU、TPU、Neuron、Gaudi、FPGA、RDMA/RoCE、SR-IOV、Multus 与大页内存，支持在系统设置页灵活自定义。
@@ -90,7 +90,22 @@ APP_BOOTSTRAP_PASSWORD='your-strong-password' ./bin/server bootstrap-admin -user
 ./bin/server start
 ```
 
-### 方式二：Docker Compose 一键体验（PostgreSQL）
+### 方式二：单容器 Docker（SQLite + 内嵌前端）
+
+```bash
+# 构建 ARM64 单容器镜像（amd64 将 --platform 改为 linux/amd64）
+docker buildx build --platform linux/arm64 -f Dockerfile.sqlite -t aero-kube:sqlite-arm64 --load .
+
+# 首次启动自动初始化 SQLite 库、加密密钥（.encryption_key）与管理员账号：
+# - 未传 APP_BOOTSTRAP_PASSWORD 时随机生成并在首次日志中打印一次
+# - 也可通过 -e APP_BOOTSTRAP_PASSWORD='<12~72字节强密码>' 自定义
+docker run -d --name aero-kube \
+  -p 127.0.0.1:8088:8080 \
+  -v aero-kube-data:/app/data \
+  aero-kube:sqlite-arm64
+```
+
+### 方式三：Docker Compose 一键体验（PostgreSQL）
 
 ```bash
 # 启动 PostgreSQL + 控制面服务 + Web 控制台
@@ -99,7 +114,7 @@ make web-up
 
 服务就绪后初始化管理员账号，访问 **http://127.0.0.1:8088**。
 
-### 方式三：本地源码开发
+### 方式四：本地源码开发
 
 **环境要求**：Go `1.27+`、Node.js `>= 20.19.0`、`pnpm 10.18+`（Docker 可选，仅切换 PostgreSQL 18 / Redis 模式时需要）。
 

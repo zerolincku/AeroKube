@@ -145,11 +145,17 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     const replicaPct = desiredReplicas > 0 ? Math.round((readyReplicas / desiredReplicas) * 100) : 0;
 
     const extSummary = aggregateNodeExtendedResources(clusterNodes, resourceCatalog, i18n.language);
-    const primaryGpu = extSummary.find((x) => x.resolved.definition.category === 'accelerator') ?? extSummary[0] ?? null;
-    const gpuTotal = primaryGpu ? Math.max(0, Math.round(Number(primaryGpu.allocatable || primaryGpu.capacity || 0))) : 0;
-    const gpuUsed = primaryGpu ? Math.max(0, Math.round(Number(primaryGpu.requested || 0))) : 0;
+    const primaryGpu = extSummary.find((x) => x.resolved.definition.category === 'accelerator') ?? null;
+    const isCountFormat = primaryGpu?.resolved.definition.value_format === 'count';
+    const gpuTotal = primaryGpu && isCountFormat ? Math.max(0, Math.round(Number(primaryGpu.allocatable || primaryGpu.capacity || 0))) : 0;
+    const gpuUsed = primaryGpu && isCountFormat ? Math.max(0, Math.round(Number(primaryGpu.requested || 0))) : 0;
+    const gpuValueText = primaryGpu
+      ? isCountFormat
+        ? `${gpuUsed}/${gpuTotal || primaryGpu.allocatable} ${primaryGpu.resolved.shortName}`
+        : `${primaryGpu.requestedFormatted} / ${primaryGpu.allocatableFormatted} ${primaryGpu.resolved.shortName}`
+      : '';
     const gpuPct = primaryGpu ? Math.min(100, Math.round(primaryGpu.percent)) : 0;
-    const gpuChips = gpuTotal > 0 && gpuTotal <= 6
+    const gpuChips = isCountFormat && gpuTotal > 0 && gpuTotal <= 6
       ? Array.from({ length: gpuTotal }, (_, idx) => ({
           key: `gpu-${idx}`,
           label: `#${idx}`,
@@ -175,7 +181,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
     return {
       healthyCount, errorCount, otherCount, healthyPct,
       readyReplicas, desiredReplicas, replicaPct,
-      primaryGpu, gpuUsed, gpuTotal, gpuPct, gpuChips,
+      primaryGpu, gpuValueText, gpuUsed, gpuTotal, gpuPct, gpuChips,
       miniNodes,
     };
   }, [items, clusterNodes, resourceCatalog, i18n.language, navigate, selectedClusterId]);
@@ -539,7 +545,7 @@ function WorkloadPageView({ kind }: { kind: WorkloadKind }) {
             {bentoStats.primaryGpu ? (
               <RingMetricBentoCard
                 title={t('precisionBento.gpuPool')}
-                value={`${bentoStats.gpuUsed}/${bentoStats.gpuTotal || bentoStats.primaryGpu.allocatable} ${bentoStats.primaryGpu.resolved.shortName}`}
+                value={bentoStats.gpuValueText}
                 subtitle={t('precisionBento.allocatedPct', { pct: bentoStats.gpuPct })}
                 percent={bentoStats.gpuPct}
                 ringColor="#7c3aed"

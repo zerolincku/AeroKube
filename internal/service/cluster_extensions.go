@@ -519,6 +519,64 @@ func (s *ClusterService) GetHTTPRoute(ctx context.Context, clusterID, namespace,
 		}, toModelHTTPRouteDetail)
 }
 
+// GetHTTPRouteTopology 构建单条 HTTPRoute 的全链路流量拓扑图。
+func (s *ClusterService) GetHTTPRouteTopology(ctx context.Context, clusterID, namespace, name string) (model.WorkloadTopology, error) {
+	scope, err := s.requireNamespaceRead(ctx, clusterID, namespace)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	crds, err := s.getCachedCRDs(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	caps := kubeclient.DetectGatewayAPICapabilities(crds)
+	if caps.HTTPRouteVersion == "" {
+		return model.WorkloadTopology{}, response.NotFound("当前集群未安装 HTTPRoute CRD")
+	}
+	_, handle, restCfg, err := s.activeClusterRestConfig(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	dyn, err := handle.DynamicClient(restCfg)
+	if err != nil {
+		return model.WorkloadTopology{}, response.Internal("初始化 Kubernetes Dynamic 客户端失败", err)
+	}
+	topo, err := kubeclient.GetHTTPRouteTopologyWithCache(ctx, handle.Client(), handle.Cache(), dyn, caps, namespace, name)
+	if err != nil {
+		return model.WorkloadTopology{}, mapResourceErr(err)
+	}
+	return filterTopologyByScope(toModelTopology(topo), clusterID, scope), nil
+}
+
+// GetGatewayAPITopology 构建集群或命名空间级别的 Gateway API 流量拓扑图。
+func (s *ClusterService) GetGatewayAPITopology(ctx context.Context, clusterID, namespace string) (model.WorkloadTopology, error) {
+	scope, err := s.requireScopeRead(ctx, clusterID, namespace)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	crds, err := s.getCachedCRDs(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	caps := kubeclient.DetectGatewayAPICapabilities(crds)
+	if !caps.Installed {
+		return model.WorkloadTopology{Nodes: []model.TopologyNode{}, Edges: []model.TopologyEdge{}}, nil
+	}
+	_, handle, restCfg, err := s.activeClusterRestConfig(ctx, clusterID)
+	if err != nil {
+		return model.WorkloadTopology{}, err
+	}
+	dyn, err := handle.DynamicClient(restCfg)
+	if err != nil {
+		return model.WorkloadTopology{}, response.Internal("初始化 Kubernetes Dynamic 客户端失败", err)
+	}
+	topo, err := kubeclient.GetGatewayAPITopologyWithCache(ctx, handle.Client(), handle.Cache(), dyn, caps, namespace)
+	if err != nil {
+		return model.WorkloadTopology{}, mapResourceErr(err)
+	}
+	return filterTopologyByScope(toModelTopology(topo), clusterID, scope), nil
+}
+
 // ApplyHTTPRouteYAML 更新命名空间级 HTTPRoute YAML。
 func (s *ClusterService) ApplyHTTPRouteYAML(ctx context.Context, clusterID, namespace, name string, in model.ResourceYAMLInput) (model.HTTPRouteDetail, error) {
 	return applyGatewayResource(ctx, s, clusterID, namespace, name, "httproutes", "HTTPRoute", in.DryRun, pickHRVer,
@@ -774,10 +832,23 @@ func toModelHTTPRouteItem(in kubeclient.HTTPRouteSummary) model.HTTPRouteItem {
 		ParentRefs: mapSlice(in.ParentRefs, ToModelGatewayParentRefInfo),
 		Rules: mapSlice(in.Rules, func(r kubeclient.HTTPRouteRuleInfo) model.HTTPRouteRuleInfo {
 			return model.HTTPRouteRuleInfo{
-				Matches:     nonNilSlice(r.Matches),
+				Matches: nonNilSlice(r.Matches),
+				MatchItems: mapSlice(r.MatchItems, func(m kubeclient.HTTPRouteMatchInfo) model.HTTPRouteMatchInfo {
+					return model.HTTPRouteMatchInfo{
+						PathType:    m.PathType,
+						Path:        m.Path,
+						Method:      m.Method,
+						Headers:     nonNilSlice(m.Headers),
+						QueryParams: nonNilSlice(m.QueryParams),
+					}
+				}),
 				Headers:     nonNilSlice(r.Headers),
 				QueryParams: nonNilSlice(r.QueryParams),
 				Filters:     nonNilSlice(r.Filters),
+				FilterItems: mapSlice(r.FilterItems, func(f kubeclient.HTTPRouteFilterInfo) model.HTTPRouteFilterInfo {
+					return model.HTTPRouteFilterInfo(f)
+				}),
+				Timeouts: r.Timeouts,
 				Backends: mapSlice(r.Backends, func(b kubeclient.HTTPRouteBackendInfo) model.HTTPRouteBackendInfo {
 					return model.HTTPRouteBackendInfo(b)
 				}),

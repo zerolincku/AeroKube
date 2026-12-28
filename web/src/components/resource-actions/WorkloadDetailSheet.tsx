@@ -764,7 +764,7 @@ function WorkloadDetailBody({
             ) : !aggLogs || filteredAggLogLines.length === 0 ? (
               <div className="rounded-lg border py-10 text-center text-sm text-muted-foreground">{t('pods.logs.empty')}</div>
             ) : (
-              <div className="max-h-[420px] overflow-auto rounded-lg border bg-[#0b0d12] p-3 font-mono text-xs leading-relaxed text-zinc-100">
+              <div className="aero-scroll-dark max-h-[420px] overflow-auto rounded-lg border bg-[#0b0d12] p-3 font-mono text-xs leading-relaxed text-zinc-100">
                 {filteredAggLogLines.map((line, i) => (
                   <div key={i} className="whitespace-pre-wrap break-all">{line}</div>
                 ))}
@@ -908,7 +908,7 @@ function WorkloadDetailBody({
             </DialogTitle>
             <DialogDescription className="sr-only">PodTemplate diff</DialogDescription>
           </DialogHeader>
-          <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100">
+          <div className="aero-scroll-dark min-h-0 flex-1 overflow-auto rounded-lg border border-zinc-800 bg-[#0b0d12] font-mono text-xs leading-6 text-zinc-100">
             <div className="min-w-max py-2">
               {revDiffRows.map((row, i) => row.kind === 'fold' ? null : (
                 <div key={i} className={`flex px-3 ${row.line.type === 'add' ? 'bg-emerald-500/15 text-emerald-200' : row.line.type === 'remove' ? 'bg-rose-500/15 text-rose-200' : 'text-zinc-400'}`}>

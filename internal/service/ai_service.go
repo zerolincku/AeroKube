@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,6 +36,7 @@ const (
 	devFallbackAIEncryptionKey = "aero-kube-ai-agent-dev-only-key-32b!"
 	errMsgSessionBusy          = "当前会话仍有正在执行的任务，请等待完成或先停止后再发送"
 	errMsgApprovalResolved     = "该审批单已处理或已过期"
+	aiRunEventBufferSize       = 1024
 
 	aiSystemInstruction = `你是 AeroKube 云原生多集群 Kubernetes 自主运维助手。
 你通过平台统一 MCP 工具执行所有查询与受控运维操作，权限与当前登录用户完全一致。
@@ -70,6 +72,7 @@ type AIPolicyEvalInput struct {
 var (
 	errAIWaitingApproval = errors.New("ai: waiting for human approval")
 	aiModeRanks          = map[string]int{model.AIModeReadOnly: 0, model.AIModeApproval: 1, model.AIModeFull: 2}
+	aiMultiBlankLineRE   = regexp.MustCompile(`\n{3,}`)
 )
 
 // AIIsValidMode 判断执行模式是否为合法取值（read_only / approval / full）。
@@ -190,6 +193,7 @@ type AIService struct {
 	authorizer     PermissionAuthorizer
 	mu             sync.RWMutex
 	cancels        map[string]context.CancelFunc
+	runSessions    map[string]string
 	seqs           map[string]*atomic.Int64
 	subs           map[string]map[chan model.AIRunEvent]struct{}
 	activeSessions map[string]struct{}
@@ -210,7 +214,8 @@ func NewAIService(store AIStore, tools AIToolExecutor, opts AIOptions) (*AIServi
 	}
 	return &AIService{
 		store: store, cipher: ciph, tools: tools, authorizer: opts.Authorizer,
-		cancels: make(map[string]context.CancelFunc), seqs: make(map[string]*atomic.Int64),
+		cancels: make(map[string]context.CancelFunc), runSessions: make(map[string]string),
+		seqs: make(map[string]*atomic.Int64),
 		subs: make(map[string]map[chan model.AIRunEvent]struct{}), activeSessions: make(map[string]struct{}),
 	}, nil
 }
@@ -340,12 +345,47 @@ func (s *AIService) UpdateSession(ctx context.Context, sessionID string, in mode
 	})
 }
 
-// DeleteSession 软删除指定会话。
+// DeleteSession 软删除指定会话并中止该会话关联的后台运行任务。
 func (s *AIService) DeleteSession(ctx context.Context, sessionID string) error {
 	_, err := withAIUser(ctx, func(u model.UserContext) (struct{}, error) {
-		return struct{}{}, mapAIErr(s.store.DeleteSession(ctx, sessionID, u.UserID), "会话不存在", "")
+		if err := s.store.DeleteSession(ctx, sessionID, u.UserID); err != nil {
+			return struct{}{}, mapAIErr(err, "会话不存在", "")
+		}
+		s.cancelSessionRuns(sessionID)
+		return struct{}{}, nil
 	})
 	return err
+}
+
+func (s *AIService) cancelSessionRuns(sessionID string) {
+	key := strings.ToLower(strings.TrimSpace(sessionID))
+	if key == "" {
+		return
+	}
+	type cancelTarget struct {
+		runID  string
+		cancel context.CancelFunc
+		seq    *atomic.Int64
+	}
+	var targets []cancelTarget
+	s.mu.Lock()
+	delete(s.activeSessions, key)
+	for runID, sid := range s.runSessions {
+		if sid == key {
+			targets = append(targets, cancelTarget{runID: runID, cancel: s.cancels[runID], seq: s.seqs[runID]})
+		}
+	}
+	s.mu.Unlock()
+	for _, t := range targets {
+		if t.cancel != nil {
+			t.cancel()
+		}
+		if s.store != nil {
+			if ev, err := s.store.AppendRunEvent(context.Background(), t.runID, s.nextEventSeq(context.Background(), t.runID, t.seq), "run_cancelled", map[string]any{"run_id": t.runID, "reason": "session_deleted"}); err == nil {
+				s.broadcast(t.runID, ev)
+			}
+		}
+	}
 }
 
 // GetPolicy 读取平台 AI 安全策略。
@@ -495,7 +535,7 @@ func (s *AIService) releaseSession(sessionID string) {
 
 // SubscribeRunEvents 订阅指定 Run 的实时事件通道。
 func (s *AIService) SubscribeRunEvents(runID string) (<-chan model.AIRunEvent, func()) {
-	ch := make(chan model.AIRunEvent, 64)
+	ch := make(chan model.AIRunEvent, aiRunEventBufferSize)
 	s.mu.Lock()
 	if s.subs[runID] == nil {
 		s.subs[runID] = make(map[chan model.AIRunEvent]struct{})
@@ -505,7 +545,10 @@ func (s *AIService) SubscribeRunEvents(runID string) (<-chan model.AIRunEvent, f
 	return ch, func() {
 		s.mu.Lock()
 		if set, ok := s.subs[runID]; ok {
-			delete(set, ch)
+			if _, exists := set[ch]; exists {
+				delete(set, ch)
+				close(ch)
+			}
 			if len(set) == 0 {
 				delete(s.subs, runID)
 			}
@@ -515,14 +558,22 @@ func (s *AIService) SubscribeRunEvents(runID string) (<-chan model.AIRunEvent, f
 }
 
 func (s *AIService) broadcast(runID string, ev model.AIRunEvent) {
-	s.mu.RLock()
-	for ch := range s.subs[runID] {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	set := s.subs[runID]
+	for ch := range set {
 		select {
 		case ch <- ev:
 		default:
+			// 慢消费者溢出时主动关闭通道，促使 SSE 端按 after_seq 重连补齐，避免静默丢帧。
+			slog.Warn("ai run event subscriber lagged; closing channel for reconnect", "run_id", runID, "seq", ev.Seq)
+			delete(set, ch)
+			close(ch)
 		}
 	}
-	s.mu.RUnlock()
+	if len(set) == 0 {
+		delete(s.subs, runID)
+	}
 }
 
 // GetRun 查询当前用户归属的单条 Run。
@@ -615,8 +666,12 @@ func (s *AIService) launchReservedRun(ctx context.Context, mode string, launch a
 	launch.run = run
 	bgCtx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	seq := &atomic.Int64{}
+	sessionKey := strings.ToLower(strings.TrimSpace(launch.sess.ID))
 	s.mu.Lock()
-	s.cancels[run.ID], s.seqs[run.ID] = cancel, seq
+	if s.runSessions == nil {
+		s.runSessions = make(map[string]string)
+	}
+	s.cancels[run.ID], s.seqs[run.ID], s.runSessions[run.ID] = cancel, seq, sessionKey
 	s.mu.Unlock()
 	go func() {
 		defer func() {
@@ -624,7 +679,8 @@ func (s *AIService) launchReservedRun(ctx context.Context, mode string, launch a
 			s.mu.Lock()
 			delete(s.cancels, run.ID)
 			delete(s.seqs, run.ID)
-			delete(s.activeSessions, strings.ToLower(strings.TrimSpace(launch.sess.ID)))
+			delete(s.runSessions, run.ID)
+			delete(s.activeSessions, sessionKey)
 			s.mu.Unlock()
 		}()
 		s.executeRun(bgCtx, seq, launch)
@@ -816,27 +872,48 @@ func (s *AIService) executeRun(ctx context.Context, seq *atomic.Int64, p aiRunLa
 	}
 
 	type aiToolTrace struct {
-		ID      string `json:"id"`
-		Tool    string `json:"tool"`
-		Title   string `json:"title,omitempty"`
-		Risk    string `json:"risk,omitempty"`
-		Status  string `json:"status"`
-		Summary string `json:"summary,omitempty"`
+		ID         string `json:"id"`
+		Tool       string `json:"tool"`
+		Title      string `json:"title,omitempty"`
+		Risk       string `json:"risk,omitempty"`
+		Status     string `json:"status"`
+		Summary    string `json:"summary,omitempty"`
+		TextBefore string `json:"text_before,omitempty"`
 	}
 	var (
-		stateMu         sync.Mutex
-		stepCount       = p.initialSteps
-		writeCount      = p.initialWrites
-		pendingApproval *model.AIApproval
-		traces          []aiToolTrace
+		stateMu           sync.Mutex
+		stepCount         = p.initialSteps
+		writeCount        = p.initialWrites
+		pendingApproval   *model.AIApproval
+		traces            []aiToolTrace
+		turnTextBuf       strings.Builder
+		pendingBatchNotes []string
+		attachedAnyNote   bool
 	)
+	queueTurnNote := func() {
+		stateMu.Lock()
+		if note := strings.TrimSpace(collapseAIBlankLines(turnTextBuf.String())); note != "" {
+			pendingBatchNotes = append(pendingBatchNotes, note)
+		}
+		turnTextBuf.Reset()
+		stateMu.Unlock()
+	}
 	recordTrace := func(id, toolName, title, risk, summary string, ok bool) {
 		status := "done"
 		if !ok {
 			status = "error"
 		}
 		stateMu.Lock()
-		traces = append(traces, aiToolTrace{ID: id, Tool: toolName, Title: title, Risk: risk, Status: status, Summary: truncateAITitle(summary, 180)})
+		var textBefore string
+		if len(pendingBatchNotes) > 0 {
+			textBefore = strings.Join(pendingBatchNotes, "\n\n")
+			pendingBatchNotes = nil
+			attachedAnyNote = true
+		}
+		traces = append(traces, aiToolTrace{
+			ID: id, Tool: toolName, Title: title, Risk: risk, Status: status,
+			Summary: truncateAITitle(summary, 180), TextBefore: textBefore,
+		})
 		stateMu.Unlock()
 	}
 	if p.approved != nil {
@@ -872,6 +949,7 @@ func (s *AIService) executeRun(ctx context.Context, seq *atomic.Int64, p aiRunLa
 
 		switch decision {
 		case AIPolicyDenyReadOnly, AIPolicyDenyLimit:
+			queueTurnNote()
 			recordTrace(toolCallID, t.Name(), desc.Annotations.Title, risk, reason, false)
 			emit("tool_result", map[string]any{"tool_call_id": toolCallID, "tool": t.Name(), "ok": false, "summary": reason})
 			return map[string]any{"blocked": true, "reason": reason}, nil
@@ -907,6 +985,7 @@ func (s *AIService) executeRun(ctx context.Context, seq *atomic.Int64, p aiRunLa
 				if p.policyCfg.MaxWritesPerRun > 0 && writeCount >= p.policyCfg.MaxWritesPerRun {
 					stateMu.Unlock()
 					limitReason := fmt.Sprintf("已达到单次任务最大写操作熔断上限（%d 次）", p.policyCfg.MaxWritesPerRun)
+					queueTurnNote()
 					recordTrace(toolCallID, t.Name(), desc.Annotations.Title, risk, limitReason, false)
 					emit("tool_result", map[string]any{"tool_call_id": toolCallID, "tool": t.Name(), "ok": false, "summary": limitReason})
 					return map[string]any{"blocked": true, "reason": limitReason}, nil
@@ -914,6 +993,7 @@ func (s *AIService) executeRun(ctx context.Context, seq *atomic.Int64, p aiRunLa
 				writeCount++
 				stateMu.Unlock()
 			}
+			queueTurnNote()
 			return nil, nil
 		}
 	}
@@ -968,7 +1048,10 @@ func (s *AIService) executeRun(ctx context.Context, seq *atomic.Int64, p aiRunLa
 	}
 
 	userContent := &genai.Content{Role: "user", Parts: []*genai.Part{{Text: s.buildPromptWithHistory(ctx, p.sess.ID, p.prompt, p.approved == nil)}}}
-	var assistantBuf strings.Builder
+	var (
+		assistantBuf strings.Builder
+		sawPartial   bool
+	)
 	for ev, runErr := range r.Run(ctx, p.user.UserID, p.run.ID, userContent, agent.RunConfig{StreamingMode: agent.StreamingModeSSE}) {
 		if runErr != nil {
 			steps, writes, pending := snapshotState()
@@ -985,10 +1068,21 @@ func (s *AIService) executeRun(ctx context.Context, seq *atomic.Int64, p aiRunLa
 		}
 		if ev != nil && ev.Content != nil {
 			for _, part := range ev.Content.Parts {
-				if part != nil && part.Text != "" && (ev.Partial || assistantBuf.Len() == 0) {
+				if part != nil && part.Text != "" {
+					if ev.Partial {
+						sawPartial = true
+					} else if sawPartial {
+						continue
+					}
 					assistantBuf.WriteString(part.Text)
+					stateMu.Lock()
+					turnTextBuf.WriteString(part.Text)
+					stateMu.Unlock()
 					emit("text_delta", map[string]any{"delta": part.Text})
 				}
+			}
+			if !ev.Partial && ev.TurnComplete {
+				sawPartial = false
 			}
 		}
 	}
@@ -998,9 +1092,21 @@ func (s *AIService) executeRun(ctx context.Context, seq *atomic.Int64, p aiRunLa
 	if len(traces) > 0 {
 		toolCallsRaw, _ = json.Marshal(traces)
 	}
+	finalContent := strings.TrimSpace(collapseAIBlankLines(assistantBuf.String()))
+	if attachedAnyNote {
+		// 过程旁白已附着到对应工具批次，正文中仅保留最终总结并兜底未消费的旁白避免内容丢失。
+		var parts []string
+		if len(pendingBatchNotes) > 0 {
+			parts = append(parts, pendingBatchNotes...)
+		}
+		if tail := strings.TrimSpace(collapseAIBlankLines(turnTextBuf.String())); tail != "" {
+			parts = append(parts, tail)
+		}
+		finalContent = strings.Join(parts, "\n\n")
+	}
 	stateMu.Unlock()
-	if assistantBuf.Len() > 0 || len(toolCallsRaw) > 0 {
-		_, _ = s.store.AppendMessage(context.Background(), model.AIMessage{SessionID: p.sess.ID, RunID: p.run.ID, Role: "assistant", Content: assistantBuf.String(), ToolCalls: toolCallsRaw})
+	if finalContent != "" || len(toolCallsRaw) > 0 {
+		_, _ = s.store.AppendMessage(context.Background(), model.AIMessage{SessionID: p.sess.ID, RunID: p.run.ID, Role: "assistant", Content: finalContent, ToolCalls: toolCallsRaw})
 	}
 	steps, writes, pending := snapshotState()
 	if pending != nil {
@@ -1165,4 +1271,8 @@ func truncateAITitle(s string, maxRunes int) string {
 
 func sanitizeAIErrorMessage(msg string, maxRunes int) string {
 	return truncateRunes(strings.Join(strings.Fields(strings.TrimSpace(msg)), " "), maxRunes)
+}
+
+func collapseAIBlankLines(s string) string {
+	return aiMultiBlankLineRE.ReplaceAllString(strings.ReplaceAll(s, "\r\n", "\n"), "\n\n")
 }

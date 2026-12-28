@@ -17,8 +17,8 @@ import { identity } from './rbac-fixtures';
 
 const sampleCluster: Cluster = {
   id: '11111111-1111-1111-1111-111111111111',
-  code: 'dev-113',
-  name: '113 Cluster',
+  code: 'demo-cluster',
+  name: 'Demo Cluster',
   description: '',
   environment: 'dev',
   region: 'local',
@@ -27,7 +27,7 @@ const sampleCluster: Cluster = {
   api_server_url: 'https://10.0.0.1:6443',
   proxy_url: '',
   insecure_skip_tls_verify: true,
-  cluster_uid: 'uid-113',
+  cluster_uid: 'uid-demo',
   enabled: true,
   status: 'ready',
   status_message: '',
@@ -136,7 +136,7 @@ describe('Workloads, Pods/Logs/Events, and Services/Config/Secret pages', () => 
           ready_replicas: 2,
           updated_replicas: 2,
           available_replicas: 2,
-          images: ['192.168.1.158:8402/vllm/vllm-openai:v0.19.0-x86_64'],
+          images: ['registry.example.com:5000/vllm/vllm-openai:v0.19.0-x86_64'],
           labels: { app: 'api-gateway' },
           selector: 'app=api-gateway',
           strategy: 'RollingUpdate',
@@ -189,10 +189,10 @@ describe('Workloads, Pods/Logs/Events, and Services/Config/Secret pages', () => 
 
     expect(await screen.findByText('api-gateway')).toBeInTheDocument();
     expect(screen.queryByRole('tablist')).not.toBeInTheDocument();
-    const imageBadge = screen.getByText('192.168.1.158:8402/vllm/vllm-openai:v0.19.0-x86_64');
+    const imageBadge = screen.getByText('registry.example.com:5000/vllm/vllm-openai:v0.19.0-x86_64');
     await user.hover(imageBadge);
     expect(await screen.findByRole('tooltip')).toHaveTextContent(
-      '192.168.1.158:8402/vllm/vllm-openai:v0.19.0-x86_64',
+      'registry.example.com:5000/vllm/vllm-openai:v0.19.0-x86_64',
     );
     await user.unhover(imageBadge);
 

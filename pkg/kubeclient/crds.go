@@ -173,12 +173,28 @@ type (
 		Port      int64  `json:"port"`
 		Weight    int64  `json:"weight"`
 	}
+	// HTTPRouteMatchInfo 描述 HTTPRoute 单条 match 的结构化匹配条件。
+	HTTPRouteMatchInfo struct {
+		PathType    string   `json:"path_type,omitempty"`
+		Path        string   `json:"path"`
+		Method      string   `json:"method,omitempty"`
+		Headers     []string `json:"headers,omitempty"`
+		QueryParams []string `json:"query_params,omitempty"`
+	}
+	// HTTPRouteFilterInfo 描述 HTTPRoute 单条 filter 的结构化配置摘要。
+	HTTPRouteFilterInfo struct {
+		Type   string `json:"type"`
+		Detail string `json:"detail,omitempty"`
+	}
 	// HTTPRouteRuleInfo 描述 HTTPRoute 的单条路由转发规则。
 	HTTPRouteRuleInfo struct {
 		Matches     []string               `json:"matches"`
+		MatchItems  []HTTPRouteMatchInfo   `json:"match_items,omitempty"`
 		Headers     []string               `json:"headers,omitempty"`
 		QueryParams []string               `json:"query_params,omitempty"`
 		Filters     []string               `json:"filters,omitempty"`
+		FilterItems []HTTPRouteFilterInfo  `json:"filter_items,omitempty"`
+		Timeouts    string                 `json:"timeouts,omitempty"`
 		Backends    []HTTPRouteBackendInfo `json:"backends"`
 	}
 	// HTTPRouteSummary 描述 HTTPRoute 列表摘要。
@@ -1122,37 +1138,111 @@ func parseRouteBackendRefs(defaultNS string, ruleMap map[string]any) []HTTPRoute
 	return backends
 }
 
-func parseRouteFilters(ruleMap map[string]any) []string {
+func parseHeaderModifierDetail(fm map[string]any, key string) string {
+	var parts []string
+	for _, op := range []struct{ field, prefix string }{{"set", "="}, {"add", "+"}} {
+		for _, hm := range uMaps(fm, key, op.field) {
+			if name := uStr(hm, "name"); name != "" {
+				parts = append(parts, fmt.Sprintf("%s%s%s", name, op.prefix, uStr(hm, "value")))
+			}
+		}
+	}
+	if rem, _, _ := unstructured.NestedStringSlice(fm, key, "remove"); len(rem) > 0 {
+		for _, r := range rem {
+			if r = strings.TrimSpace(r); r != "" {
+				parts = append(parts, "-"+r)
+			}
+		}
+	}
+	return strings.Join(parts, ", ")
+}
+
+func parseRouteFilterItems(ruleMap map[string]any) ([]string, []HTTPRouteFilterInfo) {
 	rawFilters := uMaps(ruleMap, "filters")
 	if len(rawFilters) == 0 {
-		return nil
+		return nil, nil
 	}
-	filters := make([]string, 0, len(rawFilters))
+	labels := make([]string, 0, len(rawFilters))
+	items := make([]HTTPRouteFilterInfo, 0, len(rawFilters))
 	for _, fm := range rawFilters {
 		fType := uStr(fm, "type")
 		if fType == "" {
 			continue
 		}
+		var detail string
 		switch fType {
 		case "RequestRedirect":
+			var parts []string
 			if sc, ok := uInt64(fm, "requestRedirect", "statusCode"); ok && sc > 0 {
-				filters = append(filters, fmt.Sprintf("RequestRedirect(%d)", sc))
-				continue
+				parts = append(parts, fmt.Sprintf("%d", sc))
 			}
+			scheme := uStr(fm, "requestRedirect", "scheme")
+			host := uStr(fm, "requestRedirect", "hostname")
+			rp := cmp.Or(uStr(fm, "requestRedirect", "path", "replaceFullPath"), uStr(fm, "requestRedirect", "path", "replacePrefixMatch"))
+			if target := strings.TrimSpace(cond(scheme != "", scheme+"://", "") + host + rp); target != "" {
+				parts = append(parts, target)
+			}
+			detail = strings.Join(parts, " ")
 		case "RequestMirror":
 			if target := uStr(fm, "requestMirror", "backendRef", "name"); target != "" {
-				filters = append(filters, fmt.Sprintf("RequestMirror(%s)", target))
-				continue
+				if port, ok := uInt64(fm, "requestMirror", "backendRef", "port"); ok && port > 0 {
+					detail = fmt.Sprintf("%s:%d", target, port)
+				} else {
+					detail = target
+				}
 			}
 		case "URLRewrite":
+			var parts []string
 			if host := uStr(fm, "urlRewrite", "hostname"); host != "" {
-				filters = append(filters, fmt.Sprintf("URLRewrite(%s)", host))
-				continue
+				parts = append(parts, "host→"+host)
 			}
+			switch uStr(fm, "urlRewrite", "path", "type") {
+			case "ReplacePrefixMatch":
+				parts = append(parts, "prefix→"+cmp.Or(uStr(fm, "urlRewrite", "path", "replacePrefixMatch"), "/"))
+			case "ReplaceFullPath":
+				parts = append(parts, "full→"+cmp.Or(uStr(fm, "urlRewrite", "path", "replaceFullPath"), "/"))
+			}
+			detail = strings.Join(parts, ", ")
+		case "RequestHeaderModifier":
+			detail = parseHeaderModifierDetail(fm, "requestHeaderModifier")
+		case "ResponseHeaderModifier":
+			detail = parseHeaderModifierDetail(fm, "responseHeaderModifier")
 		}
-		filters = append(filters, fType)
+		items = append(items, HTTPRouteFilterInfo{Type: fType, Detail: detail})
+		if detail != "" {
+			labels = append(labels, fmt.Sprintf("%s(%s)", fType, detail))
+		} else {
+			labels = append(labels, fType)
+		}
 	}
-	return filters
+	return labels, items
+}
+
+func parseRouteFilters(ruleMap map[string]any) []string {
+	labels, _ := parseRouteFilterItems(ruleMap)
+	return labels
+}
+
+func parseRouteTimeouts(ruleMap map[string]any) string {
+	var parts []string
+	if req := uStr(ruleMap, "timeouts", "request"); req != "" {
+		parts = append(parts, "req="+req)
+	}
+	if be := uStr(ruleMap, "timeouts", "backendRequest"); be != "" {
+		parts = append(parts, "backend="+be)
+	}
+	return strings.Join(parts, ", ")
+}
+
+func parseMatchKeyValues(maps []map[string]any) []string {
+	out := make([]string, 0, len(maps))
+	for _, m := range maps {
+		if name := uStr(m, "name"); name != "" {
+			op := cond(uStr(m, "type") == "RegularExpression", "~=", "=")
+			out = append(out, name+op+uStr(m, "value"))
+		}
+	}
+	return out
 }
 
 func buildHTTPRouteSummary(o *uObj) HTTPRouteSummary {
@@ -1161,28 +1251,35 @@ func buildHTTPRouteSummary(o *uObj) HTTPRouteSummary {
 	rules := make([]HTTPRouteRuleInfo, 0)
 	for _, rm := range uMaps(o.Object, "spec", "rules") {
 		matches, headers, queryParams := make([]string, 0), make([]string, 0), make([]string, 0)
+		matchItems := make([]HTTPRouteMatchInfo, 0)
 		for _, mm := range uMaps(rm, "matches") {
-			pt, label, method := uStr(mm, "path", "type"), cmp.Or(uStr(mm, "path", "value"), "/"), uStr(mm, "method")
-			label = cond(pt != "" && pt != "PathPrefix", fmt.Sprintf("%s(%s)", label, pt), label)
+			pt, pathVal, method := cmp.Or(uStr(mm, "path", "type"), "PathPrefix"), cmp.Or(uStr(mm, "path", "value"), "/"), uStr(mm, "method")
+			label := cond(pt != "" && pt != "PathPrefix", fmt.Sprintf("%s(%s)", pathVal, pt), pathVal)
 			matches = append(matches, cond(method != "", method+" "+label, label))
-			for _, hm := range uMaps(mm, "headers") {
-				if hName := uStr(hm, "name"); hName != "" {
-					op := cond(uStr(hm, "type") == "RegularExpression", "~=", "=")
-					headers = append(headers, hName+op+uStr(hm, "value"))
-				}
-			}
-			for _, qm := range uMaps(mm, "queryParams") {
-				if qName := uStr(qm, "name"); qName != "" {
-					op := cond(uStr(qm, "type") == "RegularExpression", "~=", "=")
-					queryParams = append(queryParams, qName+op+uStr(qm, "value"))
-				}
-			}
+			mHeaders := parseMatchKeyValues(uMaps(mm, "headers"))
+			mQuery := parseMatchKeyValues(uMaps(mm, "queryParams"))
+			headers = append(headers, mHeaders...)
+			queryParams = append(queryParams, mQuery...)
+			matchItems = append(matchItems, HTTPRouteMatchInfo{
+				PathType:    pt,
+				Path:        pathVal,
+				Method:      method,
+				Headers:     cond(len(mHeaders) > 0, mHeaders, nil),
+				QueryParams: cond(len(mQuery) > 0, mQuery, nil),
+			})
 		}
+		if len(matchItems) == 0 {
+			matchItems = append(matchItems, HTTPRouteMatchInfo{PathType: "PathPrefix", Path: "/"})
+		}
+		filterLabels, filterItems := parseRouteFilterItems(rm)
 		rules = append(rules, HTTPRouteRuleInfo{
 			Matches:     cond(len(matches) > 0, matches, []string{"/"}),
+			MatchItems:  matchItems,
 			Headers:     headers,
 			QueryParams: queryParams,
-			Filters:     parseRouteFilters(rm),
+			Filters:     filterLabels,
+			FilterItems: filterItems,
+			Timeouts:    parseRouteTimeouts(rm),
 			Backends:    parseRouteBackendRefs(o.GetNamespace(), rm),
 		})
 	}
